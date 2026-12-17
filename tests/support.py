@@ -156,10 +156,6 @@ def _start_drain(fd: int) -> subprocess.Popen:
 
 def with_curses_screen(rows: int, cols: int, fn):
     """Run ``fn(stdscr)`` on a real curses screen ``rows`` x ``cols``."""
-    if sys.platform == "darwin" and \
-            os.environ.get("DROPBUILD_CURSES_TESTS") != "1":
-        pytest.skip("a curses screen on a pty deadlocks on macOS; set "
-                    "DROPBUILD_CURSES_TESTS=1 to try anyway")
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ,
                 struct.pack("HHHH", rows, cols, 0, 0))

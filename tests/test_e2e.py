@@ -15,8 +15,6 @@ import sys
 import termios
 import time
 
-import pytest
-
 from dropbuild import model
 from dropbuild.store import Workspace
 
@@ -26,7 +24,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 F10 = b"\x1b[21~"
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="pty curses on macOS")
 def test_dropbuild_works_a_ticket_to_review_and_quits(tmp_path, script):
     root = tmp_path / "projects"
     config_dir = tmp_path / "config" / "dropbuild"
