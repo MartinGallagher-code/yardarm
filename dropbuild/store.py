@@ -132,6 +132,13 @@ class Project:
         self.agent = ""
         #: How many runs at once on this project; 0 for the default.
         self.parallel = 0
+        #: How a person starts the project, as the agent last said it: a
+        #: shell command run in ``workspace/``.  Blank until an agent says.
+        self.run_command = ""
+        #: Which run said so: a ticket id, or "launch".
+        self.run_from = ""
+        #: The project owner's own command, which wins over the agent's.
+        self.run_override = ""
         self.tickets: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
@@ -189,6 +196,9 @@ class Project:
             self.parallel = max(0, int(data.get("parallel", 0) or 0))
         except (TypeError, ValueError):
             self.parallel = 0
+        self.run_command = str(data.get("run_command") or "")
+        self.run_from = str(data.get("run_from") or "")
+        self.run_override = str(data.get("run_override") or "")
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -243,6 +253,9 @@ class Project:
             "next_number": self.next_number,
             "agent": self.agent,
             "parallel": self.parallel,
+            "run_command": self.run_command,
+            "run_from": self.run_from,
+            "run_override": self.run_override,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:
@@ -267,6 +280,30 @@ class Project:
         text = self.requirements.strip()
         return bool(text) and text != REQUIREMENTS_TEMPLATE.format(
             name=self.name).strip()
+
+    # -- running it ----------------------------------------------------------
+    def set_run_command(self, command: str, said_by: str) -> bool:
+        """Record how the agent says the project is started; whether that
+        changed anything.  The owner's own command, if any, still wins."""
+        command = command.strip()
+        if not command or command == self.run_command:
+            return False
+        self.run_command = command
+        self.run_from = said_by
+        self.save()
+        note = " (your own command still wins)" if self.run_override else ""
+        self.log(said_by if said_by != "launch" else "", LOG_EVENT,
+                 f"How to run it: {command}{note}")
+        return True
+
+    def set_run_override(self, command: str) -> None:
+        """The owner's own command; blank hands the choice back."""
+        self.run_override = command.strip()
+        self.save()
+        self.log("", LOG_EVENT,
+                 f"Run command set by you: {self.run_override}"
+                 if self.run_override else
+                 "Run command cleared: the agent's (or a guess) is used")
 
     # -- the activity log ----------------------------------------------------
     def log(self, ticket: str, kind: str, text: str) -> None:

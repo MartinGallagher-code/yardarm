@@ -33,6 +33,12 @@ SECTIONS = (
         ("P", "Plan tickets from the requirements (added to the Backlog)."),
         ("l", "The project's activity log, full size."),
         ("v", "Activity: events only, or everything the agents say."),
+        ("x", "Run the project: start what the agents built, on the "
+              "terminal, and come back with Enter. The agent says how to "
+              "start it as it builds and tests; with nothing said, dropbuild "
+              "guesses from the files, or asks the agent."),
+        ("!", "A shell in the project's workspace (its code). exit comes "
+              "back; the agents keep working meanwhile."),
     )),
     HelpSection("Projects", (
         ("Up/Down", "Choose a project."),

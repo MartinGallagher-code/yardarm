@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-12-17
+
+- Run the project from dropbuild (`x`, Project → Run the project): the
+  command runs on the terminal in the project's workspace, and Enter comes
+  back. Nothing to configure: build and test runs now say how the project is
+  started (`DROPBUILD-RUN: <command>`), dropbuild guesses from the files when
+  no agent has said, and can ask the agent in a short read-only run. Your
+  own command (Project → Run command) wins over both.
+- A shell in the project's workspace (`!`, Project → Shell in the
+  workspace); `exit` comes back.
+- Ctrl-C in a program or shell started from dropbuild stops that program,
+  not dropbuild. The agents keep working meanwhile.
+
 ## 0.1.0 — 2026-12-17
 
 The first version.

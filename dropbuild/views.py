@@ -353,7 +353,7 @@ class ProjectsView(View):
 
     def hint(self, app: "App") -> str:
         return ("Enter board  n new  r requirements  s start  p pause  "
-                "R restart  P plan  Tab log  Esc menu")
+                "x run  ! shell  R restart  P plan  Tab log  Esc menu")
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +361,8 @@ class ProjectsView(View):
 # ---------------------------------------------------------------------------
 
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
-               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan"}
+               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan",
+               model.STAGE_LAUNCH: "start"}
 
 
 class BoardView(View):
@@ -609,7 +610,7 @@ class BoardView(View):
 
     def hint(self, app: "App") -> str:
         return ("n new  c comment  a note  m move  < > shift  d done  "
-                "Enter open  Bksp back  Esc menu")
+                "Enter open  x run  ! shell  Bksp back  Esc menu")
 
 
 # ---------------------------------------------------------------------------

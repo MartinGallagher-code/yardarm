@@ -20,6 +20,10 @@ What a ticket needs depends on where it is:
 * **Testing** -> *tested*.  PASS moves it to Review (and commits the code);
   FAIL sends it back to In Process with the failure as a comment.
 
+A build or test answer that says how the project is started (a
+``DROPBUILD-RUN:`` line) is kept on the project, whatever the verdict, and
+the owner can ask for a *launch* run that answers only that.
+
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
 saying why.  Nothing here ever moves a ticket to Done: that is a person's
 call, from Review.
@@ -53,6 +57,8 @@ MISSING_BACKOFF = 60.0
 SHUTDOWN_GRACE = 8.0
 #: The key a project's planning run is filed under.
 PLAN_KEY = "#plan"
+#: The key a project's how-to-start-it run is filed under.
+LAUNCH_KEY = "#launch"
 
 
 def backoff(attempts: int) -> float:
@@ -82,10 +88,10 @@ class Task:
 
     @property
     def key(self) -> Tuple[str, str]:
-        return (self.project.slug, self.ticket_id or PLAN_KEY)
+        return (self.project.slug, self.ticket_id or "#" + self.stage)
 
     def describe(self) -> str:
-        what = self.ticket_id or "plan"
+        what = self.ticket_id or self.stage
         return f"{what} {model.STAGE_VERBS.get(self.stage, self.stage)}"
 
 
@@ -235,6 +241,8 @@ class Engine:
                 stage: str) -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
+        if stage == model.STAGE_LAUNCH:
+            return prompts.launch_prompt(project.name, requirements)
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others)
         build = {
@@ -247,7 +255,7 @@ class Engine:
     def _begin(self, project: Project, ticket: Optional[Ticket],
                stage: str) -> Task:
         """Start one run; the caller holds the lock."""
-        owner = ticket.id if ticket is not None else "plan"
+        owner = ticket.id if ticket is not None else stage
         directory = project.run_dir(owner)
         os.makedirs(directory, exist_ok=True)
         if ticket is not None:
@@ -286,7 +294,7 @@ class Engine:
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
                                f"(run {number})")
-        tag = ticket.id if ticket is not None else "plan"
+        tag = owner
 
         def on_line(line: str) -> None:
             project.log(tag, LOG_AGENT, line)
@@ -339,6 +347,9 @@ class Engine:
     def _finish(self, task: Task, result: RunResult
                 ) -> Optional[Callable[[], None]]:
         project = task.project
+        if task.stage == model.STAGE_LAUNCH:
+            self._finish_launch(task, result)
+            return None
         if not task.ticket_id:
             return self._finish_plan(task, result)
         ticket = project.tickets.get(task.ticket_id)
@@ -452,9 +463,18 @@ class Engine:
                     f"Design needs more work ({reason}); sending it back "
                     f"(attempt {ticket.design_attempts} of {limit})")
 
+    @staticmethod
+    def _take_run_line(project: Project, ticket: Ticket, text: str) -> str:
+        """Keep a DROPBUILD-RUN: line's command; the answer without it."""
+        rest, command = prompts.parse_run(text)
+        if command:
+            project.set_run_command(command, ticket.id)
+        return rest
+
     def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
                           result: RunResult) -> None:
-        verdict, detail, summary = prompts.parse_result(result.final)
+        verdict, detail, summary = prompts.parse_result(
+            self._take_run_line(project, ticket, result.final))
         if verdict == "BLOCKED":
             self._close_run(ticket, task.number, "blocked")
             # The reason first: the board shows a comment's first line.
@@ -486,7 +506,8 @@ class Engine:
 
     def _finish_test(self, project: Project, ticket: Ticket, task: Task,
                      result: RunResult) -> Optional[Callable[[], None]]:
-        verdict, detail, summary = prompts.parse_result(result.final)
+        verdict, detail, summary = prompts.parse_result(
+            self._take_run_line(project, ticket, result.final))
         if verdict == "PASS" and result.exit_code in (0, None):
             self._close_run(ticket, task.number, "passed")
             ticket.retry_after = 0.0
@@ -557,6 +578,32 @@ class Engine:
                     + ("" if project.state == model.RUNNING else
                        "; start the project to work on them"))
         return None
+
+    def _finish_launch(self, task: Task, result: RunResult) -> None:
+        project = task.project
+        tag = model.STAGE_LAUNCH
+        if task.discard or result.cancelled:
+            project.log(tag, LOG_EVENT, "Finding how to start it: stopped")
+            return
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(tag, LOG_ERROR, result.error)
+            return
+        rest, command = prompts.parse_run(result.final)
+        if command:
+            if not project.set_run_command(command, tag):
+                project.log(tag, LOG_OK, f"How to run it: {command} (as "
+                                         f"before)")
+            return
+        if command == "":
+            why = rest.strip().split("\n")[-1] if rest.strip() else ""
+            project.log(tag, LOG_ERROR, "The agent found nothing to run yet"
+                        + (f": {why}" if why else ""))
+            return
+        why = result.failure() if not result.ok else \
+            f"the answer had no {prompts.RUN_MARK} line"
+        project.log(tag, LOG_ERROR, f"Could not find how to start it: {why}")
 
     # -- stopping runs ---------------------------------------------------------
     def _stop_task(self, task: Task, reason: str) -> None:
@@ -649,6 +696,19 @@ class Engine:
     def planning(self, project: Project) -> bool:
         with self.lock:
             return (project.slug, PLAN_KEY) in self.tasks
+
+    def launch(self, project: Project) -> bool:
+        """Ask the agent how the project is started; False when that is
+        already being asked."""
+        with self.lock:
+            if (project.slug, LAUNCH_KEY) in self.tasks:
+                return False
+            self._begin(project, None, model.STAGE_LAUNCH)
+            return True
+
+    def launching(self, project: Project) -> bool:
+        with self.lock:
+            return (project.slug, LAUNCH_KEY) in self.tasks
 
     def move_ticket(self, project: Project, ticket: Ticket,
                     column: str) -> None:

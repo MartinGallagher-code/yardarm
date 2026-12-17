@@ -32,6 +32,9 @@ def default_answer(stage: str, design: dict) -> dict:
             {"title": "Write the first feature",
              "description": "The main thing.", "priority": "normal"},
         ]})}
+    if stage == "launch":
+        return {"final": "It is a Python program.\n"
+                         "DROPBUILD-RUN: python3 main.py"}
     return {"final": "?"}
 
 

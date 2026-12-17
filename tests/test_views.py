@@ -140,7 +140,8 @@ def test_the_hint_line_cuts_between_hints(app):
     text = shot(app, cols=80).split("\n")[-2]
     assert "Agents 0/4" in text
     hint = text.split("Agents")[0].rstrip()
-    assert hint.endswith(("restart", "plan", "pause", "start"))
+    assert hint.endswith(("restart", "plan", "pause", "start", "run",
+                          "shell"))
 
 
 def test_a_narrow_board(app, project):

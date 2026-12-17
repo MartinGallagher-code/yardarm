@@ -70,12 +70,15 @@ STAGE_DESIGN = "design"
 STAGE_IMPLEMENT = "implement"
 STAGE_TEST = "test"
 STAGE_PLAN = "plan"
+#: Working out how a person starts the project (see :mod:`dropbuild.launch`).
+STAGE_LAUNCH = "launch"
 
 STAGE_VERBS = {
     STAGE_DESIGN: "designing",
     STAGE_IMPLEMENT: "implementing",
     STAGE_TEST: "testing",
     STAGE_PLAN: "planning",
+    STAGE_LAUNCH: "finding how to start",
 }
 
 # Who wrote a comment.

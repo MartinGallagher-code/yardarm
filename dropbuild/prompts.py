@@ -12,6 +12,12 @@ There are four stages:
   plan; end with ``DROPBUILD-RESULT: PASS`` or ``FAIL: <why>``.
 * **plan** -- propose tickets from the requirements, as one JSON object.
   Read-only.
+* **launch** -- say how a person starts the project, on a
+  ``DROPBUILD-RUN: <command>`` line.  Read-only.
+
+Build and test answers may carry a ``DROPBUILD-RUN:`` line too, and do
+whenever the project can be started: that is how dropbuild knows how to run
+it without being told (:mod:`dropbuild.launch`).
 
 The answer is read from the agent's *final message*.  The prompt itself is
 often echoed in an agent's output, so every reader here takes the **last**
@@ -31,6 +37,11 @@ from .util import stamp
 RESULT_MARK = "DROPBUILD-RESULT:"
 _RESULT = re.compile(r"^\s*[*`>#-]*\s*DROPBUILD-RESULT:\s*\**\s*([A-Za-z]+)"
                      r"[*`]*\s*:?\s*(.*)$")
+RUN_MARK = "DROPBUILD-RUN:"
+_RUN = re.compile(r"^\s*[*`>#-]*\s*DROPBUILD-RUN:\s*\**\s*(.*?)\s*$")
+#: What a launch answer says when there is nothing to start.
+RUN_NONE = "NONE"
+_NOTHING = re.compile(r"(?i)^(none|n/a|nothing)\b|^-+$")
 
 #: How much of the discussion goes into a prompt, newest kept.
 MAX_COMMENTS = 12
@@ -110,6 +121,18 @@ def _others(project_tickets: List[Ticket], skip: str = "") -> str:
             for t in sorted(project_tickets, key=lambda t: t.number)
             if t.id != skip]
     return "\n".join(rows[:80]) if rows else "(none)"
+
+
+def _how_to_run() -> str:
+    return ("# How a person runs it\nIf the project can be started or tried "
+            "by a person as it now stands -- a program, a server, a web page, "
+            "a script -- also put one line of its own in your final message, "
+            "before the result line:\n"
+            f"{RUN_MARK} <one shell command, run from the project's directory, "
+            "that starts it>\n"
+            "For a library with nothing to start, give the command that runs "
+            "its demo, or its tests. Leave the line out if nothing can run "
+            "yet.")
 
 
 def _join(*parts: str) -> str:
@@ -202,6 +225,7 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "- Other tickets may be in progress in this directory at the same "
         "time: change only what this ticket needs, and never revert changes "
         "you did not make.",
+        _how_to_run(),
         "# Your answer\nSummarise what you changed and how you checked it. "
         "Then end your final message with one line of its own, exactly:\n"
         f"{RESULT_MARK} DONE\n"
@@ -228,6 +252,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         "- Check every acceptance criterion, one by one, with evidence.\n"
         "- You may add or fix tests. Do not implement missing behaviour "
         "yourself: report it, so the ticket goes back to be built.",
+        _how_to_run(),
         "# Your answer\nList each acceptance criterion with PASS or FAIL and "
         "the evidence. Then end your final message with one line of its "
         "own, exactly:\n"
@@ -261,9 +286,55 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
     )
 
 
+def launch_prompt(name: str, requirements: str) -> str:
+    """Ask only how a person starts the project as it stands."""
+    return _join(
+        f"You are helping the owner of the software project \"{name}\" try "
+        "it out. Its code is in the current directory. Work out how a person "
+        "starts it as it stands: read the README, the build files, the entry "
+        "points and the tests. Do not create, change or delete any file, and "
+        "do not start anything that keeps running.",
+        "# Project requirements\n" + _requirements(requirements),
+        "# What to answer\nThe one shell command that starts the project, "
+        "run from the current directory, as the owner would type it. A "
+        "program or a script: the command that runs it. A server: the "
+        "command that starts it. A web page: the command that opens it "
+        "(`open index.html` on macOS). A library with nothing to start: the "
+        "command that runs its demo, or its tests. If the project needs "
+        "installing first, chain it (`npm install && npm start`).",
+        "# Your answer\nSay in a sentence or two why, then end your final "
+        "message with one line of its own, exactly:\n"
+        f"{RUN_MARK} <the command>\n"
+        "or, if there is nothing in the directory that could run yet:\n"
+        f"{RUN_MARK} {RUN_NONE}",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Reading the answers
 # ---------------------------------------------------------------------------
+
+def parse_run(text: str) -> Tuple[str, Optional[str]]:
+    """The ``DROPBUILD-RUN:`` line of ``text``, taken out of it.
+
+    Returns (the text without any such line, the command on the last one).
+    The command is None when there is no such line, and "" when the line
+    says there is nothing to run.  Backticks around the command go.
+    """
+    kept: List[str] = []
+    command: Optional[str] = None
+    for line in text.split("\n"):
+        match = _RUN.match(line)
+        if match is None:
+            kept.append(line)
+            continue
+        value = match.group(1).strip().strip("*").strip()
+        if len(value) >= 2 and value[0] == value[-1] == "`":
+            value = value.strip("`").strip()
+        if not value or _NOTHING.match(value):
+            value = ""
+        command = value
+    return "\n".join(kept), command
 
 def parse_result(text: str) -> Tuple[Optional[str], str, str]:
     """The verdict on the last ``DROPBUILD-RESULT:`` line of ``text``.
