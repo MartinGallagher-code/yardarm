@@ -22,8 +22,13 @@ What a ticket needs depends on where it is:
 
 With git on, a ticket is built and tested in a worktree of its own, on its
 own branch (see :mod:`dropbuild.branches`); PASS commits that branch, and a
-person moving the ticket to Done merges it into the workspace.  A merge that
-conflicts sends the ticket back to In Process to sort the conflict out.
+person moving the ticket to Done merges it into the workspace.  If the
+workspace has moved on since the ticket was tested, the branch is brought up
+to date and the ticket is tested again first, and merged and put in Done the
+moment it passes (``land_on_pass``): two tickets that each pass alone are
+never merged untested together.  A conflict sends the ticket back to In
+Process to sort it out.  At start-up, what a crash left behind -- stale
+worktrees, merged branches, git lock files, a half-done merge -- is tidied.
 
 A *docs* ticket (:mod:`dropbuild.manual`) skips the design: it is written
 and then reviewed, and the manual's own check must pass before it can go to
@@ -193,6 +198,18 @@ class Engine:
                     project.log(ticket.id, LOG_EVENT,
                                 "An interrupted run was cleared; the work "
                                 "will be picked up again")
+            if self.settings.git:
+                for project in self.ws.projects.values():
+                    self._tidy(project)
+
+    def _tidy(self, project: Project) -> None:
+        """Clear up git's leftovers for a project with no runs going; the
+        caller holds the lock."""
+        live = {t.id for t in project.tickets.values()
+                if t.column != model.DONE}
+        for note in branches.tidy(project.workspace_dir,
+                                  project.worktrees_dir, live):
+            project.log("", LOG_EVENT, f"git tidy: {note}")
 
     # -- what is going on ------------------------------------------------------
     def tasks_for(self, project: Project) -> List[Task]:
@@ -602,16 +619,25 @@ class Engine:
             if summary:
                 project.comment(ticket, model.AUTHOR_AGENT, summary,
                                 stage=task.stage)
-            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
-                         "passed testing")
-            if not self.settings.git:
-                return None
             message = f"{ticket.id}: {ticket.title}"
-            if task.own_branch:
+            if self.settings.git and task.own_branch:
                 note = branches.commit_ticket(task.cwd, message)
                 if note:
                     project.log(ticket.id, LOG_EVENT, f"git: {note} on "
                                 f"{branches.branch_name(ticket.id)}")
+                if ticket.land_on_pass:
+                    column, why = self._land(project, ticket)
+                    if column != model.TESTING:
+                        ticket.land_on_pass = False
+                    project.move(ticket, column, model.AUTHOR_SYSTEM,
+                                 why or "passed again on the latest "
+                                        "workspace; merged")
+                    project.save_ticket(ticket)
+                    return None
+            ticket.land_on_pass = False
+            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                         "passed testing")
+            if not self.settings.git or task.own_branch:
                 return None
             directory = project.workspace_dir
 
@@ -623,8 +649,14 @@ class Engine:
         if verdict == "FAIL":
             self._close_run(ticket, task.number, "failed tests")
             ticket.attempts += 1
+            landing = ticket.land_on_pass
+            ticket.land_on_pass = False
             project.comment(ticket, model.AUTHOR_AGENT,
                             f"Tests failed: {detail or 'no detail given'}"
+                            + ("\n\nThis was the re-test on top of the "
+                               "latest workspace, before merging: the ticket "
+                               "passed alone but not with what was merged "
+                               "since. Nothing was merged." if landing else "")
                             + (f"\n\n{summary}" if summary else ""),
                             stage=task.stage)
             if ticket.attempts >= self.settings.max_attempts:
@@ -919,6 +951,9 @@ class Engine:
                         changed = True
                 if changed:
                     project.save_ticket(ticket)
+            if self.settings.git and not any(
+                    t.project is project for t in self.tasks.values()):
+                self._tidy(project)
             project.state = model.RUNNING
             project.save()
             project.log("", LOG_EVENT, f"Restarted from the current state: "
@@ -945,9 +980,9 @@ class Engine:
         ticket's retry counts start over: a person moving it is a fresh
         start.
 
-        Moving a ticket to Done merges its branch, if it has one, into the
-        workspace.  If the merge conflicts, nothing is merged and the ticket
-        goes to In Process instead, to bring its branch up to date.
+        Moving a ticket to Done lands it (:meth:`_land`): merged at once if
+        it was tested on the workspace as it is, else tested again on top of
+        it first.
         """
         with self.lock:
             task = self.tasks.get((project.slug, ticket.id))
@@ -956,11 +991,58 @@ class Engine:
             ticket.attempts = 0
             ticket.design_attempts = 0
             ticket.retry_after = 0.0
-            if column == model.DONE and ticket.column != model.DONE \
-                    and not self._merge(project, ticket):
-                column = model.IN_PROCESS
-            project.move(ticket, column, model.AUTHOR_HUMAN)
+            ticket.land_on_pass = False
+            why = ""
+            if column == model.DONE and ticket.column != model.DONE:
+                column, why = self._land(project, ticket)
+            project.move(ticket, column, model.AUTHOR_HUMAN, why)
         self.wake()
+
+    def _land(self, project: Project, ticket: Ticket) -> Tuple[str, str]:
+        """Take a ticket a person has passed to Done: (column, why).
+
+        If its branch holds everything the workspace does, what was tested
+        is exactly what merging makes, so it is merged and goes to Done.  If
+        the workspace has moved on, the branch is brought up to date and the
+        ticket goes back to Testing, to be merged the moment it passes
+        again.  A conflict, either way, sends it to In Process.  The caller
+        holds the lock.
+        """
+        repo = project.workspace_dir
+        if not self.settings.git or not branches.has_branch(repo, ticket.id):
+            return model.DONE, ""
+        if branches.is_current(repo, ticket.id):
+            if self._merge(project, ticket):
+                return model.DONE, ""
+            return model.IN_PROCESS, "the merge failed"
+        base = branches.base_branch(repo)
+        done, note = branches.bring_up_to_date(
+            repo, project.worktree_dir(ticket.id), ticket.id)
+        if not done:
+            project.comment(ticket, model.AUTHOR_SYSTEM,
+                            f"Could not merge into {base}: it has moved on "
+                            f"since this ticket was tested, and bringing the "
+                            f"branch up to date failed ({note}). Nothing was "
+                            f"merged. Sent back to In Process: the next build "
+                            f"merges {base} in and resolves it, and it comes "
+                            f"back to Review.", stage=model.STAGE_IMPLEMENT)
+            project.log(ticket.id, LOG_ERROR, f"git: {note}")
+            return model.IN_PROCESS, f"could not bring it up to date with " \
+                                     f"{base}"
+        ticket.land_on_pass = True
+        waiting = "" if project.state == model.RUNNING else \
+            " Start the project for the re-test to run."
+        project.comment(ticket, model.AUTHOR_SYSTEM,
+                        f"{base} has moved on since this ticket was tested, "
+                        f"so it is tested again on top of it before merging "
+                        f"({note}). It is merged and put in Done the moment "
+                        f"it passes; if it fails, it goes back to be fixed "
+                        f"and nothing is merged.{waiting}",
+                        stage=model.STAGE_TEST)
+        project.log(ticket.id, LOG_EVENT, f"git: {note}; re-testing before "
+                                          f"the merge")
+        return model.TESTING, f"re-testing on the latest {base} before " \
+                              f"merging"
 
     def _merge(self, project: Project, ticket: Ticket) -> bool:
         """Merge a finished ticket's branch; whether it may go to Done."""

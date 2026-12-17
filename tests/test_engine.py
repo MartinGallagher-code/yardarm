@@ -668,6 +668,12 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     engine.pause_project(project, stop_running=True)
     engine.move_ticket(project, first, model.DONE)
     engine.move_ticket(project, second, model.DONE)
+    # The workspace moved on with the first, so the second is re-tested
+    # first -- before the follow-up gets a run, as Testing goes first.
+    assert second.column == model.TESTING
+    project.parallel = 1
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.DONE)
     follow = [t for t in project.tickets.values()
               if t.is_docs and t not in started_with]
     assert len(follow) == 1
@@ -731,3 +737,98 @@ def test_the_cover_is_drawn_in_the_motif_and_must_pass_its_check(
     assert "Ledger" in prompt and "@@cover-width@@" in prompt
     review = [c["prompt"] for c in script.calls() if c["stage"] == "test"]
     assert "motif's world" in review[-1]
+
+
+@needs_git
+def test_done_re_tests_on_the_latest_workspace_before_merging(
+        ws, engine, script, settings):
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"}})
+    project = git_project(ws, settings)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    assert first.column == model.DONE          # tested on main as it is
+    engine.move_ticket(project, second, model.DONE)
+    # main moved on: not merged yet, but brought up to date and re-tested.
+    assert second.column == model.TESTING and second.land_on_pass
+    assert "tested again on top of it" in second.comments[-1]["text"]
+    assert "Start the project" in second.comments[-1]["text"]
+    assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
+    assert os.path.exists(os.path.join(project.worktree_dir(second.id),
+                                       "a.txt"))
+    tests_before = sum(1 for c in script.calls() if c["stage"] == "test")
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.DONE)
+    assert sum(1 for c in script.calls() if c["stage"] == "test") \
+        == tests_before + 1
+    assert not second.land_on_pass
+    assert os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
+    assert not os.path.exists(project.worktree_dir(second.id))
+    assert second.history[-1]["actor"] == model.AUTHOR_SYSTEM
+
+
+@needs_git
+def test_a_failed_re_test_merges_nothing(ws, engine, script, settings):
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"}})
+    project = git_project(ws, settings)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    engine.move_ticket(project, second, model.DONE)
+    # The stub's answers are counted from its first call of a stage.
+    done = sum(1 for c in script.calls() if c["stage"] == "test")
+    script.add("test", *(["DROPBUILD-RESULT: PASS"] * done),
+               {"final": "DROPBUILD-RESULT: FAIL: breaks with First"})
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.IN_PROCESS)
+    assert not second.land_on_pass
+    assert "Nothing was merged" in second.comments[-1]["text"]
+    assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
+
+
+@needs_git
+def test_start_up_tidies_what_a_crash_left(ws, settings, script):
+    import subprocess
+    project = git_project(ws, settings)
+    engine = Engine(ws, settings)
+    kept = project.new_ticket("Still going")
+    gone = project.new_ticket("Finished")
+    repo = project.workspace_dir
+    from dropbuild import branches
+    for ticket in (kept, gone):
+        assert branches.open_worktree(repo, project.worktree_dir(ticket.id),
+                                      ticket.id)[0]
+    with ws.lock:
+        project.move(gone, model.DONE, model.AUTHOR_HUMAN)
+    # Unmerged work on a ticket that is Done stays; a folder git never
+    # made a worktree goes; so do stale locks and a half-done merge.
+    with open(os.path.join(project.worktree_dir(gone.id), "x.txt"), "w") as f:
+        f.write("x\n")
+    branches.commit_ticket(project.worktree_dir(gone.id), "unmerged work")
+    os.makedirs(os.path.join(project.worktrees_dir, "stray"))
+    open(os.path.join(repo, ".git", "index.lock"), "w").close()
+    subprocess.run(["git", "branch", "dropbuild/OLD-001"], cwd=repo,
+                   check=True)
+    engine.recover()
+    text = "\n".join(line.text for line in project.log_snapshot())
+    assert not os.path.exists(os.path.join(repo, ".git", "index.lock"))
+    assert not os.path.exists(os.path.join(project.worktrees_dir, "stray"))
+    assert not os.path.exists(project.worktree_dir(gone.id))
+    assert os.path.exists(project.worktree_dir(kept.id))
+    heads = _git(repo, "branch", "--list", "dropbuild/*")
+    assert "OLD-001" not in heads                 # merged: deleted
+    assert gone.id in heads                       # unmerged: kept
+    assert f"kept dropbuild/{gone.id}" in text
+    assert "stale lock" in text

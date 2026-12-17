@@ -296,6 +296,10 @@ class Ticket:
     active: Optional[Dict[str, Any]] = None
     #: ``code`` or ``docs`` (:data:`KINDS`).
     kind: str = KIND_CODE
+    #: Set when a person moved the ticket to Done but the workspace had
+    #: moved on since it was tested: it is being re-tested on top of the
+    #: workspace, and is merged and put in Done the moment it passes.
+    land_on_pass: bool = False
 
     @property
     def is_docs(self) -> bool:
@@ -335,6 +339,7 @@ class Ticket:
             "runs": list(self.runs),
             "active": self.active,
             "kind": self.kind,
+            "land_on_pass": self.land_on_pass,
         }
 
     @classmethod
@@ -365,6 +370,7 @@ class Ticket:
         ticket.active = active if isinstance(active, dict) else None
         kind = data.get("kind", KIND_CODE)
         ticket.kind = kind if kind in KINDS else KIND_CODE
+        ticket.land_on_pass = bool(data.get("land_on_pass", False))
         return ticket
 
 

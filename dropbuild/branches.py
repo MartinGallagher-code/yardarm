@@ -20,7 +20,7 @@ import os
 import shutil
 import subprocess
 import threading
-from typing import Dict, List, Tuple
+from typing import Dict, List, Set, Tuple
 
 #: Branches dropbuild makes are named this, plus the ticket's id.
 BRANCH_PREFIX = "dropbuild/"
@@ -232,3 +232,116 @@ def last_merge_files(repo: str) -> List[str]:
         except (OSError, subprocess.SubprocessError):
             return []
     return result.stdout.split() if result.returncode == 0 else []
+
+
+def is_current(repo: str, ticket_id: str) -> bool:
+    """Whether the ticket's branch already holds everything on the
+    workspace's branch -- so what was tested is what a merge would make."""
+    with _lock(repo):
+        try:
+            return _git(repo, "merge-base", "--is-ancestor", "HEAD",
+                        branch_name(ticket_id)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+def bring_up_to_date(repo: str, path: str, ticket_id: str) -> Tuple[bool, str]:
+    """Merge the workspace's branch into the ticket's, in its worktree.
+
+    Returns (done, note).  On a conflict the merge is undone, leaving the
+    worktree as it was, and the note lists the files; the ticket's next
+    build merges again and leaves the conflict for its agent.
+    """
+    with _lock(repo):
+        try:
+            if not os.path.exists(os.path.join(path, ".git")):
+                return False, "the ticket's worktree is missing"
+            error = _ensure_base(repo)
+            if error:
+                return False, error
+            base = base_branch(repo)
+            _commit_all(path, f"{ticket_id}: work in progress")
+            result = _git(path, "merge", "--no-edit", "-q", base)
+            if result.returncode == 0:
+                return True, f"merged {base} into {branch_name(ticket_id)}"
+            files = _git(path, "diff", "--name-only",
+                         "--diff-filter=U").stdout.split()
+            _git(path, "merge", "--abort")
+            if files:
+                return False, "conflict in " + ", ".join(files)
+            return False, f"could not merge {base}: " + _why(result)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"git failed: {exc}"
+
+
+def tidy(repo: str, worktrees: str, live: Set[str]) -> List[str]:
+    """Clear up what a crash or a killed run leaves behind; what was done.
+
+    Run only while no agent runs, since it takes any git lock file to be
+    stale.  ``live`` holds the ids of the tickets still being worked on or
+    waiting (every ticket not in Done): their worktrees and branches stay.
+
+    * lock files git left in the workspace and the worktrees;
+    * a merge into the workspace that never finished, undone;
+    * worktrees git no longer knows of, and folders that are not worktrees;
+    * the worktrees of tickets that are Done or gone;
+    * their branches too, when the workspace already holds them -- a
+      branch with work nowhere else is kept, and said so.
+    """
+    if not available(repo):
+        return []
+    notes: List[str] = []
+    git_dir = os.path.join(repo, ".git")
+    with _lock(repo):
+        try:
+            locks = [os.path.join(git_dir, "index.lock")]
+            meta = os.path.join(git_dir, "worktrees")
+            if os.path.isdir(meta):
+                locks += [os.path.join(meta, name, "index.lock")
+                          for name in os.listdir(meta)]
+            for lock in locks:
+                if os.path.exists(lock):
+                    os.remove(lock)
+                    notes.append(f"removed a stale lock, "
+                                 f"{os.path.relpath(lock, repo)}")
+            if os.path.exists(os.path.join(git_dir, "MERGE_HEAD")):
+                _git(repo, "merge", "--abort")
+                notes.append("undid a merge into the workspace that never "
+                             "finished")
+            _git(repo, "worktree", "prune")
+            listed = _git(repo, "worktree", "list", "--porcelain").stdout
+            known = {os.path.realpath(line[len("worktree "):])
+                     for line in listed.splitlines()
+                     if line.startswith("worktree ")}
+            if os.path.isdir(worktrees):
+                for name in sorted(os.listdir(worktrees)):
+                    path = os.path.join(worktrees, name)
+                    if not os.path.isdir(path):
+                        continue
+                    if os.path.realpath(path) not in known:
+                        shutil.rmtree(path, ignore_errors=True)
+                        notes.append(f"removed worktrees/{name}, which git "
+                                     f"did not know as a worktree")
+                    elif name not in live:
+                        _git(repo, "worktree", "remove", "--force", path)
+                        shutil.rmtree(path, ignore_errors=True)
+                        notes.append(f"removed the worktree of {name}, "
+                                     f"which is Done or gone")
+                _git(repo, "worktree", "prune")
+            refs = _git(repo, "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads/" + BRANCH_PREFIX).stdout.split()
+            for branch in refs:
+                ticket_id = branch[len(BRANCH_PREFIX):]
+                if ticket_id in live:
+                    continue
+                merged = _git(repo, "merge-base", "--is-ancestor", branch,
+                              "HEAD").returncode == 0
+                if merged:
+                    _git(repo, "branch", "-D", branch)
+                    notes.append(f"deleted {branch}, already merged")
+                else:
+                    notes.append(f"kept {branch}: its ticket is Done or "
+                                 f"gone, but its work is not merged")
+        except (OSError, subprocess.SubprocessError) as exc:
+            notes.append(f"git failed while tidying: {exc}")
+    return notes

@@ -144,9 +144,24 @@ the worktree.
 
 Moving a ticket to Done merges its branch into the workspace and removes
 the branch and worktree. Moving it anywhere else leaves the workspace alone.
-If the merge conflicts, nothing is merged and the ticket goes back to In
+
+Two tickets can each pass on their own and still break once both are
+merged, so a ticket is only merged as it was tested. If the workspace has
+moved on since the ticket passed (another ticket was merged in the
+meantime), moving it to Done brings its branch up to date and sends it back
+to Testing instead; it is merged and put in Done by itself the moment it
+passes, with no second trip through Review. If that re-test fails, nothing
+is merged and the ticket goes back to be fixed. If bringing the branch up
+to date conflicts, nothing is merged and the ticket goes back to In
 Process: the next build merges the workspace into the branch and the agent
 resolves the conflict, then the ticket comes back to Review.
+
+When dropbuild starts, and when a project is restarted with nothing
+running, it tidies what a crash leaves behind: git lock files, a merge into
+the workspace that never finished, folders in `worktrees/` that are not
+worktrees, and the worktrees and merged branches of tickets that are Done
+or gone. A branch whose work is merged nowhere is kept, and the activity
+log says so.
 
 `git = no` in the settings turns all of this off: every run then works in
 the shared workspace, and nothing is committed.

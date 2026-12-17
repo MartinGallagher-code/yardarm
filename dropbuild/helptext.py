@@ -81,7 +81,9 @@ SECTIONS = (
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment."),
         ("Done", "Finished. Only you put tickets here. Its branch is "
-                 "merged into the workspace now."),
+                 "merged now -- or, if other work was merged since it was "
+                 "tested, it is tested again on top of that first and "
+                 "merged when it passes."),
     )),
     HelpSection("The manual (Manual menu)", (
         ("Start", "Give the project a manual, a book in manual/: choose its "

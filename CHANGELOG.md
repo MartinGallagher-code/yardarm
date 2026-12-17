@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A ticket is only merged as it was tested: if the workspace moved on since
+  it passed, Done brings its branch up to date and tests it again first,
+  merging it the moment it passes and nothing if it fails.
+- Start-up and restart tidy what a crash leaves: git lock files, a
+  half-done merge, stray worktree folders, and the worktrees and merged
+  branches of tickets that are Done or gone.
 - Every ticket is built and tested in a git worktree of its own, on the
   branch `dropbuild/<id>`, so parallel runs never share files.
 - Passing testing commits only that ticket's branch. Moving the ticket to
