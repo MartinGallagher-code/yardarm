@@ -607,3 +607,84 @@ def test_edit_and_priority(ws, engine, script):
     assert ticket.priority == "low"
     engine.set_priority(project, ticket, "nonsense")
     assert ticket.priority == "low"
+
+
+# ---------------------------------------------------------------------------
+# The manual
+# ---------------------------------------------------------------------------
+
+def _manual_project(ws, engine, settings, git=False):
+    from dropbuild import manual
+    settings.git = git
+    with ws.lock:
+        project = ws.create_project("Todo", git=git)
+    if git:
+        # Something to describe, merged before the manual starts.
+        with open(os.path.join(project.workspace_dir, "todo.py"), "w") as f:
+            f.write("print('todo')\n")
+    engine.start_manual(project, "Martin", manual.MOTIFS[0])
+    return project
+
+
+def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
+        ws, engine, script, settings):
+    from test_manual import good_files
+    project = _manual_project(ws, engine, settings)
+    [ticket] = project.tickets.values()
+    assert ticket.is_docs and "first edition" in ticket.title
+    # The first go leaves the manual short of its check: back it comes.
+    script.add("implement", {"final": "DROPBUILD-RESULT: DONE"},
+               {"final": "DROPBUILD-RESULT: DONE", "write": good_files()})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.IN_PROCESS
+          and ticket.attempts == 1)
+    assert "manual's check does not" in ticket.comments[-1]["text"]
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [c["stage"] for c in script.calls()]
+    assert "design" not in stages
+    prompt = script.calls()[0]["prompt"]
+    assert "technical author" in prompt and "[]{.ix" in prompt
+
+
+@needs_git
+def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
+                                                   settings):
+    project = _manual_project(ws, engine, settings, git=True)
+    writing = next(iter(project.tickets.values()))
+    with ws.lock:
+        project.move(writing, model.BLOCKED, model.AUTHOR_HUMAN)
+    first = project.new_ticket("Add due dates")
+    second = project.new_ticket("Add lists")
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.py": "a\n"}},
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.py": "b\n"}})
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    engine.move_ticket(project, second, model.DONE)
+    follow = [t for t in project.tickets.values()
+              if t.is_docs and t is not writing]
+    assert len(follow) == 1
+    assert first.id in follow[0].description
+    assert second.id in follow[0].description
+    assert "a.py" in follow[0].description
+
+
+def test_motifs_are_suggested_and_kept(ws, engine, script, settings):
+    project = _manual_project(ws, engine, settings)
+    script.add("motif", json.dumps({"motifs": [
+        {"name": "Signal box", "description": "A railway signal box at "
+         "dusk: levers, brass plates.", "field": "#223344"}]}))
+    assert engine.suggest_motifs(project, "something about railways")
+    assert not engine.suggest_motifs(project)
+    settle(engine)
+    [motif] = engine.suggested_motifs(project)
+    assert motif.name == "Signal box" and motif.source == "suggested"
+    prompt = script.calls()[-1]["prompt"]
+    assert "something about railways" in prompt
+    assert "Chart room" in prompt                    # the current motif
+    engine.set_motif(project, motif)
+    from dropbuild import manual
+    assert manual.load_motif(project.manual_dir).name == "Signal box"

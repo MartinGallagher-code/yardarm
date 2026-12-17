@@ -445,6 +445,8 @@ class BoardView(View):
                 return f"retry {duration(ticket.retry_after - now)}", "paused"
             # Every new Backlog ticket is still to be designed; say so only
             # where it is out of the ordinary.
+            if ticket.is_docs:
+                return "manual", "paneldim"
             if not ticket.design_complete and (
                     ticket.column != model.BACKLOG or ticket.design):
                 return "to design", "paneldim"
@@ -541,7 +543,9 @@ class BoardView(View):
                                  "the requirements.", inner), "paneldim")
             return
         rows: List[DocRow] = [[(ticket.title, "heading")]]
-        if ticket.design_complete:
+        if ticket.is_docs:
+            design = ("manual ticket: no design needed", "good")
+        elif ticket.design_complete:
             design = (f"design complete {theme.glyph('check')}", "good")
         elif ticket.design:
             design = (f"design: {plural(len(ticket.design_problems), 'gap')}",
@@ -688,32 +692,39 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
     doc.para(ticket.description or "(none)",
              "text" if ticket.description else "textdim")
 
-    status = ("complete" if ticket.design_complete else
-              f"{plural(len(ticket.design_problems), 'gap')}" if ticket.design
-              else "not written yet")
-    doc.heading(f"Design document ({status})")
-    if not ticket.design:
-        doc.para("The design stage writes this before the ticket is built: "
-                 "every field below, in detail. f edits a field yourself.",
-                 "textdim")
-    for spec in model.DESIGN_FIELDS:
-        value = ticket.design.get(spec.key)
-        problems = model.field_problems(spec, value)
-        mark = theme.glyph("cross") if problems else theme.glyph("check")
-        doc.blank()
-        doc.line((f"{mark} ", "bad" if problems else "good"),
-                 (spec.title, "subheading"))
-        if spec.kind == "list":
-            items = model.as_items(value)
-            if items:
-                doc.bullets(items)
+    if ticket.is_docs:
+        doc.heading("Manual")
+        doc.para("A docs ticket: it changes the project's manual, in "
+                 "manual/, and skips the design stage. The manual's check "
+                 "must pass before it goes to Review; Manual > Build shows "
+                 "the book.", "textdim")
+    else:
+        status = ("complete" if ticket.design_complete else
+                  f"{plural(len(ticket.design_problems), 'gap')}" if ticket.design
+                  else "not written yet")
+        doc.heading(f"Design document ({status})")
+        if not ticket.design:
+            doc.para("The design stage writes this before the ticket is built: "
+                     "every field below, in detail. f edits a field yourself.",
+                     "textdim")
+        for spec in model.DESIGN_FIELDS:
+            value = ticket.design.get(spec.key)
+            problems = model.field_problems(spec, value)
+            mark = theme.glyph("cross") if problems else theme.glyph("check")
+            doc.blank()
+            doc.line((f"{mark} ", "bad" if problems else "good"),
+                     (spec.title, "subheading"))
+            if spec.kind == "list":
+                items = model.as_items(value)
+                if items:
+                    doc.bullets(items)
+                else:
+                    doc.para("(empty)", "textdim", 2)
             else:
-                doc.para("(empty)", "textdim", 2)
-        else:
-            text = model.as_text(value)
-            doc.para(text or "(empty)", "text" if text else "textdim", 2)
-        for problem in problems:
-            doc.para(problem, "bad", 2)
+                text = model.as_text(value)
+                doc.para(text or "(empty)", "text" if text else "textdim", 2)
+            for problem in problems:
+                doc.para(problem, "bad", 2)
 
     doc.heading(f"Notes ({len(ticket.notes)})")
     if not ticket.notes:

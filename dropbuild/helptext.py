@@ -80,6 +80,20 @@ SECTIONS = (
                     "failure sends it back to In Process."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment."),
-        ("Done", "Finished. Only you put tickets here."),
+        ("Done", "Finished. Only you put tickets here. Its branch is "
+                 "merged into the workspace now."),
+    )),
+    HelpSection("The manual (Manual menu)", (
+        ("Start", "Give the project a manual, a book in manual/: choose its "
+                  "motif and author; a docs ticket writes the first edition."),
+        ("Motif", "The book's look. Choose a built-in one, have an agent "
+                  "suggest some, or describe your own."),
+        ("Build", "The book as one page: title, copyright, contents, "
+                  "chapters, index. Print it to PDF for paper."),
+        ("Check", "What the book's frame is missing: listed chapters, ids, "
+                  "links, index marks."),
+        ("Docs tickets", "Marked 'manual' on the board. Each merged code "
+                         "ticket leaves one behind to bring the manual up "
+                         "to date; they skip the design."),
     )),
 )

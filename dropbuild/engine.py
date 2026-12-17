@@ -25,6 +25,11 @@ own branch (see :mod:`dropbuild.branches`); PASS commits that branch, and a
 person moving the ticket to Done merges it into the workspace.  A merge that
 conflicts sends the ticket back to In Process to sort the conflict out.
 
+A *docs* ticket (:mod:`dropbuild.manual`) skips the design: it is written
+and then reviewed, and the manual's own check must pass before it can go to
+Review.  When a project has a manual, every code ticket merged into it
+leaves a docs ticket behind it to bring the manual up to date.
+
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
 saying why.  Nothing here ever moves a ticket to Done: that is a person's
 call, from Review.
@@ -42,7 +47,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import branches, model, prompts
+from . import branches, manual, model, prompts
 from .agent import AgentRun, RunResult
 from .config import Settings
 from .model import Ticket
@@ -58,6 +63,10 @@ MISSING_BACKOFF = 60.0
 SHUTDOWN_GRACE = 8.0
 #: The key a project's planning run is filed under.
 PLAN_KEY = "#plan"
+#: The key a project's motif-suggesting run is filed under.
+MOTIF_KEY = "#motif"
+#: The title of the docs ticket that collects merged work for the manual.
+FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
 
 def backoff(attempts: int) -> float:
@@ -91,10 +100,10 @@ class Task:
 
     @property
     def key(self) -> Tuple[str, str]:
-        return (self.project.slug, self.ticket_id or PLAN_KEY)
+        return (self.project.slug, self.ticket_id or "#" + self.stage)
 
     def describe(self) -> str:
-        what = self.ticket_id or "plan"
+        what = self.ticket_id or self.stage
         return f"{what} {model.STAGE_VERBS.get(self.stage, self.stage)}"
 
 
@@ -117,6 +126,9 @@ class Engine:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._done = threading.Condition(self.lock)
+        #: What the owner asked for in a motif, per project, while one is
+        #: being suggested.
+        self._motif_wishes: Dict[str, str] = {}
 
     # -- the scheduler thread -----------------------------------------------
     def start(self) -> None:
@@ -219,6 +231,9 @@ class Engine:
 
     @staticmethod
     def stage_for(ticket: Ticket) -> str:
+        if ticket.is_docs:
+            return model.STAGE_TEST if ticket.column == model.TESTING \
+                else model.STAGE_IMPLEMENT
         if not ticket.design_complete:
             return model.STAGE_DESIGN
         if ticket.column == model.TESTING:
@@ -241,11 +256,26 @@ class Engine:
 
     # -- starting a run --------------------------------------------------------
     def _prompt(self, project: Project, ticket: Optional[Ticket],
-                stage: str, own_branch: bool = False) -> str:
+                stage: str, own_branch: bool = False, cwd: str = "") -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
+        if stage == model.STAGE_MOTIF:
+            current = manual.load_motif(project.manual_dir)
+            return prompts.motif_prompt(
+                project.name, requirements,
+                f"{current.name}: {current.description}" if current else "",
+                self._motif_wishes.get(project.slug, ""))
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others)
+        if ticket.is_docs:
+            problems = manual.check(os.path.join(cwd or project.workspace_dir,
+                                                 manual.MANUAL_DIR))
+            if stage == model.STAGE_TEST:
+                return prompts.docs_review_prompt(project.name, requirements,
+                                                  ticket, others, problems)
+            return prompts.docs_write_prompt(project.name, requirements,
+                                             ticket, others, problems,
+                                             own_branch=own_branch)
         if stage == model.STAGE_IMPLEMENT:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
@@ -260,7 +290,7 @@ class Engine:
     def _begin(self, project: Project, ticket: Optional[Ticket],
                stage: str) -> Task:
         """Start one run; the caller holds the lock."""
-        owner = ticket.id if ticket is not None else "plan"
+        owner = ticket.id if ticket is not None else stage
         directory = project.run_dir(owner)
         os.makedirs(directory, exist_ok=True)
         if ticket is not None:
@@ -274,7 +304,7 @@ class Engine:
         if writes and ticket is not None:
             cwd, own_branch = self._worktree(
                 project, ticket, sync=stage == model.STAGE_IMPLEMENT)
-        prompt = self._prompt(project, ticket, stage, own_branch)
+        prompt = self._prompt(project, ticket, stage, own_branch, cwd)
         with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
             handle.write(prompt)
         profile = self.settings.profile(project.agent)
@@ -303,7 +333,7 @@ class Engine:
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
                                f"(run {number})")
-        tag = ticket.id if ticket is not None else "plan"
+        tag = ticket.id if ticket is not None else stage
 
         def on_line(line: str) -> None:
             project.log(tag, LOG_AGENT, line)
@@ -389,6 +419,8 @@ class Engine:
                 ) -> Optional[Callable[[], None]]:
         project = task.project
         if not task.ticket_id:
+            if task.stage == model.STAGE_MOTIF:
+                return self._finish_motif(task, result)
             return self._finish_plan(task, result)
         ticket = project.tickets.get(task.ticket_id)
         if ticket is None:
@@ -536,6 +568,13 @@ class Engine:
     def _finish_test(self, project: Project, ticket: Ticket, task: Task,
                      result: RunResult) -> Optional[Callable[[], None]]:
         verdict, detail, summary = prompts.parse_result(result.final)
+        if ticket.is_docs and verdict == "PASS":
+            problems = manual.check(os.path.join(
+                task.cwd or project.workspace_dir, manual.MANUAL_DIR))
+            if problems:
+                verdict = "FAIL"
+                detail = ("the reviewer passed it, but the manual's check "
+                          "does not: " + "; ".join(problems[:12]))
         if verdict == "PASS" and result.exit_code in (0, None):
             self._close_run(ticket, task.number, "passed")
             ticket.retry_after = 0.0
@@ -612,6 +651,152 @@ class Engine:
                     + ("" if project.state == model.RUNNING else
                        "; start the project to work on them"))
         return None
+
+    def _finish_motif(self, task: Task, result: RunResult
+                      ) -> Optional[Callable[[], None]]:
+        project = task.project
+        self._motif_wishes.pop(project.slug, None)
+        if task.discard or result.cancelled:
+            project.log("motif", LOG_EVENT, "Motif suggestions stopped")
+            return None
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log("motif", LOG_ERROR, result.error)
+            return None
+        motifs = manual.parse_motifs(result.final)
+        if not motifs:
+            why = result.failure() if not result.ok else \
+                "the answer held no motifs"
+            project.log("motif", LOG_ERROR, f"No motifs suggested: {why}")
+            return None
+        manual._write_json(project.motifs_file,
+                           {"motifs": [m.to_dict() for m in motifs]})
+        project.log("motif", LOG_OK,
+                    f"{plural(len(motifs), 'motif')} suggested: "
+                    + ", ".join(m.name for m in motifs)
+                    + ". Manual > Choose motif to use one.")
+        return None
+
+    # -- the manual -------------------------------------------------------------
+    def has_manual(self, project: Project) -> bool:
+        return manual.exists(project.manual_dir)
+
+    def start_manual(self, project: Project, author: str,
+                     motif: manual.Motif) -> Ticket:
+        """Give the project a manual: its frame in the workspace, and a docs
+        ticket to write it."""
+        with self.lock:
+            manual.create(project.manual_dir, project.name, author, motif)
+            self._commit_manual(project, "dropbuild: start the manual")
+            ticket = project.new_ticket(
+                "Manual: write the first edition",
+                "Write the program's manual from its code and "
+                "documentation: a preface, Getting Started (what it is, "
+                "installing, a first use), a Guide that follows one worked "
+                "example through every feature, and a Reference of every "
+                "command, option, setting, file and exit status, with a "
+                "glossary and index marks throughout. Fill in book.json's "
+                "subtitle, blurb, cover lines and the software's version, "
+                "licence and repository from the project.",
+                actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+            project.log("", LOG_OK, f"Manual started, in the "
+                                    f"{motif.name} motif")
+        self.wake()
+        return ticket
+
+    def refresh_manual(self, project: Project) -> Ticket:
+        """A docs ticket to go over the whole manual against the code."""
+        with self.lock:
+            ticket = project.new_ticket(
+                "Manual: check every chapter against the program",
+                "Read the program as it is now and go over the whole manual "
+                "against it: every command, option, setting, output and "
+                "exit status in the guide and the reference, the glossary "
+                "and the index. Fix what has drifted, add what is missing, "
+                "and take out what the program no longer does.",
+                actor=model.AUTHOR_HUMAN, kind=model.KIND_DOCS)
+        self.wake()
+        return ticket
+
+    def set_motif(self, project: Project, motif: manual.Motif) -> None:
+        with self.lock:
+            manual.save_motif(project.manual_dir, motif)
+            self._commit_manual(project, f"dropbuild: the manual's motif is "
+                                         f"now {motif.name}")
+            project.log("", LOG_OK, f"Manual motif set to {motif.name}")
+
+    def suggest_motifs(self, project: Project, wishes: str = "") -> bool:
+        """Start a run that suggests motifs; False when one is going."""
+        with self.lock:
+            if (project.slug, MOTIF_KEY) in self.tasks:
+                return False
+            self._motif_wishes[project.slug] = wishes
+            self._begin(project, None, model.STAGE_MOTIF)
+            return True
+
+    def suggesting(self, project: Project) -> bool:
+        with self.lock:
+            return (project.slug, MOTIF_KEY) in self.tasks
+
+    @staticmethod
+    def suggested_motifs(project: Project) -> List[manual.Motif]:
+        data = manual._read_json(project.motifs_file) or {}
+        return [manual.Motif.from_dict(m) for m in data.get("motifs") or []
+                if isinstance(m, dict)]
+
+    def _commit_manual(self, project: Project, message: str) -> None:
+        if not self.settings.git:
+            return
+        note = branches.commit_workspace(project.workspace_dir, message)
+        if note:
+            project.log("", LOG_EVENT, f"git: {note}")
+
+    def _follow_up(self, project: Project, merged: Ticket) -> None:
+        """After a code ticket is merged, a docs ticket to cover it.
+
+        Merged work collects in one docs ticket while it waits in the
+        Backlog, so a run of merges makes one pass over the manual, not
+        one each.  The caller holds the lock.
+        """
+        if not self.has_manual(project):
+            return
+        files = branches.last_merge_files(project.workspace_dir)
+        code = [f for f in files
+                if not f.startswith(manual.MANUAL_DIR + "/")]
+        if files and not code:
+            return
+        summary = str(merged.design.get("summary") or merged.description
+                      or "").strip()
+        meets = str(merged.design.get("user_experience") or "").strip()
+        lines = [f"## {merged.id}: {merged.title}"]
+        if summary:
+            lines.append(summary)
+        if meets:
+            lines.append("How users meet it: " + meets)
+        if code:
+            shown = ", ".join(code[:25]) + (" ..." if len(code) > 25 else "")
+            lines.append(f"Files changed: {shown}")
+        section = "\n\n".join(lines)
+        waiting = [t for t in project.tickets_in(model.BACKLOG)
+                   if t.is_docs and t.title == FOLLOW_UP_TITLE
+                   and not t.runs]
+        if waiting:
+            ticket = waiting[0]
+            ticket.description = (ticket.description.rstrip() + "\n\n"
+                                  + section)
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, f"{merged.id} added to the "
+                                              f"manual's follow-up")
+            return
+        ticket = project.new_ticket(
+            FOLLOW_UP_TITLE,
+            "Work below has been merged into the program. Bring the "
+            "manual up to date with it: the guide where users meet each "
+            "change, the reference where it is listed, the glossary and "
+            "the index. Read the code for the details.\n\n" + section,
+            actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+        project.log(ticket.id, LOG_EVENT, f"Docs follow-up for {merged.id}")
 
     # -- stopping runs ---------------------------------------------------------
     def _stop_task(self, task: Task, reason: str) -> None:
@@ -741,6 +926,8 @@ class Engine:
         if merged:
             if note:
                 project.log(ticket.id, LOG_OK, f"git: {note}")
+                if not ticket.is_docs:
+                    self._follow_up(project, ticket)
             return True
         project.comment(ticket, model.AUTHOR_SYSTEM,
                         f"Could not merge into "

@@ -12,6 +12,12 @@ There are four stages:
   plan; end with ``DROPBUILD-RESULT: PASS`` or ``FAIL: <why>``.
 * **plan** -- propose tickets from the requirements, as one JSON object.
   Read-only.
+* **motif** -- propose looks for the project's manual, as one JSON object.
+  Read-only.
+
+A *docs* ticket has no design stage: its implement stage writes the
+project's manual (:func:`docs_write_prompt`) and its test stage reviews it
+(:func:`docs_review_prompt`), with the manual's own check run first.
 
 The answer is read from the agent's *final message*.  The prompt itself is
 often echoed in an agent's output, so every reader here takes the **last**
@@ -267,6 +273,169 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
         "with nothing before or after it:\n"
         '{"tickets": [{"title": "...", "description": "...", '
         '"priority": "normal"}]}',
+    )
+
+
+# ---------------------------------------------------------------------------
+# The manual
+# ---------------------------------------------------------------------------
+
+#: How a manual is laid out and written: the books repository's rules.
+MANUAL_RULES = """\
+The manual is a book, kept in `manual/` in the current directory, laid out
+exactly as follows. Keep to it: a build turns it into a printed book and an
+eBook, and checks it.
+
+- `manual/book.json`: the book's facts and reading order. `title`,
+  `subtitle`, `author`, `edition`, `year`, `licence` and the `software`
+  block (name, version, licence, repository) feed the copyright page; keep
+  them true. `blurb` is the back-cover text, a few paragraphs. `front`
+  lists the front matter (the preface); `parts` lists each part's file and,
+  in reading order, its chapters. Every chapter file must be listed, and
+  every listed file must exist.
+- `manual/parts/N-name.md`: one line, `# Part Name {.part}`. The usual
+  three parts are Getting Started, Guide and Reference; add or rename parts
+  when the program calls for it.
+- `manual/chapters/NN-name.md`: one chapter each, numbered in reading
+  order. The first line is `# Chapter Title {#chapter-id}`, with an id that
+  is unique in the book. Sections are `## Section Title {#chapter-section}`.
+  Link to another chapter or section with `[its title](#its-id)`.
+- Index marks: put `[]{.ix t="term"}` just before the sentence that a reader
+  looking up the term should land on. `t="term!subterm"` makes a
+  subentry, and `t="one; two"` makes two entries. Put commands, flags and
+  file names in backticks inside `t`. Every chapter except the glossary has
+  index marks; the reference chapters have many.
+- `manual/motif.json` is the book's look. Do not change it unless the
+  ticket asks.
+- Pandoc Markdown only: fenced code blocks with a language, pipe tables,
+  lists, **bold**, *italic*. No HTML, no TeX, no `$` maths. Write ’ and —
+  where they are meant.
+
+How it is written:
+
+- Getting Started: what the program is for and what it is not, installing
+  it, and a first use from start to finish, with its real output.
+- Guide: one worked story, carried from chapter to chapter, that uses every
+  feature on the way, each chapter answering one question a user has.
+- Reference: every command, option, setting, environment variable, file
+  and exit status, exactly as the code has them, then a glossary.
+- Plain, exact prose for a capable reader. Every command shown is one the
+  program really accepts; every output shown is what it really prints (run
+  it when you can). Never invent a flag or a behaviour: read the code.
+- No placeholders: no TODO, TBD or "coming soon". Leave a thing out rather
+  than promise it."""
+
+
+def _manual_problems(problems: List[str]) -> str:
+    if not problems:
+        return "The manual's check passes: its frame is sound."
+    shown = "\n".join(f"- {p}" for p in problems[:40])
+    more = f"\n- ...and {len(problems) - 40} more" \
+        if len(problems) > 40 else ""
+    return "The manual's check finds these problems; fix every one:\n" \
+        + shown + more
+
+
+def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
+                      others: List[Ticket], problems: List[str],
+                      own_branch: bool = False) -> str:
+    return _join(
+        f"You are the technical author of the manual for the software "
+        f"project \"{name}\". Its code is in the current directory and its "
+        "manual in `manual/`. Your job is one docs ticket: bring the manual "
+        "in step with the program, as the ticket says. Read the code first; "
+        "the manual describes what the code does, not what anyone hopes.",
+        "# Project requirements\n" + _requirements(requirements),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The manual's check\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Change only the manual: files under `manual/`. Do not change the "
+        "program.\n"
+        "- Update every chapter the change touches: the guide where users "
+        "meet it, the reference where it is listed, the glossary for new "
+        "terms, and index marks for everything a reader would look up.\n"
+        "- If the discussion reports review feedback or failed checks, fix "
+        "exactly that.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSummarise which chapters you changed and why. Then "
+        "end your final message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot finish without a decision or information from "
+        "the project owner:\n"
+        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+    )
+
+
+def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
+                       others: List[Ticket], problems: List[str]) -> str:
+    return _join(
+        f"You are the reviewer of the manual for the software project "
+        f"\"{name}\". Its code is in the current directory and its manual "
+        f"in `manual/`. Ticket {ticket.id} changed the manual; your job is "
+        "to check that the manual is now true to the program and complete "
+        "for what the ticket covers.",
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# The ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The manual's check\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Check every command, option, setting and output the changed "
+        "chapters show against the code; run them where you can.\n"
+        "- Check that what the ticket covers is in the guide, the reference "
+        "and the index.\n"
+        "- Any problem the manual's check lists is a FAIL.\n"
+        "- Do not rewrite the manual yourself: report what is wrong, so the "
+        "ticket goes back to be fixed.",
+        "# Your answer\nList what you checked and what you found. Then end "
+        "your final message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} PASS\n"
+        "or\n"
+        f"{RESULT_MARK} FAIL: <what is wrong, specifically enough to fix>",
+    )
+
+
+def motif_prompt(name: str, requirements: str, current: str,
+                 wishes: str) -> str:
+    return _join(
+        f"You are the designer of the manual for the software project "
+        f"\"{name}\": a printed book and an eBook. Read its requirements, "
+        "and the code in the current directory if there is any. Do not "
+        "create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        "# What a motif is\n"
+        "A motif is the book's look, taken from a world the program belongs "
+        "to: a ship's instrument at night for a tool that finds its way "
+        "through a fleet (deep sea-green, brass, a compass card); a network "
+        "rack for a network tester (navy, rack units, a faceplate of lit "
+        "ports); a ledger for a tool that keeps records. It sets the "
+        "colours, the type and one ornament, and the cover is drawn from it.",
+        "# The current motif\n" + (current or "(none yet)"),
+        "# What the owner asked for\n"
+        + (wishes.strip() or "(nothing in particular: suggest what fits "
+                             "the program best)"),
+        "# What to do\n"
+        "Suggest three motifs that suit this program, different from each "
+        "other and from the current one. If the owner described what they "
+        "want, make the first follow their words closely and the others "
+        "variations on it. Each needs: a short name; a description of two "
+        "or three sentences saying what the look calls to mind and what "
+        "the cover would show; four colours as #rrggbb -- `field` (the deep "
+        "colour of the title page and cover), `accent` (rules, numbers, the "
+        "ornament), `ink` (text) and `paper` (page); one ornament character; "
+        "and CSS font lists for headings, body text and code, free fonts "
+        "first. The text must read well: dark ink on light paper.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing before or after it:\n"
+        '{"motifs": [{"name": "...", "description": "...", '
+        '"field": "#123456", "accent": "#abcdef", "ink": "#111111", '
+        '"paper": "#fafafa", "ornament": "✦", "heading_font": "...", '
+        '"body_font": "...", "code_font": "..."}]}',
     )
 
 

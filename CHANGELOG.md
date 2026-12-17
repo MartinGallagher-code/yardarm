@@ -9,6 +9,16 @@
   any other move leaves the workspace untouched.
 - A merge that conflicts sends the ticket back to In Process; its next build
   merges the workspace in and the agent resolves the conflict.
+- Manuals: a Manual menu gives any project a book in `workspace/manual/`,
+  in the books repository's layout (book.json, parts, chapters with ids and
+  index marks), with a copyright page under a Creative Commons licence.
+- Motifs, the book's look: five built in, more suggested by an agent for
+  the project, or made from the owner's own description.
+- Docs tickets: no design stage, the manual's check must pass before
+  Review, and every merged code ticket leaves one behind it.
+- The book built with Python alone: title, copyright page, contents,
+  numbered chapters and sections, and an index; `python -m dropbuild.manual
+  check|build` from the shell.
 
 ## 0.1.0 — 2026-12-17
 

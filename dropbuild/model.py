@@ -70,12 +70,20 @@ STAGE_DESIGN = "design"
 STAGE_IMPLEMENT = "implement"
 STAGE_TEST = "test"
 STAGE_PLAN = "plan"
+STAGE_MOTIF = "motif"
+
+# What a ticket is for: the program, or its manual.  A docs ticket needs no
+# design document; it is written and checked against the manual's rules.
+KIND_CODE = "code"
+KIND_DOCS = "docs"
+KINDS = (KIND_CODE, KIND_DOCS)
 
 STAGE_VERBS = {
     STAGE_DESIGN: "designing",
     STAGE_IMPLEMENT: "implementing",
     STAGE_TEST: "testing",
     STAGE_PLAN: "planning",
+    STAGE_MOTIF: "suggesting motifs",
 }
 
 # Who wrote a comment.
@@ -286,6 +294,12 @@ class Ticket:
     #: The run going on right now -- {stage, started, run} -- or None.  Kept
     #: on disk so a crash shows what was interrupted; cleared on load.
     active: Optional[Dict[str, Any]] = None
+    #: ``code`` or ``docs`` (:data:`KINDS`).
+    kind: str = KIND_CODE
+
+    @property
+    def is_docs(self) -> bool:
+        return self.kind == KIND_DOCS
 
     @property
     def number(self) -> int:
@@ -320,6 +334,7 @@ class Ticket:
             "history": list(self.history),
             "runs": list(self.runs),
             "active": self.active,
+            "kind": self.kind,
         }
 
     @classmethod
@@ -348,6 +363,8 @@ class Ticket:
         ticket.runs = list(data.get("runs") or [])
         active = data.get("active")
         ticket.active = active if isinstance(active, dict) else None
+        kind = data.get("kind", KIND_CODE)
+        ticket.kind = kind if kind in KINDS else KIND_CODE
         return ticket
 
 

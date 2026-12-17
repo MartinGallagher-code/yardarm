@@ -164,6 +164,21 @@ class Project:
     def worktrees_dir(self) -> str:
         return os.path.join(self.path, "worktrees")
 
+    @property
+    def manual_dir(self) -> str:
+        """The project's manual, as merged so far (:mod:`dropbuild.manual`)."""
+        return os.path.join(self.workspace_dir, "manual")
+
+    @property
+    def motifs_file(self) -> str:
+        """The motifs an agent last suggested for the manual."""
+        return os.path.join(self.path, "motifs.json")
+
+    @property
+    def builds_dir(self) -> str:
+        """Where the manual's built pages go."""
+        return os.path.join(self.path, "build")
+
     def worktree_dir(self, ticket_id: str) -> str:
         """Where a ticket is built and tested, on a branch of its own."""
         return os.path.join(self.worktrees_dir, ticket_id)
@@ -315,8 +330,8 @@ class Project:
 
     # -- tickets -------------------------------------------------------------
     def new_ticket(self, title: str, description: str = "",
-                   priority: str = "normal", actor: str = model.AUTHOR_HUMAN
-                   ) -> Ticket:
+                   priority: str = "normal", actor: str = model.AUTHOR_HUMAN,
+                   kind: str = model.KIND_CODE) -> Ticket:
         ticket_id = f"{self.key}-{self.next_number:03d}"
         while ticket_id in self.tickets or os.path.exists(
                 self.ticket_file(ticket_id)):
@@ -328,7 +343,11 @@ class Project:
                         description=description.strip(),
                         priority=priority if priority in model.PRIORITIES
                         else "normal",
-                        created=when, updated=when)
+                        created=when, updated=when,
+                        kind=kind if kind in model.KINDS
+                        else model.KIND_CODE)
+        if ticket.is_docs:
+            ticket.design_status = model.DESIGN_COMPLETE
         ticket.history.append({"time": when, "actor": actor, "from": "",
                                "to": model.BACKLOG, "why": "created"})
         self.tickets[ticket_id] = ticket

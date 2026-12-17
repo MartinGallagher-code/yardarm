@@ -660,3 +660,35 @@ def test_main_starts_and_stops(tmp_path, monkeypatch):
     assert seen == {"root": str(root), "agent": "claude"}
     # The lock was given back.
     assert main(["--root", str(root)]) == 0
+
+
+def test_a_manual_is_started_checked_and_built(app, monkeypatch):
+    from dropbuild import manual
+    project = project_with_board(app)
+    scripted = ScriptedDialogs(monkeypatch, menu=[1], prompt=["Martin"])
+    app.act("manual_start")
+    menu = next(entry for entry in scripted.seen if entry[0] == "menu")
+    assert any("Rack room" in label for label in menu[2])
+    assert any("Describe the look" in label for label in menu[2])
+    assert manual.load_motif(project.manual_dir).key == "rack-room"
+    assert manual.load_book(project.manual_dir)["author"] == "Martin"
+    assert any(t.is_docs for t in project.tickets.values())
+    scripted = ScriptedDialogs(monkeypatch)
+    app.act("manual_check")
+    assert "no chapters" in scripted.seen[-1][2]
+    app.act("manual_build")
+    built = os.path.join(project.builds_dir, f"{project.slug}-manual.html")
+    assert os.path.exists(built)
+    assert built in scripted.seen[-1][2]
+
+
+def test_describing_a_motif_asks_an_agent(app, monkeypatch):
+    project = project_with_board(app)
+    calls = []
+    monkeypatch.setattr(app.engine, "suggest_motifs",
+                        lambda p, wishes="": calls.append(wishes) or True)
+    labels = len(app.engine.suggested_motifs(project)) + 5
+    ScriptedDialogs(monkeypatch, menu=[labels + 1], prompt=["old maps"])
+    app.act("manual_start")
+    assert calls == ["old maps"]
+    assert not app.engine.has_manual(project)

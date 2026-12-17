@@ -30,12 +30,13 @@ import sys
 import time
 from typing import Callable, Dict, List, Optional
 
-from . import __version__, config, dialogs, helptext, model, textedit, theme
+from . import (__version__, config, dialogs, helptext, manual, model, textedit,
+               theme)
 from .config import Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
-from .util import plural, read_key, typed_char
+from .util import plural, read_key, truncate, typed_char
 from .views import (BoardView, LogView, ProjectsView, RunLogView, TicketView,
                     View)
 
@@ -116,6 +117,15 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
     ]},
+    {"label": "~M~anual", "name": "manual", "items": [
+        {"label": "~S~tart a manual...", "name": "manual_start"},
+        {"label": "~C~hoose motif...", "name": "manual_motif"},
+        {"label": "Su~g~gest motifs...", "name": "manual_suggest"},
+        {"sep": True},
+        {"label": "~B~uild the book", "name": "manual_build"},
+        {"label": "Chec~k~ the manual", "name": "manual_check"},
+        {"label": "~U~pdate it all against the code", "name": "manual_refresh"},
+    ]},
     {"label": "~H~elp", "name": "help", "items": [
         {"label": "~C~ontents", "name": "help", "key": "F1"},
         {"sep": True},
@@ -125,7 +135,9 @@ MENUS: List[dict] = [
 
 #: Actions that need a project, and those that need a ticket.
 NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
-                 "plan", "agent", "parallel", "new_ticket"}
+                 "plan", "agent", "parallel", "new_ticket", "manual_start",
+                 "manual_motif", "manual_suggest", "manual_build",
+                 "manual_check", "manual_refresh"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -416,6 +428,12 @@ class App:
             "redesign": self.a_redesign, "output": self.a_output,
             "ticket_log": self.a_ticket_log,
             "events_only": self.a_events_only,
+            "manual_start": self.a_manual_start,
+            "manual_motif": self.a_manual_motif,
+            "manual_suggest": self.a_manual_suggest,
+            "manual_build": self.a_manual_build,
+            "manual_check": self.a_manual_check,
+            "manual_refresh": self.a_manual_refresh,
         }
 
     def act(self, name: str) -> None:
@@ -738,6 +756,137 @@ class App:
         agent = self.settings.profile(project.agent).name
         self.say(f"Planning tickets for {project.name} with {agent}; they "
                  f"arrive in the Backlog.")
+
+    # -- the manual ------------------------------------------------------------
+    def _pick_motif(self, project: Project, title: str
+                    ) -> Optional[manual.Motif]:
+        """A motif from the built-in looks and the suggested ones; None when
+        the person chose to have some suggested, or nothing."""
+        current = manual.load_motif(project.manual_dir)
+        choices = list(self.engine.suggested_motifs(project)) \
+            + list(manual.MOTIFS)
+        labels = []
+        for motif in choices:
+            first = motif.description.split(". ")[0].rstrip(".")
+            tag = " (suggested)" if motif.source == "suggested" else \
+                " (yours)" if motif.source == "yours" else ""
+            here = " *" if current and current.name == motif.name else ""
+            labels.append(truncate(f"{motif.ornament} {motif.name}{tag}{here}"
+                                   f" -- {first}", 72))
+        labels.append("Suggest new ones for this project...")
+        labels.append("Describe the look you want...")
+        choice = dialogs.menu(
+            self.stdscr, title, labels,
+            text="The motif is the book's look: its colours, type and "
+                 "ornament.\nSuggested ones are an agent's ideas for "
+                 "this project.")
+        if choice is None:
+            return None
+        if choice < len(choices):
+            return choices[choice]
+        wishes = ""
+        if choice == len(choices) + 1:
+            wishes = dialogs.prompt(
+                self.stdscr, "Your motif", "What should the book look and "
+                "feel like?", notes=["An agent turns it into three motifs "
+                                     "to choose from."]) or ""
+            if not wishes.strip():
+                return None
+        self._suggest(project, wishes)
+        return None
+
+    def _suggest(self, project: Project, wishes: str) -> None:
+        if not self.engine.suggest_motifs(project, wishes):
+            self.say("Motifs are already being suggested for this project.")
+            return
+        self.say("Suggesting motifs; when they arrive (see the log), "
+                 "Manual > Choose motif lists them.")
+
+    def a_manual_start(self) -> None:
+        project = self.project()
+        assert project is not None
+        if self.engine.has_manual(project):
+            self.say(f"{project.name} has a manual already: Manual > Update "
+                     f"asks for a full pass over it.")
+            return
+        motif = self._pick_motif(project, "Start a manual: choose its motif")
+        if motif is None:
+            return
+        author = dialogs.prompt(
+            self.stdscr, "Start a manual", "Author, for the title and "
+            "copyright pages:",
+            default=manual.git_author(project.workspace_dir))
+        if author is None or not author.strip():
+            return
+        ticket = self.engine.start_manual(project, author.strip(), motif)
+        self.say(f"Manual started in the {motif.name} motif; {ticket.id} "
+                 f"writes the first edition when the project runs.")
+
+    def a_manual_motif(self) -> None:
+        project = self.project()
+        assert project is not None
+        if not self.engine.has_manual(project):
+            self.say("No manual yet: Manual > Start a manual.")
+            return
+        motif = self._pick_motif(project, "Choose the manual's motif")
+        if motif is None:
+            return
+        self.engine.set_motif(project, motif)
+        self.say(f"The manual is now in the {motif.name} motif; Manual > "
+                 f"Build shows it.")
+
+    def a_manual_suggest(self) -> None:
+        project = self.project()
+        assert project is not None
+        wishes = dialogs.prompt(
+            self.stdscr, "Suggest motifs", "What should the book feel like? "
+            "(blank: let the agent choose)")
+        if wishes is None:
+            return
+        self._suggest(project, wishes)
+
+    def a_manual_build(self) -> None:
+        project = self.project()
+        assert project is not None
+        if not self.engine.has_manual(project):
+            self.say("No manual yet: Manual > Start a manual.")
+            return
+        out = os.path.join(project.builds_dir, f"{project.slug}-manual.html")
+        path, problems = manual.build_html(project.manual_dir, out)
+        text = (f"The book is built:\n{path}\n\nOpen it in a browser; "
+                f"print it to PDF for a paper copy.")
+        if problems:
+            text += (f"\n\nThe check finds "
+                     f"{plural(len(problems), 'problem')}; "
+                     f"Manual > Check lists them.")
+        dialogs.message(self.stdscr, "Build the book", text)
+
+    def a_manual_check(self) -> None:
+        project = self.project()
+        assert project is not None
+        if not self.engine.has_manual(project):
+            self.say("No manual yet: Manual > Start a manual.")
+            return
+        problems = manual.check(project.manual_dir)
+        if not problems:
+            dialogs.message(self.stdscr, "Check the manual",
+                            "The manual passes its check.")
+            return
+        shown = "\n".join(f"- {p}" for p in problems[:30])
+        more = f"\n...and {len(problems) - 30} more" \
+            if len(problems) > 30 else ""
+        dialogs.message(self.stdscr, "Check the manual",
+                        f"{plural(len(problems), 'problem')}:\n{shown}{more}",
+                        error=True)
+
+    def a_manual_refresh(self) -> None:
+        project = self.project()
+        assert project is not None
+        if not self.engine.has_manual(project):
+            self.say("No manual yet: Manual > Start a manual.")
+            return
+        ticket = self.engine.refresh_manual(project)
+        self.say(f"{ticket.id} goes over the whole manual against the code.")
 
     def a_agent(self) -> None:
         project = self.project()

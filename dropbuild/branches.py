@@ -210,3 +210,25 @@ def merge_ticket(repo: str, path: str, ticket_id: str,
             return True, f"merged {branch} into {base_branch(repo)} ({head})"
         except (OSError, subprocess.SubprocessError) as exc:
             return False, f"git failed: {exc}"
+
+
+def commit_workspace(repo: str, message: str) -> str:
+    """Commit what is in the workspace itself (the manual's frame, a new
+    motif) on the workspace's branch; a short note."""
+    if not available(repo):
+        return ""
+    with _lock(repo):
+        try:
+            return _commit_all(repo, message)[1]
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"git failed: {exc}"
+
+
+def last_merge_files(repo: str) -> List[str]:
+    """The files the workspace's last commit -- a merge -- changed."""
+    with _lock(repo):
+        try:
+            result = _git(repo, "diff", "--name-only", "HEAD^1", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            return []
+    return result.stdout.split() if result.returncode == 0 else []

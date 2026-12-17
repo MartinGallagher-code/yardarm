@@ -131,6 +131,8 @@ Everything about a project stays in its directory:
     runs/TA-001/         per run: 01-design.prompt.md, .log, .result.md
     workspace/           the code, as merged so far (a git repository)
     worktrees/TA-001/    one ticket's work in progress, on its own branch
+    build/               the manual, built (below, "The manual")
+    motifs.json          the motifs an agent last suggested for the manual
 ```
 
 Each ticket is built and tested in `worktrees/<id>/`, a git worktree on the
@@ -148,6 +150,64 @@ resolves the conflict, then the ticket comes back to Review.
 
 `git = no` in the settings turns all of this off: every run then works in
 the shared workspace, and nothing is committed.
+
+## The manual
+
+Any project can have a manual: a book about the program, written by the
+agents from its code and kept in step with it. **Manual → Start a manual**
+asks for its motif and its author, puts the book's frame in
+`workspace/manual/` and adds a docs ticket to write the first edition.
+
+The layout is the one the [books](https://github.com/MartinGallagher-code/books)
+repository uses, so a manual can go into that repository's KDP build as it
+is:
+
+```
+workspace/manual/
+  book.json            title, author, edition, year, licence, blurb, reading order
+  motif.json           the book's look
+  parts/1-getting-started.md     "# Getting Started {.part}"
+  chapters/01-first-steps.md     "# First Steps {#first-steps}", then the chapter
+```
+
+Chapters are Pandoc Markdown with an id on every heading and index marks,
+`[]{.ix t="term!subterm; other term"}`, before the sentences a reader
+looking a term up should land on. The usual parts are Getting Started, a
+Guide that follows one worked example through every feature, and a
+Reference of every command, option, setting, file and exit status, with a
+glossary.
+
+**The motif** is the book's look, drawn from a world the program belongs
+to: colours for the title page, the accents and the text, the type, and an
+ornament. Five come built in (chart room, rack room, drafting sheet,
+ledger, field notebook). **Suggest motifs** has an agent propose three
+that fit the project, and **Describe the look you want** turns your own
+words into three to choose from. **Choose motif** changes it at any time.
+
+**Docs tickets** keep the manual current. They skip the design stage: the
+agent writes, a reviewer checks the manual against the code, and the
+manual's own check must pass before the ticket goes to Review. Every code
+ticket merged at Done leaves a docs ticket behind it; merges collect in one
+docs ticket while it waits in the Backlog. **Update it all against the
+code** adds a ticket for a full pass.
+
+**Build the book** makes `build/<project>-manual.html`: the title page, the
+copyright page (the edition, © year and author, the Creative Commons
+licence of the text, the program's own licence, how the book was written,
+the commit it was built from), the contents, every part and chapter
+numbered, and the index. It needs nothing but Python; print it from a
+browser for a PDF. **Check the manual** lists what the frame is missing:
+chapters listed but absent or present but unlisted, headings without ids,
+links that land nowhere, chapters without index marks, placeholders left
+in. The same from the shell:
+
+```bash
+python -m dropbuild.manual check ~/dropbuild-projects/todo-app/workspace/manual
+python -m dropbuild.manual build ~/dropbuild-projects/todo-app/workspace/manual todo.html
+```
+
+The text is CC BY-SA 4.0 unless `book.json`'s `licence` says otherwise
+(CC BY 4.0, CC BY-NC-SA 4.0 or CC0 1.0).
 
 ## Agents
 
