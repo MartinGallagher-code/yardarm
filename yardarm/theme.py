@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 """The Turbo Vision colour engine: sixteen colours, named roles, and chrome.
 
-Adapted from Meridian Commander's ``theme`` module, so dropbuild looks like
+Adapted from Meridian Commander's ``theme`` module, so yardarm looks like
 its sibling: everything is drawn in the sixteen colours an EGA card could
 show, a *scheme* names roles ("what colour is a dialog button"), and this
 module turns those names into curses attributes and hands out the drawing
@@ -17,7 +17,7 @@ The rules the look depends on:
   that has run out of pairs -- falls back to a monochrome attribute chosen for
   that role, so the layout survives even when the colours do not.
 * Frames are drawn with box characters when the locale can encode them and
-  with ASCII when it cannot.  ``DROPBUILD_ASCII=1`` forces ASCII.
+  with ASCII when it cannot.  ``YARDARM_ASCII=1`` forces ASCII.
 """
 
 from __future__ import annotations
@@ -209,7 +209,7 @@ ASCII_GLYPHS = {
 
 def _encoding_handles_box_characters() -> bool:
     """Whether the locale's encoding can carry the box-drawing characters."""
-    if os.environ.get("DROPBUILD_ASCII"):
+    if os.environ.get("YARDARM_ASCII") or os.environ.get("DROPBUILD_ASCII"):
         return False
     try:
         name = codecs.lookup(locale.getpreferredencoding(False) or "").name

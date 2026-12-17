@@ -9,10 +9,10 @@ import time
 
 import pytest
 
-from dropbuild import model
-from dropbuild.app import App
-from dropbuild.store import LOG_AGENT, LOG_EVENT
-from dropbuild.views import BoardView, LogView, RunLogView, TicketView
+from yardarm import model
+from yardarm.app import App
+from yardarm.store import LOG_AGENT, LOG_EVENT
+from yardarm.views import BoardView, LogView, RunLogView, TicketView
 
 from support import (StubScreen, good_design, screen_text, wait_for,
                      with_curses_screen)

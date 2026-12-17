@@ -45,7 +45,7 @@ LOG_ROTATE_BYTES = 8 * 1024 * 1024
 #: Longest line the activity log keeps from an agent's output.
 LOG_LINE_MAX = 600
 
-LOG_EVENT = "event"      # something dropbuild did or decided
+LOG_EVENT = "event"      # something yardarm did or decided
 LOG_AGENT = "agent"      # a line of an agent's output
 LOG_ERROR = "error"      # something went wrong
 LOG_OK = "ok"            # something went right: a ticket advanced
@@ -175,7 +175,7 @@ class Project:
 
     @property
     def manual_dir(self) -> str:
-        """The project's manual, as merged so far (:mod:`dropbuild.manual`)."""
+        """The project's manual, as merged so far (:mod:`yardarm.manual`)."""
         return os.path.join(self.workspace_dir, "manual")
 
     @property
@@ -457,13 +457,13 @@ class Project:
 
 
 class InstanceLocked(Exception):
-    """Another dropbuild is already working on this root."""
+    """Another yardarm is already working on this root."""
 
 
 class Workspace:
     """Every project under one root, and the lock that guards them."""
 
-    LOCK_NAME = ".dropbuild.lock"
+    LOCK_NAME = ".yardarm.lock"
 
     def __init__(self, root: str) -> None:
         self.root = os.path.abspath(os.path.expanduser(root))
@@ -474,7 +474,7 @@ class Workspace:
     def acquire(self) -> None:
         """Claim the root for this process, or raise :class:`InstanceLocked`.
 
-        Two dropbuilds on one root would both run the same tickets.  The
+        Two yardarms on one root would both run the same tickets.  The
         claim is an ``flock`` on a file in the root, so it ends with the
         process however that ends.
         """
@@ -572,8 +572,8 @@ def git_commit(directory: str, message: str) -> str:
             return "nothing to commit"
         identity: List[str] = []
         if not git("config", "user.email").stdout.strip():
-            identity = ["-c", "user.name=dropbuild",
-                        "-c", "user.email=dropbuild@localhost"]
+            identity = ["-c", "user.name=yardarm",
+                        "-c", "user.email=yardarm@localhost"]
         result = subprocess.run(["git", *identity, "commit", "-q", "-m",
                                  message], cwd=directory, capture_output=True,
                                 text=True, timeout=60)

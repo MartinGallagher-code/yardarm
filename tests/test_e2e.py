@@ -15,8 +15,8 @@ import sys
 import termios
 import time
 
-from dropbuild import model
-from dropbuild.store import Workspace
+from yardarm import model
+from yardarm.store import Workspace
 
 from support import STUB_AGENT
 
@@ -24,9 +24,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 F10 = b"\x1b[21~"
 
 
-def test_dropbuild_works_a_ticket_to_review_and_quits(tmp_path, script):
+def test_yardarm_works_a_ticket_to_review_and_quits(tmp_path, script):
     root = tmp_path / "projects"
-    config_dir = tmp_path / "config" / "dropbuild"
+    config_dir = tmp_path / "config" / "yardarm"
     config_dir.mkdir(parents=True)
     (config_dir / "config.ini").write_text(
         f"[workspace]\nroot = {root}\ngit = no\n"
@@ -50,7 +50,7 @@ def test_dropbuild_works_a_ticket_to_review_and_quits(tmp_path, script):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
     env = dict(os.environ, XDG_CONFIG_HOME=str(tmp_path / "config"),
                TERM="xterm-256color", STUB_SCRIPT=script.path)
-    proc = subprocess.Popen([sys.executable, "-m", "dropbuild"],
+    proc = subprocess.Popen([sys.executable, "-m", "yardarm"],
                             stdin=slave, stdout=slave, stderr=slave, env=env,
                             cwd=REPO, start_new_session=True)
     os.close(slave)

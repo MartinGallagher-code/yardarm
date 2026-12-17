@@ -11,9 +11,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from dropbuild import config  # noqa: E402
-from dropbuild.engine import Engine  # noqa: E402
-from dropbuild.store import Workspace  # noqa: E402
+from yardarm import config  # noqa: E402
+from yardarm.engine import Engine  # noqa: E402
+from yardarm.store import Workspace  # noqa: E402
 
 from support import StubScript, stub_profile  # noqa: E402
 

@@ -17,7 +17,7 @@ other agent it is the tail of the output.
 **Tokens** are read from whatever the agent reports (:class:`UsageMeter`):
 Claude Code's ``result`` event, codex's ``turn.completed`` events when it
 writes JSON, or its closing "tokens used" line when it writes text.  An
-agent that reports nothing costs nothing as far as dropbuild can tell.
+agent that reports nothing costs nothing as far as yardarm can tell.
 
 **Stopping** sends ``SIGTERM`` to the run's whole process group -- the agent
 is started in a session of its own, so the shells and test runners it starts
@@ -335,7 +335,7 @@ class AgentRun:
                 time.sleep(0.05)
             self._signal(proc, signal.SIGKILL)
 
-        threading.Thread(target=finish, name="dropbuild-stop",
+        threading.Thread(target=finish, name="yardarm-stop",
                          daemon=True).start()
 
     @staticmethod
@@ -388,7 +388,7 @@ class AgentRun:
             self.started = time.monotonic()
             proc = self.proc
             threading.Thread(target=self._feed, args=(proc,),
-                             name="dropbuild-stdin", daemon=True).start()
+                             name="yardarm-stdin", daemon=True).start()
             timer = threading.Timer(self.timeout, self._on_timeout)
             timer.daemon = True
             timer.start()

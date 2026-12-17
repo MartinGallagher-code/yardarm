@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
-"""The help screen's text: how dropbuild works, and every key."""
+"""The help screen's text: how yardarm works, and every key."""
 
 from __future__ import annotations
 
 from .dialogs import HelpSection
 
 INTRO = (
-    "dropbuild runs a coding agent (codex by default, or Claude Code) in the "
+    "yardarm runs a coding agent (codex by default, or Claude Code) in the "
     "background against your projects. Each project is a directory with its "
-    "requirements, its tickets and its code. While dropbuild is open, every "
+    "requirements, its tickets and its code. While yardarm is open, every "
     "running project's tickets in Backlog, In Process and Testing are worked "
     "on, several at once: each ticket is first written up as a full design "
     "document, then built, then tested. Passing tickets wait in Review for "
@@ -37,7 +37,7 @@ SECTIONS = (
         ("v", "Activity: events only, or everything the agents say."),
         ("x", "Run the project: start what the agents built, on the "
               "terminal, and come back with Enter. The agent says how to "
-              "start it as it builds and tests; with nothing said, dropbuild "
+              "start it as it builds and tests; with nothing said, yardarm "
               "guesses from the files, or asks the agent."),
         ("!", "A shell in the project's workspace (its code), or in the "
               "directory the Files view shows. exit comes back; the agents "

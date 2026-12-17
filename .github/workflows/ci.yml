@@ -54,4 +54,4 @@ jobs:
           python-version: "3.12"
       - run: pip install ruff mypy
       - run: ruff check .
-      - run: mypy dropbuild
+      - run: mypy yardarm

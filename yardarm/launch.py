@@ -7,7 +7,7 @@ Three places say how, and the first that has an answer wins:
 1. **The owner**, who may type a command of their own (Project > Run
    command).  It is rarely needed.
 2. **The agent.**  Every build and test run is asked to end with a
-   ``DROPBUILD-RUN: <command>`` line saying how the project is started as it
+   ``YARDARM-RUN: <command>`` line saying how the project is started as it
    now stands, and the latest one is kept in ``project.json``.  When none has
    said, the owner can ask for a short read-only run that only answers that
    question (the *launch* stage).
@@ -142,7 +142,7 @@ def guess(workspace: str) -> Optional[RunCommand]:
 
 
 def resolve(project) -> Optional[RunCommand]:
-    """How to start ``project`` (a :class:`dropbuild.store.Project`): the
+    """How to start ``project`` (a :class:`yardarm.store.Project`): the
     owner's command, else the agent's, else a guess from the files."""
     if project.run_override:
         return RunCommand(project.run_override, FROM_OWNER, "your command")

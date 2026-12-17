@@ -7,8 +7,8 @@ from __future__ import annotations
 import os
 import time
 
-from dropbuild import config, theme, util
-from dropbuild.config import AgentProfile
+from yardarm import config, theme, util
+from yardarm.config import AgentProfile
 
 
 def test_the_settings_file_is_made_with_the_defaults():
@@ -22,7 +22,7 @@ def test_the_settings_file_is_made_with_the_defaults():
     assert set(settings.profiles) >= {"codex", "claude"}
     assert settings.profile("claude").output == "claude-stream-json"
     assert settings.profile("nobody").name == "codex"
-    assert settings.root_path == os.path.expanduser("~/dropbuild-projects")
+    assert settings.root_path == os.path.expanduser("~/yardarm-projects")
 
 
 def test_codex_and_claude_command_lines():
@@ -89,10 +89,10 @@ def test_schemes():
 
 
 def test_ascii_glyphs(monkeypatch):
-    monkeypatch.setenv("DROPBUILD_ASCII", "1")
+    monkeypatch.setenv("YARDARM_ASCII", "1")
     theme.init()
     assert theme.glyph("tl") == "+"
-    monkeypatch.delenv("DROPBUILD_ASCII")
+    monkeypatch.delenv("YARDARM_ASCII")
     theme.init()
     assert theme.glyph("nonsense") == " "
 
@@ -135,3 +135,22 @@ def test_keys():
     assert util.typed_char("é") == "é"
     assert util.typed_char(260) is None
     assert util.typed_char(10) is None
+
+
+def test_settings_and_projects_from_before_the_rename_still_count(
+        tmp_path, monkeypatch):
+    # yardarm was called dropbuild: its settings and projects stay put.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    old = tmp_path / "config" / "dropbuild"
+    old.mkdir(parents=True)
+    (old / "config.ini").write_text("[agent]\nmax_parallel = 7\n")
+    (tmp_path / "dropbuild-projects").mkdir()
+    assert config.config_dir() == str(old)
+    settings = config.load()
+    assert settings.max_parallel == 7
+    assert settings.root == config.OLD_ROOT
+    (tmp_path / "config" / "yardarm").mkdir()
+    (tmp_path / "yardarm-projects").mkdir()
+    assert config.config_dir().endswith("yardarm")
+    assert config.load().root == config.DEFAULT_ROOT

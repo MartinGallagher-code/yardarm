@@ -3,8 +3,8 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dropbuild"
-version = "0.4.0"
+name = "yardarm"
+version = "0.5.0"
 description = "A Turbo Vision style terminal board that runs coding agents (codex, or Claude Code) in the background on your projects' tickets: requirements in, design documents, builds and tests out, every project on a kanban board."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -38,7 +38,9 @@ dependencies = []
 dev = ["pytest>=7.0", "pytest-timeout>=2.1", "ruff>=0.6", "mypy>=1.8"]
 
 [project.scripts]
-dropbuild = "dropbuild.app:main"
+yardarm = "yardarm.app:main"
+# The old name, for a while, so that nothing that runs it breaks.
+dropbuild = "yardarm.app:main"
 
 [project.urls]
 Homepage = "https://github.com/MartinGallagher-code/dropbuild"
@@ -46,7 +48,7 @@ Repository = "https://github.com/MartinGallagher-code/dropbuild"
 Issues = "https://github.com/MartinGallagher-code/dropbuild/issues"
 
 [tool.setuptools]
-packages = ["dropbuild"]
+packages = ["yardarm"]
 
 [tool.ruff]
 line-length = 100
@@ -61,9 +63,9 @@ ignore = ["B905"]
 [tool.ruff.lint.per-file-ignores]
 # The default settings file is text, and its agent command lines are as long
 # as they are.
-"dropbuild/config.py" = ["E501"]
+"yardarm/config.py" = ["E501"]
 # The cover is the books repository's LaTeX, kept as it is.
-"dropbuild/cover_template.py" = ["E501", "W291"]
+"yardarm/cover_template.py" = ["E501", "W291"]
 
 [tool.mypy]
 # Current mypy checks as 3.10 at the oldest; ruff's py39 target above is what

@@ -268,7 +268,7 @@ class App:
         stdscr.erase()
         height, width = stdscr.getmaxyx()
         if height < 10 or width < 40:
-            theme.paint(stdscr, 0, 0, "Terminal too small for dropbuild",
+            theme.paint(stdscr, 0, 0, "Terminal too small for yardarm",
                         "panel", width)
             stdscr.noutrefresh()
             curses.doupdate()
@@ -301,7 +301,7 @@ class App:
             theme.paint_caption(stdscr, 0, start + 1, entry["label"], role,
                                 hot)
         clock = time.strftime("%H:%M")
-        title = f"dropbuild {__version__}"
+        title = f"yardarm {__version__}"
         if width > 60:
             theme.paint(stdscr, 0, width - len(clock) - len(title) - 5,
                         title, "menudim")
@@ -590,7 +590,7 @@ class App:
         """Run a program on the terminal itself, the screen put away until
         it ends: (its exit status, or None; why it could not start, or "").
 
-        Ctrl-C and Ctrl-\\ reach the program and not dropbuild: while it runs
+        Ctrl-C and Ctrl-\\ reach the program and not yardarm: while it runs
         they are caught here by handlers that do nothing, and a caught
         signal -- unlike an ignored one -- is back to its default in the
         program.  The engine goes on working meanwhile, on its own threads.
@@ -617,8 +617,8 @@ class App:
             if pause:
                 said = (f"could not start: {error}" if error else
                         f"exit status {code}")
-                print(f"\n[dropbuild: {said}. Press Enter to go back to "
-                      f"dropbuild.]", flush=True)
+                print(f"\n[yardarm: {said}. Press Enter to go back to "
+                      f"yardarm.]", flush=True)
                 self.wait_for_enter()
         finally:
             for sig, handler in saved.items():
@@ -669,7 +669,7 @@ class App:
     def opener(self) -> List[str]:
         """The command that opens a file in its application."""
         configured = self.settings.opener or os.environ.get(
-            "DROPBUILD_OPENER", "")
+            "YARDARM_OPENER", os.environ.get("DROPBUILD_OPENER", ""))
         if configured:
             return shlex.split(os.path.expandvars(configured))
         return ["open"] if sys.platform == "darwin" else ["xdg-open"]
@@ -726,8 +726,8 @@ class App:
             self.open_path(found[choice][1])
 
     def a_about(self) -> None:
-        dialogs.message(self.stdscr, "About dropbuild", "\n".join([
-            f"dropbuild {__version__}",
+        dialogs.message(self.stdscr, "About yardarm", "\n".join([
+            f"yardarm {__version__}",
             "Runs coding agents in the background against your projects'",
             "tickets, toward their requirements.",
             "",
@@ -739,7 +739,7 @@ class App:
         ]))
 
     def a_help(self) -> None:
-        dialogs.help_screen(self.stdscr, "dropbuild help", helptext.SECTIONS,
+        dialogs.help_screen(self.stdscr, "yardarm help", helptext.SECTIONS,
                             helptext.INTRO)
 
     def a_colours(self) -> None:
@@ -755,9 +755,9 @@ class App:
     def a_settings(self) -> None:
         path = config.ensure_config()
         text = self.edit_file("Settings", path,
-                              "dropbuild's settings. Changes to agents and "
+                              "yardarm's settings. Changes to agents and "
                               "limits apply to the next run; a new projects "
-                              "root needs a restart of dropbuild.")
+                              "root needs a restart of yardarm.")
         if text is None:
             return
         if not self._external_editor():
@@ -771,7 +771,7 @@ class App:
             self.settings.root = root
         self.settings.scheme = theme.init(self.settings.scheme)
         self.say("Settings reloaded" + (" (the new projects root takes "
-                                         "effect when dropbuild restarts)"
+                                         "effect when yardarm restarts)"
                                          if root_changed else ""))
 
     def a_quit(self) -> None:
@@ -781,8 +781,8 @@ class App:
                     self.stdscr, "Quit",
                     f"{plural(len(live), 'agent run')} going. Quitting stops "
                     f"{'it' if len(live) == 1 else 'them'};\nthe work is "
-                    f"picked up again the next time dropbuild runs.\n\n"
-                    f"Quit dropbuild?"):
+                    f"picked up again the next time yardarm runs.\n\n"
+                    f"Quit yardarm?"):
                 return
         self.running = False
 
@@ -1088,6 +1088,9 @@ class App:
 
     def _child_env(self, project: Project) -> Dict[str, str]:
         env = dict(os.environ)
+        env["YARDARM_PROJECT"] = project.path
+        env["YARDARM_WORKSPACE"] = project.workspace_dir
+        # The old names too, for scripts written when yardarm was dropbuild.
         env["DROPBUILD_PROJECT"] = project.path
         env["DROPBUILD_WORKSPACE"] = project.workspace_dir
         return env
@@ -1099,8 +1102,8 @@ class App:
         shell = os.environ.get("SHELL") or "/bin/sh"
         code, error = self.outside(
             [shell], cwd=directory, env=self._child_env(project),
-            banner=f"dropbuild: a shell in {directory}\n"
-                   f"Type exit (or Ctrl-D) to go back to dropbuild. The "
+            banner=f"yardarm: a shell in {directory}\n"
+                   f"Type exit (or Ctrl-D) to go back to yardarm. The "
                    f"agents keep working meanwhile.\n")
         if error:
             dialogs.message(self.stdscr, "Shell",
@@ -1145,7 +1148,7 @@ class App:
         code, error = self.outside(
             [RUN_SHELL, "-c", command], cwd=directory,
             env=self._child_env(project), pause=True,
-            banner=f"dropbuild: running {project.name}\n  $ {command}\n"
+            banner=f"yardarm: running {project.name}\n  $ {command}\n"
                    f"  in {directory}\n  Ctrl-C stops it.\n")
         said = f"could not start: {error}" if error else f"exit status {code}"
         with self.ws.lock:
@@ -1162,7 +1165,7 @@ class App:
             ["Ask the agent how to start it", "Type the command myself..."],
             keys=["a", "t"],
             text="No agent has said how to start it yet, and nothing in its\n"
-                 "workspace looks like a program dropbuild knows.")
+                 "workspace looks like a program yardarm knows.")
         if choice == 0:
             self._ask_how_to_run(project)
         elif choice == 1:
@@ -1183,7 +1186,7 @@ class App:
             found = launch.resolve(project)
             agents = project.run_command
         notes = ["It runs with /bin/sh in the project's workspace.",
-                 "Blank: use the agent's command, or dropbuild's guess."]
+                 "Blank: use the agent's command, or yardarm's guess."]
         if agents:
             notes.insert(0, f"The agent's: {agents}")
         answer = dialogs.prompt(
@@ -1549,7 +1552,7 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
 
 
 def _held(signum, frame) -> None:
-    """A signal meant for a program dropbuild is running: nothing to do."""
+    """A signal meant for a program yardarm is running: nothing to do."""
 
 
 def _exit_on_signal(signum, frame) -> None:
@@ -1560,7 +1563,7 @@ def main(argv: List[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        prog="dropbuild",
+        prog="yardarm",
         description="A Turbo Vision board that runs coding agents (codex, or "
                     "Claude Code) in the background on your projects' "
                     "tickets.")
@@ -1589,11 +1592,11 @@ def main(argv: List[str] | None = None) -> int:
     try:
         workspace.acquire()
     except InstanceLocked:
-        print(f"dropbuild is already running on {workspace.root}",
+        print(f"yardarm is already running on {workspace.root}",
               file=sys.stderr)
         return 1
     except OSError as exc:
-        print(f"dropbuild: cannot use {workspace.root}: {exc}",
+        print(f"yardarm: cannot use {workspace.root}: {exc}",
               file=sys.stderr)
         return 1
     workspace.load()

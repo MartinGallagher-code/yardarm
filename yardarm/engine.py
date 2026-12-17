@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 """The engine: works off every running project's board in the background.
 
-While dropbuild runs, a scheduler thread looks at each project that is
+While yardarm runs, a scheduler thread looks at each project that is
 *running* and starts agent runs on the tickets that need one, up to the
 parallel limits -- ``max_parallel`` across everything, and each project's own
 limit.  Every run gets a thread of its own; the screen never waits for one,
@@ -21,7 +21,7 @@ What a ticket needs depends on where it is:
   FAIL sends it back to In Process with the failure as a comment.
 
 With git on, a ticket is built and tested in a worktree of its own, on its
-own branch (see :mod:`dropbuild.branches`); PASS commits that branch, and a
+own branch (see :mod:`yardarm.branches`); PASS commits that branch, and a
 person moving the ticket to Done merges it into the workspace.  If the
 workspace has moved on since the ticket was tested, the branch is brought up
 to date and the ticket is tested again first, and merged and put in Done the
@@ -30,12 +30,12 @@ never merged untested together.  A conflict sends the ticket back to In
 Process to sort it out.  At start-up, what a crash left behind -- stale
 worktrees, merged branches, git lock files, a half-done merge -- is tidied.
 
-A *docs* ticket (:mod:`dropbuild.manual`) skips the design: it is written
+A *docs* ticket (:mod:`yardarm.manual`) skips the design: it is written
 and then reviewed, and the manual's own check must pass before it can go to
 Review.  When a project has a manual, every code ticket merged into it
 leaves a docs ticket behind it to bring the manual up to date.
 A build or test answer that says how the project is started (a
-``DROPBUILD-RUN:`` line) is kept on the project, whatever the verdict, and
+``YARDARM-RUN:`` line) is kept on the project, whatever the verdict, and
 the owner can ask for a *launch* run that answers only that.
 
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
@@ -93,7 +93,7 @@ def backoff(attempts: int) -> float:
 
 
 def _thread(work: Callable[[], None]) -> None:
-    threading.Thread(target=work, name="dropbuild-run", daemon=True).start()
+    threading.Thread(target=work, name="yardarm-run", daemon=True).start()
 
 
 @dataclass
@@ -108,7 +108,7 @@ class Task:
     run: Optional[AgentRun] = None
     started: float = field(default_factory=time.time)
     #: Set when the run's result must be thrown away: a person moved the
-    #: ticket, the project was paused or restarted, or dropbuild is closing.
+    #: ticket, the project was paused or restarted, or yardarm is closing.
     discard: bool = False
     reason: str = ""
     #: Where the run works: the ticket's worktree, or the shared workspace.
@@ -153,7 +153,7 @@ class Engine:
         self.recover()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop,
-                                        name="dropbuild-engine", daemon=True)
+                                        name="yardarm-engine", daemon=True)
         self._thread.start()
 
     def wake(self) -> None:
@@ -176,7 +176,7 @@ class Engine:
         self._wake.set()
         with self.lock:
             for task in list(self.tasks.values()):
-                self._stop_task(task, "dropbuild was closed")
+                self._stop_task(task, "yardarm was closed")
         deadline = time.monotonic() + grace
         with self._done:
             while self.tasks and time.monotonic() < deadline:
@@ -625,7 +625,7 @@ class Engine:
 
     @staticmethod
     def _take_run_line(project: Project, ticket: Ticket, text: str) -> str:
-        """Keep a DROPBUILD-RUN: line's command; the answer without it."""
+        """Keep a YARDARM-RUN: line's command; the answer without it."""
         rest, command = prompts.parse_run(text)
         if command:
             project.set_run_command(command, ticket.id)
@@ -832,7 +832,7 @@ class Engine:
         ticket to write it."""
         with self.lock:
             manual.create(project.manual_dir, project.name, author, motif)
-            self._commit_manual(project, "dropbuild: start the manual")
+            self._commit_manual(project, "yardarm: start the manual")
             ticket = project.new_ticket(
                 "Manual: write the first edition",
                 "Write the program's manual from its code and "
@@ -867,7 +867,7 @@ class Engine:
     def set_motif(self, project: Project, motif: manual.Motif) -> None:
         with self.lock:
             manual.save_motif(project.manual_dir, motif)
-            self._commit_manual(project, f"dropbuild: the manual's motif is "
+            self._commit_manual(project, f"yardarm: the manual's motif is "
                                          f"now {motif.name}")
             project.log("", LOG_OK, f"Manual motif set to {motif.name}")
             self._cover_ticket(project, motif)

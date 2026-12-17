@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from dropbuild import model
+from yardarm import model
 
 from support import good_design
 

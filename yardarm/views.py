@@ -7,7 +7,7 @@ Each view draws itself into the desktop -- the rectangle between the menu
 bar and the hint line -- as one or more Turbo Vision windows, answers the
 keys that are its own, and names the F-keys the key bar shows for it.  What
 a key *does* to a project or a ticket is an action of the application
-(:mod:`dropbuild.app`), so the menu bar, the F-keys and the letters all
+(:mod:`yardarm.app`), so the menu bar, the F-keys and the letters all
 reach the same code.
 
 Views read the projects under the workspace's lock, briefly, every time they
@@ -573,7 +573,7 @@ class BoardView(View):
         if ticket.comments and h >= 7:
             last = ticket.comments[-1]
             who = {model.AUTHOR_HUMAN: "You", model.AUTHOR_AGENT: "Agent",
-                   model.AUTHOR_SYSTEM: "dropbuild"}.get(str(last.get("author")),
+                   model.AUTHOR_SYSTEM: "yardarm"}.get(str(last.get("author")),
                                                          "?")
             first = str(last.get("text", "")).strip().split("\n")[0]
             rows.append([(f"{who}, {short_time(last.get('time'))}: ",
@@ -633,7 +633,9 @@ class BoardView(View):
 # ---------------------------------------------------------------------------
 
 AUTHOR_NAMES = {model.AUTHOR_HUMAN: "You", model.AUTHOR_AGENT: "Agent",
-                model.AUTHOR_SYSTEM: "dropbuild"}
+                model.AUTHOR_SYSTEM: "yardarm",
+                # Comments written when yardarm was called dropbuild.
+                "dropbuild": "yardarm"}
 
 
 class Document:

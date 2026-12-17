@@ -5,11 +5,11 @@
 There are four stages:
 
 * **design** -- write the ticket up as a design document, every field of
-  :data:`dropbuild.model.DESIGN_FIELDS`, as one JSON object.  Read-only.
+  :data:`yardarm.model.DESIGN_FIELDS`, as one JSON object.  Read-only.
 * **implement** -- build the ticket as designed; end with a
-  ``DROPBUILD-RESULT: DONE`` or ``BLOCKED: <why>`` line.
+  ``YARDARM-RESULT: DONE`` or ``BLOCKED: <why>`` line.
 * **test** -- check the ticket against its acceptance criteria and test
-  plan; end with ``DROPBUILD-RESULT: PASS`` or ``FAIL: <why>``.
+  plan; end with ``YARDARM-RESULT: PASS`` or ``FAIL: <why>``.
 * **plan** -- propose tickets from the requirements, as one JSON object.
   Read-only.
 * **motif** -- propose looks for the project's manual, as one JSON object.
@@ -19,11 +19,11 @@ A *docs* ticket has no design stage: its implement stage writes the
 project's manual (:func:`docs_write_prompt`) and its test stage reviews it
 (:func:`docs_review_prompt`), with the manual's own check run first.
 * **launch** -- say how a person starts the project, on a
-  ``DROPBUILD-RUN: <command>`` line.  Read-only.
+  ``YARDARM-RUN: <command>`` line.  Read-only.
 
-Build and test answers may carry a ``DROPBUILD-RUN:`` line too, and do
-whenever the project can be started: that is how dropbuild knows how to run
-it without being told (:mod:`dropbuild.launch`).
+Build and test answers may carry a ``YARDARM-RUN:`` line too, and do
+whenever the project can be started: that is how yardarm knows how to run
+it without being told (:mod:`yardarm.launch`).
 
 The answer is read from the agent's *final message*.  The prompt itself is
 often echoed in an agent's output, so every reader here takes the **last**
@@ -40,11 +40,14 @@ from . import model
 from .model import DESIGN_FIELDS, Ticket
 from .util import stamp
 
-RESULT_MARK = "DROPBUILD-RESULT:"
-_RESULT = re.compile(r"^\s*[*`>#-]*\s*DROPBUILD-RESULT:\s*\**\s*([A-Za-z]+)"
+RESULT_MARK = "YARDARM-RESULT:"
+# The old name's markers are read too: yardarm was called dropbuild.
+_RESULT = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RESULT:\s*\**\s*"
+                     r"([A-Za-z]+)"
                      r"[*`]*\s*:?\s*(.*)$")
-RUN_MARK = "DROPBUILD-RUN:"
-_RUN = re.compile(r"^\s*[*`>#-]*\s*DROPBUILD-RUN:\s*\**\s*(.*?)\s*$")
+RUN_MARK = "YARDARM-RUN:"
+_RUN = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RUN:\s*\**\s*"
+                  r"(.*?)\s*$")
 #: What a launch answer says when there is nothing to start.
 RUN_NONE = "NONE"
 _NOTHING = re.compile(r"(?i)^(none|n/a|nothing)\b|^-+$")
@@ -91,7 +94,7 @@ def _discussion(ticket: Ticket) -> str:
     for entry in recent:
         who = {model.AUTHOR_HUMAN: "Project owner",
                model.AUTHOR_AGENT: "Agent",
-               model.AUTHOR_SYSTEM: "dropbuild"}.get(str(entry.get("author")),
+               model.AUTHOR_SYSTEM: "yardarm"}.get(str(entry.get("author")),
                                                      entry.get("author", "?"))
         stage = entry.get("stage")
         if stage:
@@ -211,7 +214,7 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
 def _sharing(own_branch: bool) -> str:
     if own_branch:
         return ("- This directory is a git worktree on this ticket's own "
-                "branch. dropbuild commits and merges it: do not commit, "
+                "branch. yardarm commits and merges it: do not commit, "
                 "switch branches, rebase or reset. If files hold git conflict "
                 "markers, resolve them first, keeping both sides' intent.")
     return ("- Other tickets may be in progress in this directory at the "
@@ -536,7 +539,7 @@ def motif_prompt(name: str, requirements: str, current: str,
 # ---------------------------------------------------------------------------
 
 def parse_run(text: str) -> Tuple[str, Optional[str]]:
-    """The ``DROPBUILD-RUN:`` line of ``text``, taken out of it.
+    """The ``YARDARM-RUN:`` line of ``text``, taken out of it.
 
     Returns (the text without any such line, the command on the last one).
     The command is None when there is no such line, and "" when the line
@@ -558,7 +561,7 @@ def parse_run(text: str) -> Tuple[str, Optional[str]]:
     return "\n".join(kept), command
 
 def parse_result(text: str) -> Tuple[Optional[str], str, str]:
-    """The verdict on the last ``DROPBUILD-RESULT:`` line of ``text``.
+    """The verdict on the last ``YARDARM-RESULT:`` line of ``text``.
 
     Returns (verdict, detail, summary): the verdict upper-cased, or None
     when there is no such line; what follows it on that line and any lines

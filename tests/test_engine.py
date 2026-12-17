@@ -11,9 +11,9 @@ import time
 
 import pytest
 
-from dropbuild import model
-from dropbuild.engine import Engine, backoff
-from dropbuild.store import LOG_ERROR, Project, Workspace
+from yardarm import model
+from yardarm.engine import Engine, backoff
+from yardarm.store import LOG_ERROR, Project, Workspace
 
 from support import good_design, stub_profile, wait_for
 
@@ -80,7 +80,7 @@ def test_a_ticket_goes_from_backlog_to_review(ws, engine, script):
     assert all(c["cwd"] == project.workspace_dir for c in calls)
     # The implement prompt carried the design and the requirements.
     assert "A todo app with lists and due dates." in calls[1]["prompt"]
-    assert "DROPBUILD-RESULT" in calls[1]["prompt"]
+    assert "YARDARM-RESULT" in calls[1]["prompt"]
     # Everything about the run stayed inside the project's directory.
     run_dir = project.run_dir(ticket.id)
     names = sorted(os.listdir(run_dir))
@@ -256,7 +256,7 @@ def test_redesign_and_editing_a_field(ws, engine, script):
 # ---------------------------------------------------------------------------
 
 def test_an_agent_that_needs_help_blocks(ws, engine, script):
-    script.add("implement", "Looked around.\nDROPBUILD-RESULT: BLOCKED: "
+    script.add("implement", "Looked around.\nYARDARM-RESULT: BLOCKED: "
                             "which payment provider?")
     project = make(ws)
     ticket = project.new_ticket("Take payments")
@@ -270,7 +270,7 @@ def test_an_agent_that_needs_help_blocks(ws, engine, script):
 
 
 def test_a_failed_test_goes_back_to_in_process(ws, engine, script):
-    script.add("test", "Checked.\nDROPBUILD-RESULT: FAIL: the date is wrong")
+    script.add("test", "Checked.\nYARDARM-RESULT: FAIL: the date is wrong")
     project = make(ws)
     ticket = project.new_ticket("Add due dates")
     started(engine, project)
@@ -320,9 +320,9 @@ def test_backoff_grows_and_stops_growing():
 
 
 def test_a_missing_agent_holds_everything(ws, engine, script, settings):
-    from dropbuild.config import AgentProfile
+    from yardarm.config import AgentProfile
     settings.profiles["ghost"] = AgentProfile(
-        "ghost", "dropbuild-no-such-agent-here {mode_args}")
+        "ghost", "yardarm-no-such-agent-here {mode_args}")
     settings.agent = "ghost"
     project = make(ws)
     ticket = project.new_ticket("Add due dates")
@@ -374,7 +374,7 @@ def test_a_passing_ticket_is_committed_on_its_own_branch(ws, engine, script,
     started(engine, project)
     drive(engine, lambda: ticket.column == model.REVIEW)
     log = _git(project.workspace_dir, "log", "--format=%s",
-               f"dropbuild/{ticket.id}")
+               f"yardarm/{ticket.id}")
     assert f"{ticket.id}: Add due dates" in log
     # Nothing reaches the workspace's branch until a person says Done.
     main = _git(project.workspace_dir, "log", "--format=%s", "HEAD")
@@ -390,9 +390,9 @@ def test_a_passing_ticket_is_committed_on_its_own_branch(ws, engine, script,
 @needs_git
 def test_tickets_at_once_work_apart(ws, engine, script, settings):
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"},
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"},
                 "sleep": 1},
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"},
                 "sleep": 1})
     project = git_project(ws, settings)
     first = project.new_ticket("First")
@@ -402,7 +402,7 @@ def test_tickets_at_once_work_apart(ws, engine, script, settings):
           and second.column == model.REVIEW)
     for ticket in (first, second):
         files = _git(project.workspace_dir, "ls-tree", "-r", "--name-only",
-                     f"dropbuild/{ticket.id}").split()
+                     f"yardarm/{ticket.id}").split()
         # Each branch holds one ticket's file, never the other's.
         assert len([f for f in files if f in ("a.txt", "b.txt")]) == 1
 
@@ -421,7 +421,7 @@ def test_done_merges_the_branch_and_tidies_up(ws, engine, script, settings):
         project.workspace_dir, "log", "--format=%s", "HEAD")
     assert not os.path.exists(project.worktree_dir(ticket.id))
     assert not _git(project.workspace_dir, "branch", "--list",
-                    f"dropbuild/{ticket.id}").strip()
+                    f"yardarm/{ticket.id}").strip()
 
 
 @needs_git
@@ -443,9 +443,9 @@ def test_a_rejected_ticket_leaves_the_workspace_alone(ws, engine, script,
 def test_a_merge_conflict_sends_the_ticket_back(ws, engine, script,
                                                 settings):
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE",
+               {"final": "YARDARM-RESULT: DONE",
                 "write": {"same.txt": "first\n"}},
-               {"final": "DROPBUILD-RESULT: DONE",
+               {"final": "YARDARM-RESULT: DONE",
                 "write": {"same.txt": "second\n"}})
     project = git_project(ws, settings)
     first = project.new_ticket("First")
@@ -461,7 +461,7 @@ def test_a_merge_conflict_sends_the_ticket_back(ws, engine, script,
     assert "Could not merge" in second.comments[-1]["text"]
     assert not _git(project.workspace_dir, "status", "--porcelain").strip()
     # Back at work, the branch is brought up to date and the agent is told.
-    script.add("implement", {"final": "DROPBUILD-RESULT: DONE",
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
                              "write": {"same.txt": "both\n"}})
     engine.start_project(project)
     drive(engine, lambda: second.column == model.REVIEW)
@@ -614,7 +614,7 @@ def test_edit_and_priority(ws, engine, script):
 # ---------------------------------------------------------------------------
 
 def _manual_project(ws, engine, settings, git=False):
-    from dropbuild import manual
+    from yardarm import manual
     settings.git = git
     with ws.lock:
         project = ws.create_project("Todo", git=git)
@@ -636,8 +636,8 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
     with ws.lock:
         project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
     # The first go leaves the manual short of its check: back it comes.
-    script.add("implement", {"final": "DROPBUILD-RESULT: DONE"},
-               {"final": "DROPBUILD-RESULT: DONE", "write": good_files()})
+    script.add("implement", {"final": "YARDARM-RESULT: DONE"},
+               {"final": "YARDARM-RESULT: DONE", "write": good_files()})
     started(engine, project)
     drive(engine, lambda: ticket.column == model.IN_PROCESS
           and ticket.attempts == 1)
@@ -660,8 +660,8 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     first = project.new_ticket("Add due dates")
     second = project.new_ticket("Add lists")
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.py": "a\n"}},
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.py": "b\n"}})
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.py": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.py": "b\n"}})
     started(engine, project)
     drive(engine, lambda: first.column == model.REVIEW
           and second.column == model.REVIEW)
@@ -696,7 +696,7 @@ def test_motifs_are_suggested_and_kept(ws, engine, script, settings):
     assert "something about railways" in prompt
     assert "Chart room" in prompt                    # the current motif
     engine.set_motif(project, motif)
-    from dropbuild import manual
+    from yardarm import manual
     assert manual.load_motif(project.manual_dir).name == "Signal box"
 
 
@@ -708,8 +708,8 @@ COVER_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400">'
 
 def test_the_cover_is_drawn_in_the_motif_and_must_pass_its_check(
         ws, engine, script, settings):
-    from dropbuild import manual
-    from dropbuild.cover_template import COVER_LATEX
+    from yardarm import manual
+    from yardarm.cover_template import COVER_LATEX
     from test_manual import good_files
     project = _manual_project(ws, engine, settings)
     writing, cover = sorted(project.tickets.values(), key=lambda t: t.id)
@@ -724,8 +724,8 @@ def test_the_cover_is_drawn_in_the_motif_and_must_pass_its_check(
         manual.MOTIF_BY_KEY["ledger"].to_dict())
     # A manual that passes, but no cover yet: back it comes.
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE", "write": files},
-               {"final": "DROPBUILD-RESULT: DONE",
+               {"final": "YARDARM-RESULT: DONE", "write": files},
+               {"final": "YARDARM-RESULT: DONE",
                 "write": {"manual/cover.latex": COVER_LATEX,
                           "manual/cover.svg": COVER_SVG}})
     started(engine, project)
@@ -743,8 +743,8 @@ def test_the_cover_is_drawn_in_the_motif_and_must_pass_its_check(
 def test_done_re_tests_on_the_latest_workspace_before_merging(
         ws, engine, script, settings):
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"}},
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"}})
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"}})
     project = git_project(ws, settings)
     first = project.new_ticket("First")
     second = project.new_ticket("Second")
@@ -776,8 +776,8 @@ def test_done_re_tests_on_the_latest_workspace_before_merging(
 @needs_git
 def test_a_failed_re_test_merges_nothing(ws, engine, script, settings):
     script.add("implement",
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"}},
-               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"}})
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"}})
     project = git_project(ws, settings)
     first = project.new_ticket("First")
     second = project.new_ticket("Second")
@@ -792,8 +792,8 @@ def test_a_failed_re_test_merges_nothing(ws, engine, script, settings):
     # differ from the number of calls logged.
     with open(script.path + ".counts", encoding="utf-8") as handle:
         done = json.load(handle).get("test", 0)
-    script.add("test", *(["DROPBUILD-RESULT: PASS"] * done),
-               {"final": "DROPBUILD-RESULT: FAIL: breaks with First"})
+    script.add("test", *(["YARDARM-RESULT: PASS"] * done),
+               {"final": "YARDARM-RESULT: FAIL: breaks with First"})
     engine.start_project(project)
     drive(engine, lambda: second.column == model.IN_PROCESS)
     assert not second.land_on_pass
@@ -809,7 +809,7 @@ def test_start_up_tidies_what_a_crash_left(ws, settings, script):
     kept = project.new_ticket("Still going")
     gone = project.new_ticket("Finished")
     repo = project.workspace_dir
-    from dropbuild import branches
+    from yardarm import branches
     for ticket in (kept, gone):
         assert branches.open_worktree(repo, project.worktree_dir(ticket.id),
                                       ticket.id)[0]
@@ -822,7 +822,7 @@ def test_start_up_tidies_what_a_crash_left(ws, settings, script):
     branches.commit_ticket(project.worktree_dir(gone.id), "unmerged work")
     os.makedirs(os.path.join(project.worktrees_dir, "stray"))
     open(os.path.join(repo, ".git", "index.lock"), "w").close()
-    subprocess.run(["git", "branch", "dropbuild/OLD-001"], cwd=repo,
+    subprocess.run(["git", "branch", "yardarm/OLD-001"], cwd=repo,
                    check=True)
     engine.recover()
     text = "\n".join(line.text for line in project.log_snapshot())
@@ -830,10 +830,10 @@ def test_start_up_tidies_what_a_crash_left(ws, settings, script):
     assert not os.path.exists(os.path.join(project.worktrees_dir, "stray"))
     assert not os.path.exists(project.worktree_dir(gone.id))
     assert os.path.exists(project.worktree_dir(kept.id))
-    heads = _git(repo, "branch", "--list", "dropbuild/*")
+    heads = _git(repo, "branch", "--list", "yardarm/*")
     assert "OLD-001" not in heads                 # merged: deleted
     assert gone.id in heads                       # unmerged: kept
-    assert f"kept dropbuild/{gone.id}" in text
+    assert f"kept yardarm/{gone.id}" in text
     assert "stale lock" in text
 
 
@@ -843,7 +843,7 @@ def test_a_ticket_over_its_token_cap_is_held(ws, engine, script, settings):
     settings.usd_per_million_output = 10.0
     script.add("design", {"final": json.dumps(good_design()),
                           "lines": ["thinking", "tokens used", "20,000"]})
-    script.add("implement", {"final": "DROPBUILD-RESULT: DONE",
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
                              "lines": ["tokens used: 9,000"]})
     project = make(ws)
     ticket = project.new_ticket("Add due dates")
@@ -871,3 +871,19 @@ def test_planning_tokens_count_for_the_project(ws, engine, script):
     settle(engine)
     assert project.usage().tokens == 1500
     assert Project(project.path).load().usage().tokens == 1500
+
+
+@needs_git
+def test_a_branch_from_before_the_rename_is_taken_over(ws, settings, script):
+    from yardarm import branches
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Old work")
+    repo = project.workspace_dir
+    branches.open_worktree(repo, project.worktree_dir(ticket.id), ticket.id)
+    _git(repo, "branch", "-m", f"yardarm/{ticket.id}",
+         f"dropbuild/{ticket.id}")
+    Engine(ws, settings).recover()
+    heads = _git(repo, "branch", "--list")
+    assert f"yardarm/{ticket.id}" in heads and "dropbuild/" not in heads
+    assert branches.has_branch(repo, ticket.id)
+    assert os.path.exists(project.worktree_dir(ticket.id))

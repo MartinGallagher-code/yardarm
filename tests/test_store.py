@@ -12,8 +12,8 @@ import threading
 
 import pytest
 
-from dropbuild import model, store
-from dropbuild.store import (LOG_AGENT, LOG_EVENT, InstanceLocked, Project,
+from yardarm import model, store
+from yardarm.store import (LOG_AGENT, LOG_EVENT, InstanceLocked, Project,
                              Workspace)
 
 
@@ -132,7 +132,7 @@ def test_logging_from_many_threads(ws):
         == 800
 
 
-def test_one_dropbuild_per_root(tmp_path):
+def test_one_yardarm_per_root(tmp_path):
     first = Workspace(str(tmp_path / "root"))
     first.acquire()
     second = Workspace(str(tmp_path / "root"))
@@ -165,7 +165,7 @@ def test_git(tmp_path, monkeypatch):
     assert store.git_commit(directory, "First").startswith("committed")
     log = subprocess.run(["git", "log", "--format=%an %s"], cwd=directory,
                          capture_output=True, text=True).stdout
-    assert log.strip() == "dropbuild First"
+    assert log.strip() == "yardarm First"
 
 
 def test_git_missing(tmp_path, monkeypatch):

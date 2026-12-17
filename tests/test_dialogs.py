@@ -8,7 +8,7 @@ import curses
 
 import pytest
 
-from dropbuild import dialogs, helptext
+from yardarm import dialogs, helptext
 
 from support import screen_text, script_keys, typed, with_curses_screen
 

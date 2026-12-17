@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 — 2026-12-17
+
+- Renamed **yardarm**, from dropbuild: the package, the command, the
+  settings folder (`~/.config/yardarm`), the projects folder
+  (`~/yardarm-projects`), ticket branches (`yardarm/<id>`), the lines agents
+  end with (`YARDARM-RESULT:`, `YARDARM-RUN:`) and the variables a run or
+  shell gets (`YARDARM_PROJECT`, `YARDARM_WORKSPACE`). Nothing has to move:
+  an old settings or projects folder is used while there is no new one, old
+  branches are renamed when yardarm meets them, the old lines are still
+  read, the old variables are still set, and `dropbuild` still runs it.
+
 ## 0.4.0 — 2026-12-17
 
 - Tokens: every run's, read from what Claude Code and codex report, in the
@@ -16,7 +27,7 @@
   half-done merge, stray worktree folders, and the worktrees and merged
   branches of tickets that are Done or gone.
 - Every ticket is built and tested in a git worktree of its own, on the
-  branch `dropbuild/<id>`, so parallel runs never share files.
+  branch `yardarm/<id>`, so parallel runs never share files.
 - Passing testing commits only that ticket's branch. Moving the ticket to
   Done merges it into the workspace and removes the branch and worktree;
   any other move leaves the workspace untouched.
@@ -33,11 +44,11 @@
 - Docs tickets: no design stage, the manual's check must pass before
   Review, and every merged code ticket leaves one behind it.
 - The book built with Python alone: title, copyright page, contents,
-  numbered chapters and sections, and an index; `python -m dropbuild.manual
+  numbered chapters and sections, and an index; `python -m yardarm.manual
   check|build` from the shell.
 ## 0.3.0 — 2026-12-17
 
-- The project's files from inside dropbuild (`F`, Project → Files): browse
+- The project's files from inside yardarm (`F`, Project → Files): browse
   its directory, read any file (text with line numbers, anything else as a
   hex dump), and edit any file -- text in the built-in editor, anything in
   the outside editor named in the settings. Saves keep line endings and
@@ -48,16 +59,16 @@
 
 ## 0.2.0 — 2026-12-17
 
-- Run the project from dropbuild (`x`, Project → Run the project): the
+- Run the project from yardarm (`x`, Project → Run the project): the
   command runs on the terminal in the project's workspace, and Enter comes
   back. Nothing to configure: build and test runs now say how the project is
-  started (`DROPBUILD-RUN: <command>`), dropbuild guesses from the files when
+  started (`YARDARM-RUN: <command>`), yardarm guesses from the files when
   no agent has said, and can ask the agent in a short read-only run. Your
   own command (Project → Run command) wins over both.
 - A shell in the project's workspace (`!`, Project → Shell in the
   workspace); `exit` comes back.
-- Ctrl-C in a program or shell started from dropbuild stops that program,
-  not dropbuild. The agents keep working meanwhile.
+- Ctrl-C in a program or shell started from yardarm stops that program,
+  not yardarm. The agents keep working meanwhile.
 
 ## 0.1.0 — 2026-12-17
 

@@ -20,11 +20,11 @@ def default_answer(stage: str, design: dict) -> dict:
         return {"final": "Here is the design.\n" + json.dumps(design)}
     if stage == "implement":
         return {"final": "Implemented the change and ran the checks.\n"
-                         "DROPBUILD-RESULT: DONE",
+                         "YARDARM-RESULT: DONE",
                 "write": {"built.txt": "built\n"}}
     if stage == "test":
         return {"final": "All acceptance criteria verified.\n"
-                         "DROPBUILD-RESULT: PASS"}
+                         "YARDARM-RESULT: PASS"}
     if stage == "plan":
         return {"final": json.dumps({"tickets": [
             {"title": "Set up the project skeleton",
@@ -34,7 +34,7 @@ def default_answer(stage: str, design: dict) -> dict:
         ]})}
     if stage == "launch":
         return {"final": "It is a Python program.\n"
-                         "DROPBUILD-RUN: python3 main.py"}
+                         "YARDARM-RUN: python3 main.py"}
     return {"final": "?"}
 
 

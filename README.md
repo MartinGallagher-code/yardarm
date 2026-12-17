@@ -1,8 +1,12 @@
-# dropbuild
+# yardarm
+
+*Formerly dropbuild.* A yardarm is the tip of a ship's yard, where the
+signal flags were run up for every other ship to read: the board shows
+where every ticket stands at a glance.
 
 A terminal board that runs a coding agent in the background on your
 projects. You create a project, write its requirements and add tickets (or
-let the agent plan them from the requirements). While dropbuild is open,
+let the agent plan them from the requirements). While yardarm is open,
 every running project's tickets are worked on, several at once:
 
 1. **Design.** Each ticket is written up as a full design document first:
@@ -22,7 +26,7 @@ why. You answer with a comment or a note and send it back.
 
 At any point you can **run the project** (`x`) to try what the agents have
 built, open a **shell** in its code (`!`), or **browse, read and edit its
-files** (`F`), without leaving dropbuild.
+files** (`F`), without leaving yardarm.
 
 [codex](https://developers.openai.com/codex/noninteractive) is the default
 agent. [Claude Code](https://code.claude.com/docs/en/headless) works too,
@@ -35,7 +39,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               dropbuild 0.3.0   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.3.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -67,17 +71,17 @@ pip install .
 ```
 
 ```bash
-dropbuild
+yardarm
 ```
 
-`python -m dropbuild` works too. Options:
+`python -m yardarm` works too. Options:
 
 - `--root DIR` keeps the projects somewhere other than the configured root.
 - `--agent NAME` sets the default agent for this session: `codex`,
   `claude`, or one you define.
 - `-V` prints the version.
 
-Only one dropbuild runs on a given root at a time.
+Only one yardarm runs on a given root at a time.
 
 ## The screens
 
@@ -128,16 +132,16 @@ every key.
 
 ## Running the project
 
-`x` starts the project the way a person would try it: dropbuild puts its
+`x` starts the project the way a person would try it: yardarm puts its
 screen away, runs the command on the terminal in the project's `workspace/`,
 and comes back when you press Enter after it ends. Ctrl-C stops the program
-and not dropbuild. You never have to say how to start it; the command comes
+and not yardarm. You never have to say how to start it; the command comes
 from, in order:
 
 1. **Your own**, if you typed one (Project → Run command). Blank hands the
    choice back.
 2. **The agent.** Every build and test run is asked to end with a
-   `DROPBUILD-RUN: <command>` line saying how the project is started as it
+   `YARDARM-RUN: <command>` line saying how the project is started as it
    now stands, and the latest is kept in `project.json`.
 3. **A guess from the files**: a Makefile `run` target, a `package.json`
    `start` or `dev` script, `Cargo.toml`, `go.mod`, `manage.py`, a Python
@@ -149,8 +153,8 @@ only answers how to start it. The run dialog shows the command and where it
 came from before anything runs, and can change it or ask the agent again.
 
 `!` opens your shell (`$SHELL`) in the project's `workspace/` -- or in the
-directory the Files view is showing -- with `DROPBUILD_PROJECT` and
-`DROPBUILD_WORKSPACE` set; `exit` comes back. The agents keep working on the
+directory the Files view is showing -- with `YARDARM_PROJECT` and
+`YARDARM_WORKSPACE` set; `exit` comes back. The agents keep working on the
 project's tickets while you are in either.
 
 ## Files
@@ -171,11 +175,11 @@ same time; pause the project (`p`) first if that matters.
 
 ## Where things live
 
-Projects are directories under one root, `~/dropbuild-projects` by default.
+Projects are directories under one root, `~/yardarm-projects` by default.
 Everything about a project stays in its directory:
 
 ```
-~/dropbuild-projects/
+~/yardarm-projects/
   todo-app/
     project.json         name, ticket key, running or paused, agent, limits,
                          how to run it
@@ -190,10 +194,10 @@ Everything about a project stays in its directory:
 ```
 
 Each ticket is built and tested in `worktrees/<id>/`, a git worktree on the
-branch `dropbuild/<id>`, so tickets running at once never touch each other's
-files. When a ticket passes testing, dropbuild commits its branch with the
+branch `yardarm/<id>`, so tickets running at once never touch each other's
+files. When a ticket passes testing, yardarm commits its branch with the
 ticket's id and title as the message; the workspace is not touched. Review
-the change with `git diff HEAD...dropbuild/<id>` in `workspace/`, or look in
+the change with `git diff HEAD...yardarm/<id>` in `workspace/`, or look in
 the worktree.
 
 Moving a ticket to Done merges its branch into the workspace and removes
@@ -210,7 +214,7 @@ to date conflicts, nothing is merged and the ticket goes back to In
 Process: the next build merges the workspace into the branch and the agent
 resolves the conflict, then the ticket comes back to Review.
 
-When dropbuild starts, and when a project is restarted with nothing
+When yardarm starts, and when a project is restarted with nothing
 running, it tidies what a crash leaves behind: git lock files, a merge into
 the workspace that never finished, folders in `worktrees/` that are not
 worktrees, and the worktrees and merged branches of tickets that are Done
@@ -281,8 +285,8 @@ links that land nowhere, chapters without index marks, placeholders left
 in. The same from the shell:
 
 ```bash
-python -m dropbuild.manual check ~/dropbuild-projects/todo-app/workspace/manual
-python -m dropbuild.manual build ~/dropbuild-projects/todo-app/workspace/manual todo.html
+python -m yardarm.manual check ~/yardarm-projects/todo-app/workspace/manual
+python -m yardarm.manual build ~/yardarm-projects/todo-app/workspace/manual todo.html
 ```
 
 The text is CC BY-SA 4.0 unless `book.json`'s `licence` says otherwise
@@ -340,8 +344,8 @@ Claude Code on projects and machines where that is acceptable, or narrow
 `write_args` in the settings.
 
 The agent reports how a build or test went on a line of its own:
-`DROPBUILD-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
-the project is started on another: `DROPBUILD-RUN: <command>`. A design
+`YARDARM-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
+the project is started on another: `YARDARM-RUN: <command>`. A design
 or a plan comes back as one JSON object. Failed runs are retried with a
 growing back-off (30 s, then 60 s, and so on, up to 10 minutes). After
 `max_attempts` tries the ticket goes to Blocked. If the agent cannot be
@@ -350,13 +354,13 @@ why.
 
 ## Settings
 
-`~/.config/dropbuild/config.ini` is created with every setting and a
-comment on each the first time dropbuild runs. You can edit it from inside
-dropbuild (≡ → Settings file).
+`~/.config/yardarm/config.ini` is created with every setting and a
+comment on each the first time yardarm runs. You can edit it from inside
+yardarm (≡ → Settings file).
 
 ```ini
 [workspace]
-root = ~/dropbuild-projects
+root = ~/yardarm-projects
 git = yes
 
 [agent]
@@ -421,7 +425,7 @@ pytest
 ```
 
 ```bash
-ruff check . && mypy dropbuild
+ruff check . && mypy yardarm
 ```
 
 The tests never run a real agent: `tests/stub_agent.py` stands in for one

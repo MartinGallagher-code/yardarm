@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 
-from dropbuild import manual
+from yardarm import manual
 
 
 def good_files(name: str = "Todo") -> dict:
@@ -139,7 +139,7 @@ def test_motifs_suggested_by_an_agent_are_read_safely():
 
 
 def test_the_cover_is_checked_and_put_on_the_title_page(tmp_path):
-    from dropbuild.cover_template import COVER_LATEX
+    from yardarm.cover_template import COVER_LATEX
     files = good_files()
     files["manual/cover.latex"] = COVER_LATEX
     files["manual/cover.svg"] = (

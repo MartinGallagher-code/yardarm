@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 """A project's files, for the browser, the viewer and the editor.
 
-Nothing here draws: :class:`dropbuild.views.FilesView` and
-:class:`dropbuild.views.FileView` show what these functions read, and the
+Nothing here draws: :class:`yardarm.views.FilesView` and
+:class:`yardarm.views.FileView` show what these functions read, and the
 application saves what the editor gives back through :func:`save_text`.
 
 Any file can be *looked at*: text as lines, anything else as a hex dump.

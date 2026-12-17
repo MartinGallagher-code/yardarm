@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import curses
 
-from dropbuild import dialogs, textedit
-from dropbuild.textedit import TextArea
+from yardarm import dialogs, textedit
+from yardarm.textedit import TextArea
 
 from support import script_keys, typed, with_curses_screen
 

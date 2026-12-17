@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from dropbuild.agent import AgentRun, ClaudeStream, RunResult, strip_ansi
+from yardarm.agent import AgentRun, ClaudeStream, RunResult, strip_ansi
 
 
 def python(code: str) -> list:
@@ -58,7 +58,7 @@ def test_a_failing_command(tmp_path):
 
 
 def test_a_missing_command(tmp_path):
-    _, result, _ = run(tmp_path, ["dropbuild-no-such-program"])
+    _, result, _ = run(tmp_path, ["yardarm-no-such-program"])
     assert result.missing
     assert "could not start" in result.failure()
 
@@ -112,7 +112,7 @@ def test_claude_stream_json(tmp_path):
             {"type": "tool_result", "is_error": True,
              "content": [{"type": "text", "text": "no such file"}]}]}},
         {"type": "result", "subtype": "success", "result":
-         "All done.\nDROPBUILD-RESULT: DONE", "is_error": False,
+         "All done.\nYARDARM-RESULT: DONE", "is_error": False,
          "num_turns": 4, "total_cost_usd": 0.1234},
     ]
     code = "import sys\n" + "".join(
@@ -121,7 +121,7 @@ def test_claude_stream_json(tmp_path):
     _, result, lines = run(tmp_path, python(code),
                            output="claude-stream-json")
     assert result.ok
-    assert result.final == "All done.\nDROPBUILD-RESULT: DONE"
+    assert result.final == "All done.\nYARDARM-RESULT: DONE"
     assert lines == ["session started (some-model)", "Looking at the code.",
                      "-> Bash: pytest -q", "<- 3 passed",
                      "<- error: no such file",
@@ -165,7 +165,7 @@ def test_strip_ansi():
 
 
 def test_tokens_are_read_from_what_each_agent_reports():
-    from dropbuild.agent import Usage, UsageMeter
+    from yardarm.agent import Usage, UsageMeter
     # Claude Code: its result event, with the cache counted apart.
     meter = UsageMeter()
     meter.feed('{"type": "assistant", "message": {"usage": '

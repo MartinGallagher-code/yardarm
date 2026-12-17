@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import json
 
-from dropbuild import model, prompts
-from dropbuild.model import Ticket
+from yardarm import model, prompts
+from yardarm.model import Ticket
 
 from support import good_design
 
@@ -62,12 +62,12 @@ def test_the_plan_prompt():
 
 
 def test_parse_result():
-    assert prompts.parse_result("Did it.\nDROPBUILD-RESULT: DONE") == \
+    assert prompts.parse_result("Did it.\nYARDARM-RESULT: DONE") == \
         ("DONE", "", "Did it.")
     assert prompts.parse_result(
-        "x\n**DROPBUILD-RESULT: FAIL**: the dates\nare wrong") == \
+        "x\n**YARDARM-RESULT: FAIL**: the dates\nare wrong") == \
         ("FAIL", "the dates are wrong", "x")
-    assert prompts.parse_result("DROPBUILD-RESULT: PASS\nDROPBUILD-RESULT: "
+    assert prompts.parse_result("YARDARM-RESULT: PASS\nYARDARM-RESULT: "
                                 "BLOCKED: which DB?")[:2] == \
         ("BLOCKED", "which DB?")
     assert prompts.parse_result("no verdict here") == \
@@ -109,3 +109,11 @@ def test_render_design():
     text = prompts.render_design(good_design(), only=["summary", "goals"])
     assert "### Summary" in text and "### Goals" in text
     assert "Risks" not in text
+
+
+def test_the_old_result_and_run_lines_are_still_read():
+    from yardarm import prompts
+    assert prompts.parse_result("done\nDROPBUILD-RESULT: PASS")[0] == "PASS"
+    assert prompts.parse_result("done\nYARDARM-RESULT: FAIL: no")[:2] == \
+        ("FAIL", "no")
+    assert prompts.parse_run("ok\nDROPBUILD-RUN: make run")[1] == "make run"

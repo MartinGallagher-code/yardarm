@@ -30,7 +30,7 @@ needs nothing but Python (:func:`build_html`): one page with the title, the
 copyright page, the contents, every part and chapter, and the index, which
 prints as a book from any browser.
 
-``python -m dropbuild.manual check|build DIR`` runs the check or the build
+``python -m yardarm.manual check|build DIR`` runs the check or the build
 on a manual's folder from the shell.
 """
 
@@ -1063,8 +1063,8 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) < 2 or args[0] not in ("check", "build"):
-        print("usage: python -m dropbuild.manual check DIR\n"
-              "       python -m dropbuild.manual build DIR [OUT.html]",
+        print("usage: python -m yardarm.manual check DIR\n"
+              "       python -m yardarm.manual build DIR [OUT.html]",
               file=sys.stderr)
         return 2
     directory = args[1]

@@ -12,10 +12,10 @@ import sys
 
 import pytest
 
-from dropbuild import app as app_module
-from dropbuild import config, model, theme
-from dropbuild.app import App, FKEYS, LETTERS, MENUS, main
-from dropbuild.views import (BoardView, FilesView, FileView, LogView,
+from yardarm import app as app_module
+from yardarm import config, model, theme
+from yardarm.app import App, FKEYS, LETTERS, MENUS, main
+from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
@@ -69,7 +69,7 @@ def test_every_named_action_exists(app):
 
 
 def test_menu_hotkeys_are_unique_within_a_menu():
-    from dropbuild import theme as th
+    from yardarm import theme as th
     bar = [th.hotkey_letter(entry["label"]) for entry in MENUS]
     assert len([b for b in bar if b]) == len({b for b in bar if b})
     for entry in MENUS:
@@ -213,7 +213,7 @@ def test_requirements_in_an_outside_editor(app, monkeypatch, settings):
     app.act("requirements")
     assert project.requirements == "A todo app.\nMore.\n"
     assert "saved" in app.message
-    settings.editor = "dropbuild-no-such-editor"
+    settings.editor = "yardarm-no-such-editor"
     scripted = ScriptedDialogs(monkeypatch)
     app.act("requirements")
     assert scripted.messages()[0][1] == "Editor"
@@ -636,7 +636,7 @@ def test_the_loop_runs_until_quit(app, monkeypatch):
 def test_main_version(capsys):
     with pytest.raises(SystemExit):
         main(["--version"])
-    assert "dropbuild" in capsys.readouterr().out
+    assert "yardarm" in capsys.readouterr().out
 
 
 def test_main_refuses_a_second_copy(ws, capsys):
@@ -665,7 +665,7 @@ def test_main_starts_and_stops(tmp_path, monkeypatch):
 
 
 def test_a_manual_is_started_checked_and_built(app, monkeypatch):
-    from dropbuild import manual
+    from yardarm import manual
     project = project_with_board(app)
     scripted = ScriptedDialogs(monkeypatch, menu=[1], prompt=["Martin"])
     app.act("manual_start")
@@ -728,7 +728,7 @@ def test_w_opens_a_file_with_its_app(app, monkeypatch, tmp_path):
 
 
 def test_the_opener_defaults_to_the_system_one(app, monkeypatch):
-    monkeypatch.delenv("DROPBUILD_OPENER", raising=False)
+    monkeypatch.delenv("YARDARM_OPENER", raising=False)
     app.settings.opener = ""
     monkeypatch.setattr(app_module.sys, "platform", "linux")
     assert app.opener() == ["xdg-open"]
@@ -755,7 +755,7 @@ def test_the_shell_opens_in_the_workspace(app, monkeypatch, tmp_path,
     out = tmp_path / "shell.txt"
     shell = tmp_path / "fake-shell"
     shell.write_text(f'#!/bin/sh\npwd -P > "{out}"\n'
-                     f'echo "$DROPBUILD_PROJECT" >> "{out}"\n')
+                     f'echo "$YARDARM_PROJECT" >> "{out}"\n')
     shell.chmod(0o755)
     monkeypatch.setenv("SHELL", str(shell))
     app.act("shell")
@@ -789,7 +789,7 @@ def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
     assert no_screen == [True]                 # Esc ran nothing
 
 
-def test_ctrl_c_reaches_the_program_not_dropbuild(app, monkeypatch,
+def test_ctrl_c_reaches_the_program_not_yardarm(app, monkeypatch,
                                                   no_screen):
     import signal
     project = project_with_board(app)
@@ -812,7 +812,7 @@ def test_run_guesses_or_asks_the_agent(app, monkeypatch, engine, script,
     settle(engine)
     assert project.run_command == "python3 main.py"
     # Asked again from the run dialog, while one is already going.
-    script.add("launch", {"final": "DROPBUILD-RUN: python3 main.py",
+    script.add("launch", {"final": "YARDARM-RUN: python3 main.py",
                           "sleep": 2})
     ScriptedDialogs(monkeypatch, menu=[2])
     key(app, "x")
@@ -834,7 +834,7 @@ def test_run_guesses_or_asks_the_agent(app, monkeypatch, engine, script,
 def test_run_with_nothing_known_while_the_agent_looks(app, monkeypatch,
                                                       engine, script):
     project = project_with_board(app)
-    script.add("launch", {"final": "DROPBUILD-RUN: x", "sleep": 2})
+    script.add("launch", {"final": "YARDARM-RUN: x", "sleep": 2})
     engine.launch(project)
     ScriptedDialogs(monkeypatch)
     key(app, "x")

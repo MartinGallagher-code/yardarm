@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
-"""How a project is started: the agent's DROPBUILD-RUN: line, the owner's
+"""How a project is started: the agent's YARDARM-RUN: line, the owner's
 own command, and the guess from the files."""
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import os
 
 import pytest
 
-from dropbuild import launch, model, prompts
-from dropbuild.store import Project
+from yardarm import launch, model, prompts
+from yardarm.store import Project
 
 from test_engine import drive, make, settle, started
 
@@ -21,31 +21,31 @@ from test_engine import drive, make, settle, started
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line, command", [
-    ("DROPBUILD-RUN: python3 todo.py", "python3 todo.py"),
-    ("DROPBUILD-RUN: `npm start`", "npm start"),
-    ("**DROPBUILD-RUN:** make run", "make run"),
-    ("- DROPBUILD-RUN:   ./serve.sh --port 8000  ", "./serve.sh --port 8000"),
-    ("DROPBUILD-RUN: NONE", ""),
-    ("DROPBUILD-RUN: none -- nothing builds yet", ""),
-    ("DROPBUILD-RUN:", ""),
+    ("YARDARM-RUN: python3 todo.py", "python3 todo.py"),
+    ("YARDARM-RUN: `npm start`", "npm start"),
+    ("**YARDARM-RUN:** make run", "make run"),
+    ("- YARDARM-RUN:   ./serve.sh --port 8000  ", "./serve.sh --port 8000"),
+    ("YARDARM-RUN: NONE", ""),
+    ("YARDARM-RUN: none -- nothing builds yet", ""),
+    ("YARDARM-RUN:", ""),
 ])
 def test_a_run_line_is_read(line, command):
     rest, found = prompts.parse_run(f"Did the work.\n{line}\n"
-                                    "DROPBUILD-RESULT: DONE")
+                                    "YARDARM-RESULT: DONE")
     assert found == command
-    assert "DROPBUILD-RUN" not in rest
+    assert "YARDARM-RUN" not in rest
     assert prompts.parse_result(rest)[0] == "DONE"
 
 
 def test_the_last_run_line_wins_and_none_is_none():
-    rest, found = prompts.parse_run("DROPBUILD-RUN: old\nDROPBUILD-RUN: new\n")
+    rest, found = prompts.parse_run("YARDARM-RUN: old\nYARDARM-RUN: new\n")
     assert found == "new"
     assert prompts.parse_run("No line here.") == ("No line here.", None)
 
 
 def test_a_run_line_after_the_result_does_not_spoil_it():
-    rest, found = prompts.parse_run("All good.\nDROPBUILD-RESULT: FAIL: the "
-                                    "date is wrong\nDROPBUILD-RUN: make run")
+    rest, found = prompts.parse_run("All good.\nYARDARM-RESULT: FAIL: the "
+                                    "date is wrong\nYARDARM-RUN: make run")
     assert found == "make run"
     assert prompts.parse_result(rest)[:2] == ("FAIL", "the date is wrong")
 
@@ -133,9 +133,9 @@ def test_the_owner_beats_the_agent_beats_the_guess(ws):
 # ---------------------------------------------------------------------------
 
 def test_a_build_that_says_how_to_run_it(ws, engine, script):
-    script.add("implement", {"final": "Built it.\nDROPBUILD-RUN: python3 "
-                                      "todo.py\nDROPBUILD-RESULT: DONE"})
-    script.add("test", "All good.\nDROPBUILD-RESULT: PASS")
+    script.add("implement", {"final": "Built it.\nYARDARM-RUN: python3 "
+                                      "todo.py\nYARDARM-RESULT: DONE"})
+    script.add("test", "All good.\nYARDARM-RESULT: PASS")
     project = make(ws)
     ticket = project.new_ticket("Add due dates")
     started(engine, project)
@@ -143,12 +143,12 @@ def test_a_build_that_says_how_to_run_it(ws, engine, script):
     assert (project.run_command, project.run_from) == ("python3 todo.py",
                                                        ticket.id)
     # The line is not left in the agent's comment.
-    assert all("DROPBUILD-RUN" not in c["text"] for c in ticket.comments)
+    assert all("YARDARM-RUN" not in c["text"] for c in ticket.comments)
     assert Project(project.path).load().run_command == "python3 todo.py"
 
 
 def test_a_failed_test_still_says_how_to_run_it(ws, engine, script):
-    script.add("test", "DROPBUILD-RUN: make run\nDROPBUILD-RESULT: FAIL: no")
+    script.add("test", "YARDARM-RUN: make run\nYARDARM-RESULT: FAIL: no")
     project = make(ws)
     ticket = project.new_ticket("Add due dates")
     started(engine, project)
@@ -174,9 +174,9 @@ def test_asking_the_agent_how_to_start_it(ws, engine, script):
 
 
 @pytest.mark.parametrize("answer, said", [
-    ("Nothing here yet.\nDROPBUILD-RUN: NONE", "found nothing to run yet: "
+    ("Nothing here yet.\nYARDARM-RUN: NONE", "found nothing to run yet: "
                                                "Nothing here yet."),
-    ("I am not sure.", "had no DROPBUILD-RUN: line"),
+    ("I am not sure.", "had no YARDARM-RUN: line"),
     ({"final": "", "exit": 3}, "Could not find how to start it"),
 ])
 def test_the_agent_cannot_say(ws, engine, script, answer, said):

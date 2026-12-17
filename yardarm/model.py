@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 """What a project and a ticket are, and what a ticket's design document needs.
 
-Nothing here touches the disk or a terminal: :mod:`dropbuild.store` saves
-these, :mod:`dropbuild.engine` moves them along, :mod:`dropbuild.app` shows
+Nothing here touches the disk or a terminal: :mod:`yardarm.store` saves
+these, :mod:`yardarm.engine` moves them along, :mod:`yardarm.app` shows
 them.
 
 **The board.**  A ticket is always in one of six columns.  The system moves
@@ -80,7 +80,7 @@ STAGE_MOTIF = "motif"
 KIND_CODE = "code"
 KIND_DOCS = "docs"
 KINDS = (KIND_CODE, KIND_DOCS)
-#: Working out how a person starts the project (see :mod:`dropbuild.launch`).
+#: Working out how a person starts the project (see :mod:`yardarm.launch`).
 STAGE_LAUNCH = "launch"
 
 STAGE_VERBS = {
@@ -95,7 +95,7 @@ STAGE_VERBS = {
 # Who wrote a comment.
 AUTHOR_HUMAN = "you"
 AUTHOR_AGENT = "agent"
-AUTHOR_SYSTEM = "dropbuild"
+AUTHOR_SYSTEM = "yardarm"
 
 
 def column_title(key: str) -> str:

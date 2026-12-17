@@ -3,7 +3,7 @@
 """A branch and a worktree of its own for every ticket.
 
 When git is on, a ticket is built and tested in ``worktrees/<id>`` of its
-project, on the branch ``dropbuild/<id>``, never in the shared workspace.
+project, on the branch ``yardarm/<id>``, never in the shared workspace.
 Two tickets running at once never touch each other's files, a ticket that
 passes testing is committed on its own branch with nothing else swept in,
 and the branch is merged into the workspace's branch only when a person
@@ -22,8 +22,11 @@ import subprocess
 import threading
 from typing import Dict, List, Set, Tuple
 
-#: Branches dropbuild makes are named this, plus the ticket's id.
-BRANCH_PREFIX = "dropbuild/"
+#: Branches yardarm makes are named this, plus the ticket's id.
+BRANCH_PREFIX = "yardarm/"
+#: The prefix branches had when yardarm was called dropbuild; such a branch
+#: is renamed to the new prefix the first time yardarm meets it.
+OLD_PREFIX = "dropbuild/"
 #: How long one git command may take.
 GIT_TIMEOUT = 120
 
@@ -42,7 +45,7 @@ def branch_name(ticket_id: str) -> str:
 
 
 def available(repo: str) -> bool:
-    """Whether ``repo`` is a git repository dropbuild can branch from."""
+    """Whether ``repo`` is a git repository yardarm can branch from."""
     return bool(shutil.which("git")) and os.path.isdir(
         os.path.join(repo, ".git"))
 
@@ -54,14 +57,21 @@ def _git(directory: str, *args: str) -> subprocess.CompletedProcess:
                            capture_output=True, text=True,
                            timeout=GIT_TIMEOUT)
     if not probe.stdout.strip():
-        identity = ["-c", "user.name=dropbuild",
-                    "-c", "user.email=dropbuild@localhost"]
+        identity = ["-c", "user.name=yardarm",
+                    "-c", "user.email=yardarm@localhost"]
     return subprocess.run(["git", *identity, *args], cwd=directory,
                           capture_output=True, text=True, timeout=GIT_TIMEOUT)
 
 
 def _why(result: subprocess.CompletedProcess) -> str:
     return (result.stderr.strip() or result.stdout.strip())[:300]
+
+
+def _adopt_old(repo: str, ticket_id: str) -> None:
+    """Rename a ticket's branch from the old prefix, if it has one."""
+    old, new = OLD_PREFIX + ticket_id, branch_name(ticket_id)
+    if _has_branch(repo, old) and not _has_branch(repo, new):
+        _git(repo, "branch", "-m", old, new)
 
 
 def _has_branch(repo: str, branch: str) -> bool:
@@ -90,12 +100,12 @@ def _ensure_base(repo: str) -> str:
     """
     has_head = _git(repo, "rev-parse", "--verify", "--quiet",
                     "HEAD").returncode == 0
-    made, note = _commit_all(repo, "dropbuild: workspace snapshot")
+    made, note = _commit_all(repo, "yardarm: workspace snapshot")
     if not made and note.startswith("git commit failed"):
         return note
     if not has_head and not made:
         result = _git(repo, "commit", "-q", "--allow-empty", "-m",
-                      "dropbuild: start")
+                      "yardarm: start")
         if result.returncode != 0:
             return "git commit failed: " + _why(result)
     return ""
@@ -119,6 +129,7 @@ def open_worktree(repo: str, path: str, ticket_id: str,
     branch = branch_name(ticket_id)
     with _lock(repo):
         try:
+            _adopt_old(repo, ticket_id)
             if os.path.exists(os.path.join(path, ".git")):
                 return path, _sync(repo, path, ticket_id) if sync else ""
             error = _ensure_base(repo)
@@ -172,6 +183,7 @@ def has_branch(repo: str, ticket_id: str) -> bool:
     if not available(repo):
         return False
     with _lock(repo):
+        _adopt_old(repo, ticket_id)
         return _has_branch(repo, branch_name(ticket_id))
 
 
@@ -309,6 +321,12 @@ def tidy(repo: str, worktrees: str, live: Set[str]) -> List[str]:
                 notes.append("undid a merge into the workspace that never "
                              "finished")
             _git(repo, "worktree", "prune")
+            for old in _git(repo, "for-each-ref", "--format=%(refname:short)",
+                            "refs/heads/" + OLD_PREFIX).stdout.split():
+                ticket_id = old[len(OLD_PREFIX):]
+                _adopt_old(repo, ticket_id)
+                if _has_branch(repo, branch_name(ticket_id)):
+                    notes.append(f"renamed {old} to {branch_name(ticket_id)}")
             listed = _git(repo, "worktree", "list", "--porcelain").stdout
             known = {os.path.realpath(line[len("worktree "):])
                      for line in listed.splitlines()

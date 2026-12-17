@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
-"""dropbuild's configuration file.
+"""yardarm's configuration file.
 
 Everything lives in one INI file, created with commented defaults on first
 use::
 
-    ~/.config/dropbuild/config.ini      ($XDG_CONFIG_HOME honoured)
+    ~/.config/yardarm/config.ini      ($XDG_CONFIG_HOME honoured)
 
 It says where the projects live, which agent does the work and how it is
 run, how many runs go at once, and how the screen looks.  Each project can
@@ -20,9 +20,12 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Dict
 
-DEFAULT_ROOT = "~/dropbuild-projects"
+DEFAULT_ROOT = "~/yardarm-projects"
+#: Where the projects lived when yardarm was called dropbuild: used when it
+#: exists and the new place does not, so nothing has to move.
+OLD_ROOT = "~/dropbuild-projects"
 
-#: The agents dropbuild knows how to run without being told.  A section
+#: The agents yardarm knows how to run without being told.  A section
 #: ``[agent:<name>]`` in the file overrides one of these or adds another.
 #:
 #: ``command`` is split like a shell line; ``{mode_args}`` there becomes the
@@ -54,12 +57,12 @@ DEFAULT_AGENT = "codex"
 OUTPUT_KINDS = ("text", "claude-stream-json")
 
 DEFAULT_CONFIG = """\
-; dropbuild configuration.
+; yardarm configuration.
 
 [workspace]
 ; Where the projects live: one directory per project, and everything about a
 ; project -- its requirements, tickets, logs and code -- inside it.
-root = ~/dropbuild-projects
+root = ~/yardarm-projects
 ; Commit the project's code with git each time a ticket passes its tests.
 git = yes
 
@@ -196,8 +199,15 @@ class Settings:
 
 
 def config_dir() -> str:
+    """The settings folder: yardarm's, or dropbuild's when only that one
+    exists (yardarm was called dropbuild), so old settings still count."""
     base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
-    return os.path.join(base, "dropbuild")
+    new = os.path.join(base, "yardarm")
+    old = os.path.join(base, "dropbuild")
+    if not os.path.isdir(new) and os.path.isfile(
+            os.path.join(old, "config.ini")):
+        return old
+    return new
 
 
 def config_path() -> str:
@@ -236,8 +246,12 @@ def load() -> Settings:
     everywhere else.  A broken value falls back rather than failing."""
     parser = _parser()
     settings = Settings()
-    settings.root = parser.get("workspace", "root", fallback=DEFAULT_ROOT) \
-        .strip() or DEFAULT_ROOT
+    settings.root = parser.get("workspace", "root", fallback="").strip()
+    if not settings.root:
+        settings.root = DEFAULT_ROOT
+        if not os.path.isdir(os.path.expanduser(DEFAULT_ROOT)) and \
+                os.path.isdir(os.path.expanduser(OLD_ROOT)):
+            settings.root = OLD_ROOT
     try:
         settings.git = parser.getboolean("workspace", "git", fallback=True)
     except ValueError:

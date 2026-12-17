@@ -5,7 +5,7 @@
 The rule is Meridian Commander's: only the *terminal*, the *blocking
 dialogs* and the *agent program* are ever replaced.  Projects, tickets, the
 engine and the files on disk stay real, so the assertions are about what
-dropbuild actually did.
+yardarm actually did.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import time
 
 import pytest
 
-from dropbuild import config, dialogs, model, textedit, theme
+from yardarm import config, dialogs, model, textedit, theme
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STUB_AGENT = os.path.join(HERE, "stub_agent.py")

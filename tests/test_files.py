@@ -11,9 +11,9 @@ import stat
 
 import pytest
 
-from dropbuild import files
-from dropbuild.app import App
-from dropbuild.views import BoardView, FilesView, FileView
+from yardarm import files
+from yardarm.app import App
+from yardarm.views import BoardView, FilesView, FileView
 
 from support import ScriptedDialogs, StubScreen, screen_text, \
     with_curses_screen
@@ -336,7 +336,7 @@ def test_editing_in_an_outside_editor(app, project, monkeypatch, settings):
     press(app, "e")                               # any file, outside
     assert open(blob, "rb").read().endswith(b"\0tail")
     assert "Back from editing" in app.message
-    settings.editor = "dropbuild-no-such-editor"
+    settings.editor = "yardarm-no-such-editor"
     scripted = ScriptedDialogs(monkeypatch)
     press(app, "e")
     assert scripted.messages()[0][1] == "Editor"
