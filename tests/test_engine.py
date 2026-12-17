@@ -787,8 +787,11 @@ def test_a_failed_re_test_merges_nothing(ws, engine, script, settings):
     engine.pause_project(project, stop_running=True)
     engine.move_ticket(project, first, model.DONE)
     engine.move_ticket(project, second, model.DONE)
-    # The stub's answers are counted from its first call of a stage.
-    done = sum(1 for c in script.calls() if c["stage"] == "test")
+    # The stub picks its answer by its own count of a stage's calls --
+    # read from its counts file, since two runs at once can make that
+    # differ from the number of calls logged.
+    with open(script.path + ".counts", encoding="utf-8") as handle:
+        done = json.load(handle).get("test", 0)
     script.add("test", *(["DROPBUILD-RESULT: PASS"] * done),
                {"final": "DROPBUILD-RESULT: FAIL: breaks with First"})
     engine.start_project(project)
