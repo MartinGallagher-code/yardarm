@@ -16,6 +16,11 @@ that repository's KDP build as it is:
     sections, and index marks, ``[]{.ix t="term!sub; other term"}``.
 ``manual/motif.json``
     the book's look: what it evokes, its colours, its type and an ornament.
+``manual/cover.latex``
+    the paperback's cover in that look, filling the books repository's
+    ``@@field@@`` slots (:data:`COVER_FIELDS`), for its KDP build.
+``manual/cover.svg``
+    the front cover's art, the same picture, for the built page's title.
 
 The agents write and rewrite the chapters (docs tickets, :mod:`engine`);
 this module gives a new manual its frame (:func:`create`), the looks to
@@ -81,6 +86,26 @@ PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX|[Ll]orem ipsum)\b")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 INDEX_MARK = re.compile(r'\[([^\]]*)\]\{\.ix t="([^"]*)"\}')
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*(\{[^}]*\})?\s*$")
+
+#: The title every cover-drawing docs ticket starts with.
+COVER_TITLE = "Manual: draw the cover"
+#: The slots the books repository's build fills in a cover.latex.
+COVER_FIELDS = frozenset((
+    "art", "author", "barcode", "bleed", "blurb", "category", "cover-height",
+    "cover-width", "describes", "detail", "detail-caption", "edition",
+    "headline", "imprint", "kicker", "licence-line", "notes", "source",
+    "spine", "spine-text", "tagline", "title", "title-lines", "trim-height",
+    "trim-width", "version"))
+#: The slots a cover cannot do without: its size, its spine, its words and
+#: the barcode's place.
+COVER_NEEDS = ("cover-width", "cover-height", "trim-width", "trim-height",
+               "bleed", "spine", "spine-text", "title-lines", "author",
+               "blurb", "barcode")
+#: LaTeX that reaches outside the cover: never in one.
+COVER_FORBIDDEN = re.compile(r"\\(write18|immediate\s*\\write|openout|"
+                             r"directlua|ShellEscape|input\s*\{\s*/)")
+#: The largest cover.svg the title page takes.
+SVG_LIMIT = 400_000
 
 
 # ---------------------------------------------------------------------------
@@ -522,10 +547,95 @@ def check(directory: str) -> List[str]:
             if target not in seen:
                 problems.append(f"{item.path} links to #{target}, which no "
                                 f"heading has")
+    problems.extend(check_cover(directory))
     if chapters and sum(c.marks for c in scanned) < 3:
         problems.append("the index would be nearly empty: mark the terms a "
                         "reader will look up")
     return problems
+
+
+# ---------------------------------------------------------------------------
+# The cover
+# ---------------------------------------------------------------------------
+
+def _svg_problems(path: str) -> List[str]:
+    """What keeps cover.svg off the title page: it must be a plain picture,
+    with nothing that runs and nothing fetched from elsewhere."""
+    import xml.etree.ElementTree as ET
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return ["cover.svg is missing"]
+    if size > SVG_LIMIT:
+        return [f"cover.svg is {size // 1000} kB; keep it under "
+                f"{SVG_LIMIT // 1000} kB"]
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as exc:
+        return [f"cover.svg is not well-formed XML: {exc}"]
+    problems = []
+    if not root.tag.endswith("svg"):
+        problems.append("cover.svg's root is not <svg>")
+    if not root.get("viewBox"):
+        problems.append("cover.svg needs a viewBox, so that it scales")
+    for element in root.iter():
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag in ("script", "foreignObject", "iframe", "object", "embed"):
+            problems.append(f"cover.svg holds a <{tag}>; draw it instead")
+            break
+        bad = [k for k in element.attrib if k.lower().startswith("on")]
+        hrefs = [v for k, v in element.attrib.items()
+                 if k.endswith("href") and not v.startswith("#")
+                 and not v.startswith("data:image/")]
+        if bad or hrefs:
+            problems.append("cover.svg has event handlers or links to "
+                            "other files; keep everything in it")
+            break
+    return problems
+
+
+def check_cover(directory: str, required: bool = False) -> List[str]:
+    """What is wrong with the manual's cover files; with ``required``, their
+    absence is wrong too."""
+    problems: List[str] = []
+    latex = os.path.join(directory, "cover.latex")
+    svg = os.path.join(directory, "cover.svg")
+    if os.path.isfile(latex):
+        text = _read(latex)
+        used = set(re.findall(r"@@([a-z0-9-]+)@@", text))
+        if "\\documentclass" not in text:
+            problems.append("cover.latex has no \\documentclass")
+        missing = [f for f in COVER_NEEDS if f not in used]
+        if missing:
+            problems.append("cover.latex leaves out "
+                            + ", ".join(f"@@{f}@@" for f in missing))
+        unknown = sorted(used - COVER_FIELDS)
+        if unknown:
+            problems.append("cover.latex uses slots the build does not fill: "
+                            + ", ".join(f"@@{f}@@" for f in unknown))
+        if COVER_FORBIDDEN.search(text):
+            problems.append("cover.latex writes files or runs commands; a "
+                            "cover only draws")
+        if text.count("{") != text.count("}"):
+            problems.append("cover.latex's braces do not balance")
+    elif required:
+        problems.append("cover.latex is missing")
+    if os.path.isfile(svg):
+        problems.extend(_svg_problems(svg))
+    elif required:
+        problems.append("cover.svg is missing")
+    return problems
+
+
+def _cover_art(directory: str) -> str:
+    """cover.svg, ready to put on the title page; '' when there is none fit
+    to show."""
+    path = os.path.join(directory, "cover.svg")
+    if not os.path.isfile(path) or _svg_problems(path):
+        return ""
+    text = _read(path)
+    text = re.sub(r"<\?xml[^>]*\?>|<!DOCTYPE[^>]*>", "", text).strip()
+    return f'<div class="art">{text}</div>'
 
 
 # ---------------------------------------------------------------------------
@@ -807,6 +917,8 @@ blockquote {{ margin: 1em 0; padding-left: 1em;
 .titlepage .author {{ position: absolute; bottom: 3em; font-size: 1.2em; }}
 .titlepage .ornament {{ color: var(--accent); font-size: 4em;
   line-height: 1; }}
+.titlepage .art svg {{ display: block; width: 100%; height: auto;
+  max-height: 48vh; margin: 0 0 1.5em; }}
 .titlepage .rule {{ border-top: 2px solid var(--accent); width: 5em;
   margin: 1.5em 0; }}
 .copyright {{ font-size: 0.85em; margin-top: 3em; }}
@@ -857,9 +969,11 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
     cover = book.get("cover") or {}
 
     body: List[str] = []
+    art = _cover_art(directory)
     body.append(
         '<section class="titlepage">'
-        f'<div class="ornament">{html.escape(motif.ornament)}</div>'
+        + (art or f'<div class="ornament">{html.escape(motif.ornament)}'
+                  f'</div>') +
         f'<div class="kicker">{html.escape(str(cover.get("kicker") or ""))}'
         f'</div><h1>{html.escape(title)}</h1>'
         f'<div class="subtitle">{html.escape(subtitle)}</div>'

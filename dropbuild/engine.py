@@ -69,6 +69,14 @@ MOTIF_KEY = "#motif"
 FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
 
+def _describe_motif(motif: manual.Motif) -> str:
+    return (f"{motif.name}: {motif.description}\n"
+            f"Colours: field {motif.field}, accent {motif.accent}, ink "
+            f"{motif.ink}, paper {motif.paper}. Ornament: {motif.ornament}. "
+            f"Type: headings {motif.heading_font}; body {motif.body_font}; "
+            f"code {motif.code_font}.")
+
+
 def backoff(attempts: int) -> float:
     """Seconds to wait before retrying after the ``attempts``-th failure."""
     return float(min(600, 30 * 2 ** max(0, attempts - 1)))
@@ -268,14 +276,23 @@ class Engine:
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others)
         if ticket.is_docs:
-            problems = manual.check(os.path.join(cwd or project.workspace_dir,
-                                                 manual.MANUAL_DIR))
+            folder = os.path.join(cwd or project.workspace_dir,
+                                  manual.MANUAL_DIR)
+            problems = manual.check(folder)
+            cover = ""
+            if ticket.title.startswith(manual.COVER_TITLE):
+                motif = manual.load_motif(folder) or manual.MOTIFS[0]
+                cover = prompts.cover_rules(_describe_motif(motif))
+                problems += [p for p in manual.check_cover(folder, True)
+                             if p not in problems]
             if stage == model.STAGE_TEST:
                 return prompts.docs_review_prompt(project.name, requirements,
-                                                  ticket, others, problems)
+                                                  ticket, others, problems,
+                                                  cover=cover)
             return prompts.docs_write_prompt(project.name, requirements,
                                              ticket, others, problems,
-                                             own_branch=own_branch)
+                                             own_branch=own_branch,
+                                             cover=cover)
         if stage == model.STAGE_IMPLEMENT:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
@@ -569,8 +586,12 @@ class Engine:
                      result: RunResult) -> Optional[Callable[[], None]]:
         verdict, detail, summary = prompts.parse_result(result.final)
         if ticket.is_docs and verdict == "PASS":
-            problems = manual.check(os.path.join(
-                task.cwd or project.workspace_dir, manual.MANUAL_DIR))
+            folder = os.path.join(task.cwd or project.workspace_dir,
+                                  manual.MANUAL_DIR)
+            problems = manual.check(folder)
+            if ticket.title.startswith(manual.COVER_TITLE):
+                problems += [p for p in manual.check_cover(folder, True)
+                             if p not in problems]
             if problems:
                 verdict = "FAIL"
                 detail = ("the reviewer passed it, but the manual's check "
@@ -700,6 +721,7 @@ class Engine:
                 "subtitle, blurb, cover lines and the software's version, "
                 "licence and repository from the project.",
                 actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+            self._cover_ticket(project, motif)
             project.log("", LOG_OK, f"Manual started, in the "
                                     f"{motif.name} motif")
         self.wake()
@@ -725,6 +747,31 @@ class Engine:
             self._commit_manual(project, f"dropbuild: the manual's motif is "
                                          f"now {motif.name}")
             project.log("", LOG_OK, f"Manual motif set to {motif.name}")
+            self._cover_ticket(project, motif)
+        self.wake()
+
+    def _cover_ticket(self, project: Project, motif: manual.Motif) -> Ticket:
+        """A docs ticket to draw the cover in ``motif``: a new one, or the one
+        waiting in the Backlog brought up to date.  The caller holds the
+        lock."""
+        title = f"{manual.COVER_TITLE} in the {motif.name} motif"
+        description = (
+            f"Draw the paperback's cover (manual/cover.latex) and the front "
+            f"cover's art (manual/cover.svg) in the {motif.name} motif: "
+            f"{motif.description}")
+        waiting = [t for t in project.tickets_in(model.BACKLOG)
+                   if t.is_docs and t.title.startswith(manual.COVER_TITLE)
+                   and not t.runs]
+        if waiting:
+            ticket = waiting[0]
+            ticket.title, ticket.description = title, description
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, f"Cover now to be drawn in the "
+                                              f"{motif.name} motif")
+            return ticket
+        return project.new_ticket(title, description,
+                                  actor=model.AUTHOR_SYSTEM,
+                                  kind=model.KIND_DOCS)
 
     def suggest_motifs(self, project: Project, wishes: str = "") -> bool:
         """Start a run that suggests motifs; False when one is going."""

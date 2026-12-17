@@ -326,6 +326,42 @@ How it is written:
   than promise it."""
 
 
+def cover_rules(motif: str) -> str:
+    """What drawing the cover asks for, with the motif to draw it in."""
+    from .cover_template import COVER_LATEX
+    return (
+        "This ticket draws the book's cover in its motif. Write two files:\n\n"
+        "1. `manual/cover.latex`: the paperback's whole cover -- back, spine "
+        "and front in one piece, with the bleed round it -- for LuaLaTeX, "
+        "drawn with TikZ. The books repository's build fills its `@@field@@` "
+        "slots: the sizes (`@@cover-width@@`, `@@cover-height@@`, "
+        "`@@trim-width@@`, `@@trim-height@@`, `@@bleed@@`, `@@spine@@`, all "
+        "in inches), whether the spine is wide enough to letter "
+        "(`@@spine-text@@`, 1 or 0), the words (`@@title-lines@@`, "
+        "`@@title@@`, `@@kicker@@`, `@@tagline@@`, `@@notes@@`, "
+        "`@@author@@`, `@@edition@@`, `@@describes@@`, `@@version@@`, "
+        "`@@category@@`, `@@headline@@`, `@@blurb@@`, "
+        "`@@detail-caption@@`, `@@imprint@@`, `@@licence-line@@`, "
+        "`@@source@@`), the barcode's TikZ (`@@barcode@@`) and two pictures "
+        "(`@@art@@`, `@@detail@@`). Use no other slots. Keep the shared "
+        "cover's geometry -- where the trim, spine, safety margin and "
+        "barcode box fall -- and change the look entirely: its colours, its "
+        "type and above all what it draws, which is the motif's world (a "
+        "compass card and rhumb lines for a chart room, a faceplate of lit "
+        "ports for a rack room). Nothing transparent, nothing under 6 pt, "
+        "free fonts only, no shell escapes, no files written.\n"
+        "2. `manual/cover.svg`: the front cover's art alone, the same "
+        "picture, as a plain SVG with a viewBox (about 3:4) and no script, "
+        "no links, no external images: the built page shows it on its "
+        "title page.\n\n"
+        "Fill book.json's `cover` block too if it is thin: `title-lines`, "
+        "`spine-title`, `kicker`, `tagline`, three `notes`, `category`, "
+        "`headline`, `detail`, `licence` and `source`.\n\n"
+        "# The motif\n" + motif + "\n\n"
+        "# The shared cover, as a starting point (keep its contract, not its "
+        "look)\n```latex\n" + COVER_LATEX.strip() + "\n```")
+
+
 def _manual_problems(problems: List[str]) -> str:
     if not problems:
         return "The manual's check passes: its frame is sound."
@@ -338,7 +374,7 @@ def _manual_problems(problems: List[str]) -> str:
 
 def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
                       others: List[Ticket], problems: List[str],
-                      own_branch: bool = False) -> str:
+                      own_branch: bool = False, cover: str = "") -> str:
     return _join(
         f"You are the technical author of the manual for the software "
         f"project \"{name}\". Its code is in the current directory and its "
@@ -350,6 +386,7 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
+        ("# The cover\n" + cover) if cover else "",
         _notes(ticket),
         _discussion(ticket),
         "# The manual's check\n" + _manual_problems(problems),
@@ -372,7 +409,8 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
 
 
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
-                       others: List[Ticket], problems: List[str]) -> str:
+                       others: List[Ticket], problems: List[str],
+                       cover: str = "") -> str:
     return _join(
         f"You are the reviewer of the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual "
@@ -381,6 +419,11 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         "for what the ticket covers.",
         "# How the manual is laid out and written\n" + MANUAL_RULES,
         "# The ticket\n" + _ticket_header(ticket),
+        ("# The cover\n" + cover + "\n\nFor this ticket, check that "
+         "cover.latex keeps the shared cover's contract and geometry, that "
+         "both pictures are recognisably the motif's world and agree with "
+         "each other, and that the words on it come from book.json.")
+        if cover else "",
         _notes(ticket),
         _discussion(ticket),
         "# The manual's check\n" + _manual_problems(problems),

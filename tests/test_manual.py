@@ -136,3 +136,39 @@ def test_motifs_suggested_by_an_agent_are_read_safely():
     assert motif.field == "#223344"
     assert motif.accent == manual.Motif("", "", "").accent   # not a colour
     assert "display" not in motif.body_font                  # not CSS
+
+
+def test_the_cover_is_checked_and_put_on_the_title_page(tmp_path):
+    from dropbuild.cover_template import COVER_LATEX
+    files = good_files()
+    files["manual/cover.latex"] = COVER_LATEX
+    files["manual/cover.svg"] = (
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" '
+        'viewBox="0 0 30 40"><rect id="sea" width="30" height="40" '
+        'fill="#12332e"/></svg>')
+    write_files(str(tmp_path), files)
+    directory = str(tmp_path / "manual")
+    assert manual.check_cover(directory, required=True) == []
+    path, _ = manual.build_html(directory, str(tmp_path / "out.html"))
+    page = open(path, encoding="utf-8").read()
+    assert '<div class="art"><svg' in page and 'id="sea"' in page
+    assert "<?xml" not in page
+
+
+def test_a_cover_that_reaches_outside_itself_is_refused(tmp_path):
+    files = good_files()
+    files["manual/cover.latex"] = (
+        "\\documentclass{article}\\immediate\\write18{rm -rf /}"
+        "@@cover-width@@ @@made-up@@")
+    files["manual/cover.svg"] = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 4">'
+        '<script>alert(1)</script></svg>')
+    write_files(str(tmp_path), files)
+    directory = str(tmp_path / "manual")
+    problems = "\n".join(manual.check(directory))
+    assert "writes files or runs commands" in problems
+    assert "@@made-up@@" in problems
+    assert "leaves out @@cover-height@@" in problems
+    assert "holds a <script>" in problems
+    path, _ = manual.build_html(directory, str(tmp_path / "out.html"))
+    assert "<script>" not in open(path, encoding="utf-8").read()

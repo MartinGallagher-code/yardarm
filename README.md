@@ -184,6 +184,16 @@ ledger, field notebook). **Suggest motifs** has an agent propose three
 that fit the project, and **Describe the look you want** turns your own
 words into three to choose from. **Choose motif** changes it at any time.
 
+**The cover** is drawn in the motif by a docs ticket of its own, made when
+the manual starts and pointed at the new look whenever the motif changes:
+`manual/cover.latex`, the paperback's whole cover (back, spine and front)
+for the books repository's KDP build, filling the same `@@field@@` slots as
+its shared `tools/book/cover.latex` and keeping its geometry; and
+`manual/cover.svg`, the front's art, which the built page puts on its title
+page. The check holds the cover to that contract: every slot the build
+needs and none it does not fill, braces that balance, nothing that writes
+files or runs commands, and an SVG with no script and no outside links.
+
 **Docs tickets** keep the manual current. They skip the design stage: the
 agent writes, a reviewer checks the manual against the code, and the
 manual's own check must pass before the ticket goes to Review. Every code

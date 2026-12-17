@@ -630,8 +630,11 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
         ws, engine, script, settings):
     from test_manual import good_files
     project = _manual_project(ws, engine, settings)
-    [ticket] = project.tickets.values()
+    ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
     assert ticket.is_docs and "first edition" in ticket.title
+    assert cover.is_docs and cover.title.startswith("Manual: draw the cover")
+    with ws.lock:
+        project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
     # The first go leaves the manual short of its check: back it comes.
     script.add("implement", {"final": "DROPBUILD-RESULT: DONE"},
                {"final": "DROPBUILD-RESULT: DONE", "write": good_files()})
@@ -650,9 +653,10 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
 def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
                                                    settings):
     project = _manual_project(ws, engine, settings, git=True)
-    writing = next(iter(project.tickets.values()))
+    started_with = list(project.tickets.values())
     with ws.lock:
-        project.move(writing, model.BLOCKED, model.AUTHOR_HUMAN)
+        for ticket in started_with:
+            project.move(ticket, model.BLOCKED, model.AUTHOR_HUMAN)
     first = project.new_ticket("Add due dates")
     second = project.new_ticket("Add lists")
     script.add("implement",
@@ -665,7 +669,7 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     engine.move_ticket(project, first, model.DONE)
     engine.move_ticket(project, second, model.DONE)
     follow = [t for t in project.tickets.values()
-              if t.is_docs and t is not writing]
+              if t.is_docs and t not in started_with]
     assert len(follow) == 1
     assert first.id in follow[0].description
     assert second.id in follow[0].description
@@ -688,3 +692,42 @@ def test_motifs_are_suggested_and_kept(ws, engine, script, settings):
     engine.set_motif(project, motif)
     from dropbuild import manual
     assert manual.load_motif(project.manual_dir).name == "Signal box"
+
+
+COVER_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400">'
+             '<rect width="300" height="400" fill="#12332e"/>'
+             '<circle cx="150" cy="200" r="90" fill="none" stroke="#b8913a"/>'
+             '</svg>')
+
+
+def test_the_cover_is_drawn_in_the_motif_and_must_pass_its_check(
+        ws, engine, script, settings):
+    from dropbuild import manual
+    from dropbuild.cover_template import COVER_LATEX
+    from test_manual import good_files
+    project = _manual_project(ws, engine, settings)
+    writing, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    with ws.lock:
+        project.move(writing, model.BLOCKED, model.AUTHOR_HUMAN)
+    # Choosing another motif before it is drawn redirects the same ticket.
+    engine.set_motif(project, manual.MOTIF_BY_KEY["ledger"])
+    assert cover.title.endswith("in the Ledger motif")
+    assert len(project.tickets) == 2
+    files = dict(good_files())
+    files["manual/motif.json"] = json.dumps(
+        manual.MOTIF_BY_KEY["ledger"].to_dict())
+    # A manual that passes, but no cover yet: back it comes.
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE", "write": files},
+               {"final": "DROPBUILD-RESULT: DONE",
+                "write": {"manual/cover.latex": COVER_LATEX,
+                          "manual/cover.svg": COVER_SVG}})
+    started(engine, project)
+    drive(engine, lambda: cover.attempts == 1)
+    assert "cover.latex is missing" in cover.comments[-1]["text"]
+    drive(engine, lambda: cover.column == model.REVIEW)
+    prompt = next(c["prompt"] for c in script.calls()
+                  if c["stage"] == "implement")
+    assert "Ledger" in prompt and "@@cover-width@@" in prompt
+    review = [c["prompt"] for c in script.calls() if c["stage"] == "test"]
+    assert "motif's world" in review[-1]

@@ -87,7 +87,8 @@ SECTIONS = (
         ("Start", "Give the project a manual, a book in manual/: choose its "
                   "motif and author; a docs ticket writes the first edition."),
         ("Motif", "The book's look. Choose a built-in one, have an agent "
-                  "suggest some, or describe your own."),
+                  "suggest some, or describe your own. A docs ticket draws "
+                  "the cover in it, for print and the title page."),
         ("Build", "The book as one page: title, copyright, contents, "
                   "chapters, index. Print it to PDF for paper."),
         ("Check", "What the book's frame is missing: listed chapters, ids, "

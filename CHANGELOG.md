@@ -14,6 +14,9 @@
   index marks), with a copyright page under a Creative Commons licence.
 - Motifs, the book's look: five built in, more suggested by an agent for
   the project, or made from the owner's own description.
+- The cover drawn in the motif by a docs ticket of its own: cover.latex for
+  the books repository's KDP build, in the shared cover's `@@field@@`
+  slots, and cover.svg for the built page's title, both checked.
 - Docs tickets: no design stage, the manual's check must pass before
   Review, and every merged code ticket leaves one behind it.
 - The book built with Python alone: title, copyright page, contents,

@@ -62,6 +62,8 @@ ignore = ["B905"]
 # The default settings file is text, and its agent command lines are as long
 # as they are.
 "dropbuild/config.py" = ["E501"]
+# The cover is the books repository's LaTeX, kept as it is.
+"dropbuild/cover_template.py" = ["E501", "W291"]
 
 [tool.mypy]
 # Current mypy checks as 3.10 at the oldest; ruff's py39 target above is what
