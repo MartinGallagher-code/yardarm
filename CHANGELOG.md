@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Every ticket is built and tested in a git worktree of its own, on the
+  branch `dropbuild/<id>`, so parallel runs never share files.
+- Passing testing commits only that ticket's branch. Moving the ticket to
+  Done merges it into the workspace and removes the branch and worktree;
+  any other move leaves the workspace untouched.
+- A merge that conflicts sends the ticket back to In Process; its next build
+  merges the workspace in and the agent resolves the conflict.
+
 ## 0.1.0 — 2026-12-17
 
 The first version.

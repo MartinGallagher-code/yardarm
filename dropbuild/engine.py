@@ -20,6 +20,11 @@ What a ticket needs depends on where it is:
 * **Testing** -> *tested*.  PASS moves it to Review (and commits the code);
   FAIL sends it back to In Process with the failure as a comment.
 
+With git on, a ticket is built and tested in a worktree of its own, on its
+own branch (see :mod:`dropbuild.branches`); PASS commits that branch, and a
+person moving the ticket to Done merges it into the workspace.  A merge that
+conflicts sends the ticket back to In Process to sort the conflict out.
+
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
 saying why.  Nothing here ever moves a ticket to Done: that is a person's
 call, from Review.
@@ -37,7 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import model, prompts
+from . import branches, model, prompts
 from .agent import AgentRun, RunResult
 from .config import Settings
 from .model import Ticket
@@ -79,6 +84,10 @@ class Task:
     #: ticket, the project was paused or restarted, or dropbuild is closing.
     discard: bool = False
     reason: str = ""
+    #: Where the run works: the ticket's worktree, or the shared workspace.
+    cwd: str = ""
+    #: Whether ``cwd`` is the ticket's own worktree and branch.
+    own_branch: bool = False
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -232,11 +241,15 @@ class Engine:
 
     # -- starting a run --------------------------------------------------------
     def _prompt(self, project: Project, ticket: Optional[Ticket],
-                stage: str) -> str:
+                stage: str, own_branch: bool = False) -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others)
+        if stage == model.STAGE_IMPLEMENT:
+            return prompts.implement_prompt(project.name, requirements,
+                                            ticket, others,
+                                            own_branch=own_branch)
         build = {
             model.STAGE_DESIGN: prompts.design_prompt,
             model.STAGE_IMPLEMENT: prompts.implement_prompt,
@@ -256,14 +269,18 @@ class Engine:
             number = 1 + sum(1 for name in os.listdir(directory)
                              if name.endswith(".log"))
         base = os.path.join(directory, f"{number:02d}-{stage}")
-        prompt = self._prompt(project, ticket, stage)
+        writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
+        cwd, own_branch = project.workspace_dir, False
+        if writes and ticket is not None:
+            cwd, own_branch = self._worktree(
+                project, ticket, sync=stage == model.STAGE_IMPLEMENT)
+        prompt = self._prompt(project, ticket, stage, own_branch)
         with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
             handle.write(prompt)
         profile = self.settings.profile(project.agent)
-        writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
         argv = profile.argv(writes, {
             "last_message": base + ".result.md",
-            "workspace": project.workspace_dir,
+            "workspace": cwd,
             "project": project.path,
             "ticket": owner,
             "stage": stage,
@@ -291,16 +308,48 @@ class Engine:
         def on_line(line: str) -> None:
             project.log(tag, LOG_AGENT, line)
 
-        run = self.runner(argv, project.workspace_dir, prompt, base + ".log",
+        run = self.runner(argv, cwd, prompt, base + ".log",
                           final_path=base + ".result.md", on_line=on_line,
                           timeout=self.settings.timeout_minutes * 60,
                           output=profile.output)
         task = Task(project=project, ticket_id=ticket.id if ticket else "",
                     stage=stage, number=number, agent=profile.name, run=run,
-                    started=now)
+                    started=now, cwd=cwd, own_branch=own_branch)
         self.tasks[task.key] = task
         self.spawn(lambda: self._execute(task))
         return task
+
+    def _worktree(self, project: Project, ticket: Ticket,
+                  sync: bool = True) -> Tuple[str, bool]:
+        """Where a ticket's build or test runs: (directory, own branch).
+
+        With git on, that is the ticket's own worktree; if git cannot make
+        one, the run falls back to the shared workspace, and the log says
+        why.  The caller holds the lock.
+        """
+        repo = project.workspace_dir
+        if not self.settings.git or not branches.available(repo):
+            return repo, False
+        path, note = branches.open_worktree(
+            repo, project.worktree_dir(ticket.id), ticket.id, sync=sync)
+        if not path:
+            project.log(ticket.id, LOG_ERROR,
+                        f"No worktree for the ticket ({note}); working in "
+                        f"the shared workspace")
+            return repo, False
+        if note.startswith("CONFLICT "):
+            files = note[len("CONFLICT "):]
+            project.comment(ticket, model.AUTHOR_SYSTEM,
+                            f"Bringing this branch up to date with "
+                            f"{branches.base_branch(repo)} conflicted in: "
+                            f"{files}. Resolve the conflict markers in those "
+                            f"files first, keeping what both sides meant.",
+                            stage=model.STAGE_IMPLEMENT)
+            project.log(ticket.id, LOG_EVENT,
+                        f"git: merge conflict in {files}, left for the agent")
+        elif note:
+            project.log(ticket.id, LOG_EVENT, f"git: {note}")
+        return path, True
 
     def _execute(self, task: Task) -> None:
         """A run's thread: run it, then settle the result under the lock."""
@@ -497,8 +546,14 @@ class Engine:
                          "passed testing")
             if not self.settings.git:
                 return None
-            directory = project.workspace_dir
             message = f"{ticket.id}: {ticket.title}"
+            if task.own_branch:
+                note = branches.commit_ticket(task.cwd, message)
+                if note:
+                    project.log(ticket.id, LOG_EVENT, f"git: {note} on "
+                                f"{branches.branch_name(ticket.id)}")
+                return None
+            directory = project.workspace_dir
 
             def commit() -> None:
                 note = git_commit(directory, message)
@@ -657,6 +712,10 @@ class Engine:
         A run on the ticket is stopped and its result thrown away, and the
         ticket's retry counts start over: a person moving it is a fresh
         start.
+
+        Moving a ticket to Done merges its branch, if it has one, into the
+        workspace.  If the merge conflicts, nothing is merged and the ticket
+        goes to In Process instead, to bring its branch up to date.
         """
         with self.lock:
             task = self.tasks.get((project.slug, ticket.id))
@@ -665,8 +724,32 @@ class Engine:
             ticket.attempts = 0
             ticket.design_attempts = 0
             ticket.retry_after = 0.0
+            if column == model.DONE and ticket.column != model.DONE \
+                    and not self._merge(project, ticket):
+                column = model.IN_PROCESS
             project.move(ticket, column, model.AUTHOR_HUMAN)
         self.wake()
+
+    def _merge(self, project: Project, ticket: Ticket) -> bool:
+        """Merge a finished ticket's branch; whether it may go to Done."""
+        repo = project.workspace_dir
+        if not self.settings.git or not branches.has_branch(repo, ticket.id):
+            return True
+        merged, note = branches.merge_ticket(
+            repo, project.worktree_dir(ticket.id), ticket.id,
+            f"{ticket.id}: {ticket.title}")
+        if merged:
+            if note:
+                project.log(ticket.id, LOG_OK, f"git: {note}")
+            return True
+        project.comment(ticket, model.AUTHOR_SYSTEM,
+                        f"Could not merge into "
+                        f"{branches.base_branch(repo)}: {note}. Sent back "
+                        f"to In Process to bring the branch up to date; it "
+                        f"will come back to Review.",
+                        stage=model.STAGE_IMPLEMENT)
+        project.log(ticket.id, LOG_ERROR, f"git: merge failed: {note}")
+        return False
 
     def edit_ticket(self, project: Project, ticket: Ticket, title: str,
                     description: str, priority: str) -> None:

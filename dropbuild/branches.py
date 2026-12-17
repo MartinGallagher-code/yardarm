@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""A branch and a worktree of its own for every ticket.
+
+When git is on, a ticket is built and tested in ``worktrees/<id>`` of its
+project, on the branch ``dropbuild/<id>``, never in the shared workspace.
+Two tickets running at once never touch each other's files, a ticket that
+passes testing is committed on its own branch with nothing else swept in,
+and the branch is merged into the workspace's branch only when a person
+moves the ticket to Done.  A ticket that is sent back or dropped leaves the
+workspace untouched.
+
+Every git call on one repository goes through that repository's lock, so
+the worktrees, the branches and the merges never race each other.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import threading
+from typing import Dict, List, Tuple
+
+#: Branches dropbuild makes are named this, plus the ticket's id.
+BRANCH_PREFIX = "dropbuild/"
+#: How long one git command may take.
+GIT_TIMEOUT = 120
+
+_locks: Dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock(repo: str) -> threading.Lock:
+    key = os.path.realpath(repo)
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def branch_name(ticket_id: str) -> str:
+    return BRANCH_PREFIX + ticket_id
+
+
+def available(repo: str) -> bool:
+    """Whether ``repo`` is a git repository dropbuild can branch from."""
+    return bool(shutil.which("git")) and os.path.isdir(
+        os.path.join(repo, ".git"))
+
+
+def _git(directory: str, *args: str) -> subprocess.CompletedProcess:
+    """Run git in ``directory`` with an identity to fall back on."""
+    identity: List[str] = []
+    probe = subprocess.run(["git", "config", "user.email"], cwd=directory,
+                           capture_output=True, text=True,
+                           timeout=GIT_TIMEOUT)
+    if not probe.stdout.strip():
+        identity = ["-c", "user.name=dropbuild",
+                    "-c", "user.email=dropbuild@localhost"]
+    return subprocess.run(["git", *identity, *args], cwd=directory,
+                          capture_output=True, text=True, timeout=GIT_TIMEOUT)
+
+
+def _why(result: subprocess.CompletedProcess) -> str:
+    return (result.stderr.strip() or result.stdout.strip())[:300]
+
+
+def _has_branch(repo: str, branch: str) -> bool:
+    return _git(repo, "rev-parse", "--verify", "--quiet",
+                f"refs/heads/{branch}").returncode == 0
+
+
+def _commit_all(directory: str, message: str) -> Tuple[bool, str]:
+    """Commit everything in ``directory``: (whether a commit was made, note)."""
+    _git(directory, "add", "-A")
+    if not _git(directory, "status", "--porcelain").stdout.strip():
+        return False, "nothing to commit"
+    result = _git(directory, "commit", "-q", "-m", message)
+    if result.returncode != 0:
+        return False, "git commit failed: " + _why(result)
+    head = _git(directory, "rev-parse", "--short", "HEAD").stdout.strip()
+    return True, f"committed {head}" if head else "committed"
+
+
+def _ensure_base(repo: str) -> str:
+    """Give the workspace a commit to branch from; an error, or ''.
+
+    A new project's repository has no commit yet, and files a person put in
+    the workspace by hand are not committed; both are committed here, so
+    every ticket's branch starts from what the workspace holds.
+    """
+    has_head = _git(repo, "rev-parse", "--verify", "--quiet",
+                    "HEAD").returncode == 0
+    made, note = _commit_all(repo, "dropbuild: workspace snapshot")
+    if not made and note.startswith("git commit failed"):
+        return note
+    if not has_head and not made:
+        result = _git(repo, "commit", "-q", "--allow-empty", "-m",
+                      "dropbuild: start")
+        if result.returncode != 0:
+            return "git commit failed: " + _why(result)
+    return ""
+
+
+def base_branch(repo: str) -> str:
+    """The workspace's branch: where finished tickets are merged."""
+    name = _git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    return name or "HEAD"
+
+
+def open_worktree(repo: str, path: str, ticket_id: str,
+                  sync: bool = True) -> Tuple[str, str]:
+    """The ticket's worktree, made if need be: (its path or '', a note).
+
+    With ``sync``, an existing worktree is brought up to date with the
+    workspace's branch first, so a ticket sent back picks up what has been merged since.  If
+    that merge conflicts, the conflict is left in the files for the agent to
+    resolve, and the note says so.
+    """
+    branch = branch_name(ticket_id)
+    with _lock(repo):
+        try:
+            if os.path.exists(os.path.join(path, ".git")):
+                return path, _sync(repo, path, ticket_id) if sync else ""
+            error = _ensure_base(repo)
+            if error:
+                return "", error
+            _git(repo, "worktree", "prune")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if _has_branch(repo, branch):
+                result = _git(repo, "worktree", "add", "-q", path, branch)
+                note = f"reopened branch {branch}"
+            else:
+                result = _git(repo, "worktree", "add", "-q", "-b", branch,
+                              path, "HEAD")
+                note = f"new branch {branch}"
+            if result.returncode != 0:
+                return "", "git worktree failed: " + _why(result)
+            return path, note
+        except (OSError, subprocess.SubprocessError) as exc:
+            return "", f"git failed: {exc}"
+
+
+def _sync(repo: str, path: str, ticket_id: str) -> str:
+    """Merge the workspace's branch into the ticket's; a note."""
+    base = base_branch(repo)
+    if _git(path, "ls-files", "--unmerged").stdout.strip():
+        return "conflicts from an earlier merge are still unresolved"
+    _commit_all(path, f"{ticket_id}: work in progress")
+    result = _git(path, "merge", "--no-edit", "-q", base)
+    if result.returncode == 0:
+        return ""
+    files = _git(path, "diff", "--name-only",
+                 "--diff-filter=U").stdout.split()
+    if not files:
+        _git(path, "merge", "--abort")
+        return "could not merge " + base + ": " + _why(result)
+    return "CONFLICT " + ", ".join(files)
+
+
+def commit_ticket(path: str, message: str) -> str:
+    """Commit the ticket's worktree on its branch; a short note."""
+    try:
+        common = _git(path, "rev-parse", "--git-common-dir").stdout.strip()
+        repo = os.path.dirname(os.path.abspath(os.path.join(path, common)))
+        with _lock(repo):
+            return _commit_all(path, message)[1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git failed: {exc}"
+
+
+def has_branch(repo: str, ticket_id: str) -> bool:
+    if not available(repo):
+        return False
+    with _lock(repo):
+        return _has_branch(repo, branch_name(ticket_id))
+
+
+def merge_ticket(repo: str, path: str, ticket_id: str,
+                 message: str) -> Tuple[bool, str]:
+    """Merge the ticket's branch into the workspace and tidy up after it.
+
+    Returns (merged, note).  Only what is committed on the branch -- what
+    passed testing -- is merged.  On a conflict nothing changes: the merge
+    is undone, the branch and worktree stay, and the note lists the files.
+    On success the worktree and the branch are removed.
+    """
+    branch = branch_name(ticket_id)
+    with _lock(repo):
+        try:
+            if not _has_branch(repo, branch):
+                return True, ""
+            error = _ensure_base(repo)
+            if error:
+                return False, error
+            result = _git(repo, "merge", "--no-ff", "-q", "-m", message,
+                          branch)
+            if result.returncode != 0:
+                files = _git(repo, "diff", "--name-only",
+                             "--diff-filter=U").stdout.split()
+                _git(repo, "merge", "--abort")
+                if files:
+                    return False, "conflict in " + ", ".join(files)
+                return False, "git merge failed: " + _why(result)
+            head = _git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+            _git(repo, "worktree", "remove", "--force", path)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            _git(repo, "worktree", "prune")
+            _git(repo, "branch", "-D", branch)
+            return True, f"merged {branch} into {base_branch(repo)} ({head})"
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"git failed: {exc}"

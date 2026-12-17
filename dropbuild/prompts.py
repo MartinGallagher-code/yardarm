@@ -179,8 +179,19 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+def _sharing(own_branch: bool) -> str:
+    if own_branch:
+        return ("- This directory is a git worktree on this ticket's own "
+                "branch. dropbuild commits and merges it: do not commit, "
+                "switch branches, rebase or reset. If files hold git conflict "
+                "markers, resolve them first, keeping both sides' intent.")
+    return ("- Other tickets may be in progress in this directory at the "
+            "same time: change only what this ticket needs, and never revert "
+            "changes you did not make.")
+
+
 def implement_prompt(name: str, requirements: str, ticket: Ticket,
-                     others: List[Ticket]) -> str:
+                     others: List[Ticket], own_branch: bool = False) -> str:
     return _join(
         f"You are a software engineer working on the project \"{name}\". "
         "Its code is in the current directory; you may create and change "
@@ -199,9 +210,7 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "- Write the tests the test plan calls for, and run them.\n"
         "- If the discussion reports failed tests or review feedback, fix "
         "exactly that.\n"
-        "- Other tickets may be in progress in this directory at the same "
-        "time: change only what this ticket needs, and never revert changes "
-        "you did not make.",
+        + _sharing(own_branch),
         "# Your answer\nSummarise what you changed and how you checked it. "
         "Then end your final message with one line of its own, exactly:\n"
         f"{RESULT_MARK} DONE\n"

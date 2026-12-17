@@ -350,22 +350,127 @@ def test_a_project_can_use_its_own_agent(ws, engine, script, settings):
     settle(engine)
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
-def test_a_passing_ticket_is_committed(ws, engine, script, settings):
+needs_git = pytest.mark.skipif(shutil.which("git") is None,
+                               reason="git not installed")
+
+
+def _git(directory: str, *args: str) -> str:
+    import subprocess
+    return subprocess.run(["git", *args], cwd=directory, capture_output=True,
+                          text=True).stdout
+
+
+def git_project(ws, settings):
     settings.git = True
     with ws.lock:
-        project = ws.create_project("Todo", git=True)
+        return ws.create_project("Todo", git=True)
+
+
+@needs_git
+def test_a_passing_ticket_is_committed_on_its_own_branch(ws, engine, script,
+                                                         settings):
+    project = git_project(ws, settings)
     ticket = project.new_ticket("Add due dates")
     started(engine, project)
     drive(engine, lambda: ticket.column == model.REVIEW)
-    wait_for(lambda: any("git:" in line.text
-                         for line in project.log_snapshot()),
-             what="the commit")
-    import subprocess
-    log = subprocess.run(["git", "log", "--format=%s"],
-                         cwd=project.workspace_dir, capture_output=True,
-                         text=True).stdout
+    log = _git(project.workspace_dir, "log", "--format=%s",
+               f"dropbuild/{ticket.id}")
     assert f"{ticket.id}: Add due dates" in log
+    # Nothing reaches the workspace's branch until a person says Done.
+    main = _git(project.workspace_dir, "log", "--format=%s", "HEAD")
+    assert ticket.id not in main
+    assert not os.path.exists(os.path.join(project.workspace_dir,
+                                           "built.txt"))
+    builds = [c for c in script.calls() if c["stage"] in ("implement",
+                                                          "test")]
+    assert builds and all(c["cwd"] == project.worktree_dir(ticket.id)
+                          for c in builds)
+
+
+@needs_git
+def test_tickets_at_once_work_apart(ws, engine, script, settings):
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"a.txt": "a\n"},
+                "sleep": 1},
+               {"final": "DROPBUILD-RESULT: DONE", "write": {"b.txt": "b\n"},
+                "sleep": 1})
+    project = git_project(ws, settings)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    for ticket in (first, second):
+        files = _git(project.workspace_dir, "ls-tree", "-r", "--name-only",
+                     f"dropbuild/{ticket.id}").split()
+        # Each branch holds one ticket's file, never the other's.
+        assert len([f for f in files if f in ("a.txt", "b.txt")]) == 1
+
+
+@needs_git
+def test_done_merges_the_branch_and_tidies_up(ws, engine, script, settings):
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, ticket, model.DONE)
+    assert ticket.column == model.DONE
+    assert os.path.exists(os.path.join(project.workspace_dir, "built.txt"))
+    assert f"{ticket.id}: Add due dates" in _git(
+        project.workspace_dir, "log", "--format=%s", "HEAD")
+    assert not os.path.exists(project.worktree_dir(ticket.id))
+    assert not _git(project.workspace_dir, "branch", "--list",
+                    f"dropbuild/{ticket.id}").strip()
+
+
+@needs_git
+def test_a_rejected_ticket_leaves_the_workspace_alone(ws, engine, script,
+                                                      settings):
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, ticket, model.BLOCKED)
+    assert not os.path.exists(os.path.join(project.workspace_dir,
+                                           "built.txt"))
+    assert os.path.exists(os.path.join(project.worktree_dir(ticket.id),
+                                       "built.txt"))
+
+
+@needs_git
+def test_a_merge_conflict_sends_the_ticket_back(ws, engine, script,
+                                                settings):
+    script.add("implement",
+               {"final": "DROPBUILD-RESULT: DONE",
+                "write": {"same.txt": "first\n"}},
+               {"final": "DROPBUILD-RESULT: DONE",
+                "write": {"same.txt": "second\n"}})
+    project = git_project(ws, settings)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    assert first.column == model.DONE
+    engine.move_ticket(project, second, model.DONE)
+    assert second.column == model.IN_PROCESS
+    assert "Could not merge" in second.comments[-1]["text"]
+    assert not _git(project.workspace_dir, "status", "--porcelain").strip()
+    # Back at work, the branch is brought up to date and the agent is told.
+    script.add("implement", {"final": "DROPBUILD-RESULT: DONE",
+                             "write": {"same.txt": "both\n"}})
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.REVIEW)
+    assert any("conflict markers" in c["text"] for c in second.comments)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, second, model.DONE)
+    assert second.column == model.DONE
+    with open(os.path.join(project.workspace_dir, "same.txt")) as handle:
+        assert handle.read() == "both\n"
 
 
 # ---------------------------------------------------------------------------

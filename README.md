@@ -129,18 +129,31 @@ Everything about a project stays in its directory:
     activity.log         the running log, tab-separated
     tickets/TA-001.json  one file per ticket: design, notes, comments, history
     runs/TA-001/         per run: 01-design.prompt.md, .log, .result.md
-    workspace/           the code; the agents work here (a git repository)
+    workspace/           the code, as merged so far (a git repository)
+    worktrees/TA-001/    one ticket's work in progress, on its own branch
 ```
 
-When a ticket passes testing, dropbuild commits the workspace with the
-ticket's id and title as the message (`git = no` in the settings turns this
-off).
+Each ticket is built and tested in `worktrees/<id>/`, a git worktree on the
+branch `dropbuild/<id>`, so tickets running at once never touch each other's
+files. When a ticket passes testing, dropbuild commits its branch with the
+ticket's id and title as the message; the workspace is not touched. Review
+the change with `git diff HEAD...dropbuild/<id>` in `workspace/`, or look in
+the worktree.
+
+Moving a ticket to Done merges its branch into the workspace and removes
+the branch and worktree. Moving it anywhere else leaves the workspace alone.
+If the merge conflicts, nothing is merged and the ticket goes back to In
+Process: the next build merges the workspace into the branch and the agent
+resolves the conflict, then the ticket comes back to Review.
+
+`git = no` in the settings turns all of this off: every run then works in
+the shared workspace, and nothing is committed.
 
 ## Agents
 
-Each run gets a prompt on standard input and runs in the project's
-`workspace/`. Design and planning runs are read-only. Build and test runs
-may write.
+Each run gets a prompt on standard input. Design and planning runs are
+read-only and run in the project's `workspace/`. Build and test runs may
+write, and run in the ticket's worktree.
 
 | | codex (default) | Claude Code |
 |---|---|---|
@@ -205,13 +218,16 @@ editor =
   `nano` or `$EDITOR`.
 
 Any `[agent:NAME]` section adds an agent. `{mode_args}` becomes
-`read_args` or `write_args`. `{last_message}`, `{workspace}`, `{project}`,
-`{ticket}` and `{stage}` are filled in. `output = claude-stream-json` reads
+`read_args` or `write_args`. `{last_message}`, `{workspace}` (the
+directory the run works in), `{project}`, `{ticket}` and `{stage}` are
+filled in. `output = claude-stream-json` reads
 Claude Code's event stream; anything else is read as plain text.
 
-Several runs on one project share its workspace, so with
-`project_parallel` above 1 two tickets can touch the same files at once. Set
-it to 1 for a project where that matters (Project → Parallel work).
+With git on, several runs on one project work on separate branches, so
+`project_parallel` above 1 is safe; two tickets that change the same lines
+meet as a merge conflict when the second goes to Done. With `git = no` they
+share the workspace and can touch the same files at once; set
+`project_parallel` to 1 for such a project (Project → Parallel work).
 
 ## Development
 

@@ -161,6 +161,14 @@ class Project:
         return os.path.join(self.path, "workspace")
 
     @property
+    def worktrees_dir(self) -> str:
+        return os.path.join(self.path, "worktrees")
+
+    def worktree_dir(self, ticket_id: str) -> str:
+        """Where a ticket is built and tested, on a branch of its own."""
+        return os.path.join(self.worktrees_dir, ticket_id)
+
+    @property
     def log_file(self) -> str:
         return os.path.join(self.path, "activity.log")
 
