@@ -35,6 +35,15 @@ SECTIONS = (
         ("W", "Open a file -- a built manual, a PDF, a picture -- in its "
               "own application ([ui] opener in the settings)."),
         ("v", "Activity: events only, or everything the agents say."),
+        ("x", "Run the project: start what the agents built, on the "
+              "terminal, and come back with Enter. The agent says how to "
+              "start it as it builds and tests; with nothing said, dropbuild "
+              "guesses from the files, or asks the agent."),
+        ("!", "A shell in the project's workspace (its code), or in the "
+              "directory the Files view shows. exit comes back; the agents "
+              "keep working meanwhile."),
+        ("F", "The project's files: browse its directory, read any file, "
+              "edit any text file."),
     )),
     HelpSection("Projects", (
         ("Up/Down", "Choose a project."),
@@ -68,6 +77,15 @@ SECTIONS = (
         ("c  F7", "Add a comment."),
         ("o  F3", "The output of its agent runs, live while one runs."),
         ("e m d D", "Edit, move, mark done, redesign -- as on the board."),
+    )),
+    HelpSection("Files", (
+        ("Up/Down PgUp/PgDn", "Choose a file or directory."),
+        ("Enter  Right", "Open a directory, or read a file (also F3)."),
+        ("Left  Bksp", "Up a directory; at the project's top, back."),
+        ("e  F4", "Edit the file: the built-in editor, or the outside one "
+                  "named in the settings. A file that is not text is shown "
+                  "as bytes and is not edited in the built-in editor."),
+        ("!  F8", "A shell in the directory shown."),
     )),
     HelpSection("Editing text", (
         ("F2  Ctrl-S", "Save."),

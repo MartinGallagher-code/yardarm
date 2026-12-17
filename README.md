@@ -20,6 +20,10 @@ every running project's tickets are worked on, several at once:
 Anything the agent cannot finish goes to **Blocked** with a comment saying
 why. You answer with a comment or a note and send it back.
 
+At any point you can **run the project** (`x`) to try what the agents have
+built, open a **shell** in its code (`!`), or **browse, read and edit its
+files** (`F`), without leaving dropbuild.
+
 [codex](https://developers.openai.com/codex/noninteractive) is the default
 agent. [Claude Code](https://code.claude.com/docs/en/headless) works too,
 per project or as the default.
@@ -31,7 +35,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               dropbuild 0.1.0   20:29
+  ≡  Project  Ticket  View  Help                                               dropbuild 0.3.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -49,7 +53,7 @@ library.
 │ Blocked: Google Calendar or CalDAV? (c comments, m moves it back)                                    │
 │ Agent, 20:29: Blocked: Google Calendar or CalDAV?                                                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
- n new  c comment  a note  m move  < > shift  d done  Enter open  Bksp back  Esc menu       Agents 0/4
+ n new  c comment  a note  m move  < > shift  d done  Enter open  x run  ! shell            Agents 0/4
 1Help     2Reqs     3Open     4Edit     5Start    6Pause    7New      8Move     9Done     10Quit
 ```
 
@@ -93,6 +97,11 @@ Only one dropbuild runs on a given root at a time.
   only events (`v`).
 - **Run output.** The complete output of one agent run, followed live
   while it runs.
+- **Files.** The project's directory, a directory at a time, in the manner
+  of a commander's panel: requirements, tickets, runs and the workspace's
+  code. It never goes above the project.
+- **File.** One file, read-only, with line numbers (anything that is not
+  text is shown as a hex dump), read again whenever it changes.
 
 ## What you do
 
@@ -100,7 +109,8 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), and choose its agent and how many of its tickets run at once.
+(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), and choose
+its agent and how many of its tickets run at once.
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
 (`a`, instructions the agent reads every time) and **comments** (`c`, the
@@ -116,6 +126,49 @@ run on it and resets its retry counts.
 Esc opens the menu bar, and Alt+letter opens a menu directly. F1 lists
 every key.
 
+## Running the project
+
+`x` starts the project the way a person would try it: dropbuild puts its
+screen away, runs the command on the terminal in the project's `workspace/`,
+and comes back when you press Enter after it ends. Ctrl-C stops the program
+and not dropbuild. You never have to say how to start it; the command comes
+from, in order:
+
+1. **Your own**, if you typed one (Project → Run command). Blank hands the
+   choice back.
+2. **The agent.** Every build and test run is asked to end with a
+   `DROPBUILD-RUN: <command>` line saying how the project is started as it
+   now stands, and the latest is kept in `project.json`.
+3. **A guess from the files**: a Makefile `run` target, a `package.json`
+   `start` or `dev` script, `Cargo.toml`, `go.mod`, `manage.py`, a Python
+   `__main__.py`, `main.py` or `app.py` (with the project's own `.venv` if
+   it has one), `run.sh`, or an `index.html` (opened in the browser).
+
+With none of those, `x` offers to ask the agent: a short read-only run that
+only answers how to start it. The run dialog shows the command and where it
+came from before anything runs, and can change it or ask the agent again.
+
+`!` opens your shell (`$SHELL`) in the project's `workspace/` -- or in the
+directory the Files view is showing -- with `DROPBUILD_PROJECT` and
+`DROPBUILD_WORKSPACE` set; `exit` comes back. The agents keep working on the
+project's tickets while you are in either.
+
+## Files
+
+`F` (Project → Files) browses the project's directory. Enter or Right opens
+a directory or reads a file (F3), Left or Backspace goes up, and `e` (F4)
+edits the file under the cursor or on screen:
+
+- With no `editor` in the settings, in the built-in editor. It takes UTF-8
+  text up to 1 MB, keeps the file's line endings and permissions, and
+  types a tab for Tab in a file indented with tabs (a Makefile, say). A
+  file that is not text is refused, not mangled.
+- With `editor` set (`vim`, `$EDITOR`), in that editor, for any file.
+
+Editing `project.json` or a ticket's file re-reads the project, so the board
+shows what the file now says. The agents may be changing the workspace at the
+same time; pause the project (`p`) first if that matters.
+
 ## Where things live
 
 Projects are directories under one root, `~/dropbuild-projects` by default.
@@ -124,7 +177,8 @@ Everything about a project stays in its directory:
 ```
 ~/dropbuild-projects/
   todo-app/
-    project.json         name, ticket key, running or paused, agent, limits
+    project.json         name, ticket key, running or paused, agent, limits,
+                         how to run it
     requirements.md      what the project is for; every run reads it
     activity.log         the running log, tab-separated
     tickets/TA-001.json  one file per ticket: design, notes, comments, history
@@ -286,7 +340,8 @@ Claude Code on projects and machines where that is acceptable, or narrow
 `write_args` in the settings.
 
 The agent reports how a build or test went on a line of its own:
-`DROPBUILD-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`. A design
+`DROPBUILD-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
+the project is started on another: `DROPBUILD-RUN: <command>`. A design
 or a plan comes back as one JSON object. Failed runs are retried with a
 growing back-off (30 s, then 60 s, and so on, up to 10 minutes). After
 `max_attempts` tries the ticket goes to Blocked. If the agent cannot be

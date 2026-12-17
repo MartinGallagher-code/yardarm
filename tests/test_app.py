@@ -15,8 +15,8 @@ import pytest
 from dropbuild import app as app_module
 from dropbuild import config, model, theme
 from dropbuild.app import App, FKEYS, LETTERS, MENUS, main
-from dropbuild.views import (BoardView, LogView, ProjectsView, RunLogView,
-                             TicketView)
+from dropbuild.views import (BoardView, FilesView, FileView, LogView,
+                             ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
                      with_curses_screen)
@@ -84,7 +84,9 @@ def test_fkeys_match_each_views_keybar(app, ws):
         project = ws.create_project("P", git=False)
     ticket = project.new_ticket("T")
     for view in (ProjectsView(), BoardView(project),
-                 TicketView(project, ticket.id), LogView(project)):
+                 TicketView(project, ticket.id), LogView(project),
+                 FilesView(project),
+                 FileView(project, project.requirements_file)):
         labels = dict(view.keybar(app))
         for number, action in FKEYS[view.name].items():
             assert labels.get(str(number)), (view.name, number, action)
@@ -732,3 +734,131 @@ def test_the_opener_defaults_to_the_system_one(app, monkeypatch):
     assert app.opener() == ["xdg-open"]
     monkeypatch.setattr(app_module.sys, "platform", "darwin")
     assert app.opener() == ["open"]
+# ---------------------------------------------------------------------------
+# Running the project, and the shell
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def no_screen(monkeypatch):
+    """The terminal calls around a program run outside the screen."""
+    for name in ("def_prog_mode", "endwin", "reset_prog_mode", "curs_set"):
+        monkeypatch.setattr(curses, name, lambda *a: None)
+    waited = []
+    monkeypatch.setattr(App, "wait_for_enter",
+                        staticmethod(lambda: waited.append(True)))
+    return waited
+
+
+def test_the_shell_opens_in_the_workspace(app, monkeypatch, tmp_path,
+                                          no_screen):
+    project = project_with_board(app)
+    out = tmp_path / "shell.txt"
+    shell = tmp_path / "fake-shell"
+    shell.write_text(f'#!/bin/sh\npwd -P > "{out}"\n'
+                     f'echo "$DROPBUILD_PROJECT" >> "{out}"\n')
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    app.act("shell")
+    where, named = out.read_text().split("\n")[:2]
+    assert where == os.path.realpath(project.workspace_dir)
+    assert named == project.path
+    assert "Back from the shell" in app.message
+    assert not no_screen                       # a shell does not pause
+    monkeypatch.setenv("SHELL", str(tmp_path / "no-such-shell"))
+    scripted = ScriptedDialogs(monkeypatch)
+    app.act("shell")
+    assert scripted.messages()[0][1] == "Shell"
+
+
+def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
+    project = project_with_board(app)
+    project.set_run_command("pwd -P > ran.txt; exit 3", "TA-001")
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert "pwd -P > ran.txt" in scripted.seen[0][3]
+    assert "TA-001" in scripted.seen[0][3]
+    ran = os.path.join(project.workspace_dir, "ran.txt")
+    with open(ran, encoding="utf-8") as handle:
+        assert handle.read().strip() == os.path.realpath(
+            project.workspace_dir)
+    assert no_screen == [True]                 # waited for Enter
+    assert "exit status 3" in app.message
+    assert "Ran pwd -P" in project.log_snapshot()[-1].text
+    ScriptedDialogs(monkeypatch, menu=[None])
+    key(app, "x")
+    assert no_screen == [True]                 # Esc ran nothing
+
+
+def test_ctrl_c_reaches_the_program_not_dropbuild(app, monkeypatch,
+                                                  no_screen):
+    import signal
+    project = project_with_board(app)
+    before = signal.getsignal(signal.SIGINT)
+    project.set_run_override('kill -INT "$PPID"; echo survived > alive.txt')
+    ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert os.path.exists(os.path.join(project.workspace_dir, "alive.txt"))
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_run_guesses_or_asks_the_agent(app, monkeypatch, engine, script,
+                                       no_screen):
+    project = project_with_board(app)
+    # Nothing to go on: ask the agent.
+    ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert "Asking stub" in app.message
+    from test_engine import settle
+    settle(engine)
+    assert project.run_command == "python3 main.py"
+    # Asked again from the run dialog, while one is already going.
+    script.add("launch", {"final": "DROPBUILD-RUN: python3 main.py",
+                          "sleep": 2})
+    ScriptedDialogs(monkeypatch, menu=[2])
+    key(app, "x")
+    assert engine.launching(project)
+    ScriptedDialogs(monkeypatch, menu=[2])
+    key(app, "x")
+    assert "already" in app.message
+    settle(engine)
+    # A guess from the files, when the agent has not said.
+    project.run_command = ""
+    with open(os.path.join(project.workspace_dir, "run.sh"), "w") as handle:
+        handle.write("echo guessed > guessed.txt\n")
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert "run.sh" in scripted.seen[0][3]
+    assert os.path.exists(os.path.join(project.workspace_dir, "guessed.txt"))
+
+
+def test_run_with_nothing_known_while_the_agent_looks(app, monkeypatch,
+                                                      engine, script):
+    project = project_with_board(app)
+    script.add("launch", {"final": "DROPBUILD-RUN: x", "sleep": 2})
+    engine.launch(project)
+    ScriptedDialogs(monkeypatch)
+    key(app, "x")
+    assert "still finding" in app.message
+
+
+def test_the_owners_run_command(app, monkeypatch, no_screen):
+    project = project_with_board(app)
+    # Nothing known: typing a command from the run dialog.
+    ScriptedDialogs(monkeypatch, menu=[1], prompt=["echo mine"])
+    key(app, "x")
+    assert project.run_override == "echo mine"
+    assert "x now runs: echo mine" in app.message
+    # Offered back unchanged: nothing changes.
+    scripted = ScriptedDialogs(monkeypatch, prompt=[...])
+    app.act("run_command")
+    assert scripted.seen[0][3] == "echo mine"
+    assert project.run_override == "echo mine"
+    # The agent's command is named; blank hands the choice back.
+    project.set_run_command("make run", "TA-002")
+    scripted = ScriptedDialogs(monkeypatch, menu=[1], prompt=[""])
+    key(app, "x")
+    assert project.run_override == ""
+    assert "Your command is cleared" in app.message
+    ScriptedDialogs(monkeypatch, prompt=[None])
+    app.act("run_command")
+    assert project.run_override == ""

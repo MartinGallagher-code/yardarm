@@ -80,6 +80,8 @@ STAGE_MOTIF = "motif"
 KIND_CODE = "code"
 KIND_DOCS = "docs"
 KINDS = (KIND_CODE, KIND_DOCS)
+#: Working out how a person starts the project (see :mod:`dropbuild.launch`).
+STAGE_LAUNCH = "launch"
 
 STAGE_VERBS = {
     STAGE_DESIGN: "designing",
@@ -87,6 +89,7 @@ STAGE_VERBS = {
     STAGE_TEST: "testing",
     STAGE_PLAN: "planning",
     STAGE_MOTIF: "suggesting motifs",
+    STAGE_LAUNCH: "finding how to start",
 }
 
 # Who wrote a comment.

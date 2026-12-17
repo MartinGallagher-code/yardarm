@@ -34,6 +34,9 @@ A *docs* ticket (:mod:`dropbuild.manual`) skips the design: it is written
 and then reviewed, and the manual's own check must pass before it can go to
 Review.  When a project has a manual, every code ticket merged into it
 leaves a docs ticket behind it to bring the manual up to date.
+A build or test answer that says how the project is started (a
+``DROPBUILD-RUN:`` line) is kept on the project, whatever the verdict, and
+the owner can ask for a *launch* run that answers only that.
 
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
 saying why.  Nothing here ever moves a ticket to Done: that is a person's
@@ -70,6 +73,8 @@ SHUTDOWN_GRACE = 8.0
 PLAN_KEY = "#plan"
 #: The key a project's motif-suggesting run is filed under.
 MOTIF_KEY = "#motif"
+#: The key a project's how-to-start-it run is filed under.
+LAUNCH_KEY = "#launch"
 #: The title of the docs ticket that collects merged work for the manual.
 FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
@@ -290,6 +295,8 @@ class Engine:
                 project.name, requirements,
                 f"{current.name}: {current.description}" if current else "",
                 self._motif_wishes.get(project.slug, ""))
+        if stage == model.STAGE_LAUNCH:
+            return prompts.launch_prompt(project.name, requirements)
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others)
         if ticket.is_docs:
@@ -367,7 +374,7 @@ class Engine:
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
                                f"(run {number})")
-        tag = ticket.id if ticket is not None else stage
+        tag = owner
 
         def on_line(line: str) -> None:
             project.log(tag, LOG_AGENT, line)
@@ -452,9 +459,12 @@ class Engine:
     def _finish(self, task: Task, result: RunResult
                 ) -> Optional[Callable[[], None]]:
         project = task.project
+        if not task.ticket_id and result.usage.reported:
+            project.add_usage(result.usage)
+        if task.stage == model.STAGE_LAUNCH:
+            self._finish_launch(task, result)
+            return None
         if not task.ticket_id:
-            if result.usage.reported:
-                project.add_usage(result.usage)
             if task.stage == model.STAGE_MOTIF:
                 return self._finish_motif(task, result)
             return self._finish_plan(task, result)
@@ -613,9 +623,18 @@ class Engine:
                     f"Design needs more work ({reason}); sending it back "
                     f"(attempt {ticket.design_attempts} of {limit})")
 
+    @staticmethod
+    def _take_run_line(project: Project, ticket: Ticket, text: str) -> str:
+        """Keep a DROPBUILD-RUN: line's command; the answer without it."""
+        rest, command = prompts.parse_run(text)
+        if command:
+            project.set_run_command(command, ticket.id)
+        return rest
+
     def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
                           result: RunResult) -> None:
-        verdict, detail, summary = prompts.parse_result(result.final)
+        verdict, detail, summary = prompts.parse_result(
+            self._take_run_line(project, ticket, result.final))
         if verdict == "BLOCKED":
             self._close_run(ticket, task.number, "blocked")
             # The reason first: the board shows a comment's first line.
@@ -647,7 +666,8 @@ class Engine:
 
     def _finish_test(self, project: Project, ticket: Ticket, task: Task,
                      result: RunResult) -> Optional[Callable[[], None]]:
-        verdict, detail, summary = prompts.parse_result(result.final)
+        verdict, detail, summary = prompts.parse_result(
+            self._take_run_line(project, ticket, result.final))
         if ticket.is_docs and verdict == "PASS":
             folder = os.path.join(task.cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
@@ -751,6 +771,31 @@ class Engine:
                        "; start the project to work on them"))
         return None
 
+    def _finish_launch(self, task: Task, result: RunResult) -> None:
+        project = task.project
+        tag = model.STAGE_LAUNCH
+        if task.discard or result.cancelled:
+            project.log(tag, LOG_EVENT, "Finding how to start it: stopped")
+            return
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(tag, LOG_ERROR, result.error)
+            return
+        rest, command = prompts.parse_run(result.final)
+        if command:
+            if not project.set_run_command(command, tag):
+                project.log(tag, LOG_OK, f"How to run it: {command} (as "
+                                         f"before)")
+            return
+        if command == "":
+            why = rest.strip().split("\n")[-1] if rest.strip() else ""
+            project.log(tag, LOG_ERROR, "The agent found nothing to run yet"
+                        + (f": {why}" if why else ""))
+            return
+        why = result.failure() if not result.ok else \
+            f"the answer had no {prompts.RUN_MARK} line"
+        project.log(tag, LOG_ERROR, f"Could not find how to start it: {why}")
     def _finish_motif(self, task: Task, result: RunResult
                       ) -> Optional[Callable[[], None]]:
         project = task.project
@@ -1017,6 +1062,19 @@ class Engine:
     def planning(self, project: Project) -> bool:
         with self.lock:
             return (project.slug, PLAN_KEY) in self.tasks
+
+    def launch(self, project: Project) -> bool:
+        """Ask the agent how the project is started; False when that is
+        already being asked."""
+        with self.lock:
+            if (project.slug, LAUNCH_KEY) in self.tasks:
+                return False
+            self._begin(project, None, model.STAGE_LAUNCH)
+            return True
+
+    def launching(self, project: Project) -> bool:
+        with self.lock:
+            return (project.slug, LAUNCH_KEY) in self.tasks
 
     def move_ticket(self, project: Project, ticket: Ticket,
                     column: str) -> None:

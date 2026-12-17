@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-17
 
 - Tokens: every run's, read from what Claude Code and codex report, in the
   log, on the ticket and per project; an optional cap per ticket
@@ -35,6 +35,29 @@
 - The book built with Python alone: title, copyright page, contents,
   numbered chapters and sections, and an index; `python -m dropbuild.manual
   check|build` from the shell.
+## 0.3.0 — 2026-12-17
+
+- The project's files from inside dropbuild (`F`, Project → Files): browse
+  its directory, read any file (text with line numbers, anything else as a
+  hex dump), and edit any file -- text in the built-in editor, anything in
+  the outside editor named in the settings. Saves keep line endings and
+  permissions; editing `project.json` or a ticket re-reads the project.
+- `!` opens the shell in the directory the Files view shows.
+- The built-in editor draws a tab as one marked cell, and types a tab for
+  Tab in a file indented with tabs.
+
+## 0.2.0 — 2026-12-17
+
+- Run the project from dropbuild (`x`, Project → Run the project): the
+  command runs on the terminal in the project's workspace, and Enter comes
+  back. Nothing to configure: build and test runs now say how the project is
+  started (`DROPBUILD-RUN: <command>`), dropbuild guesses from the files when
+  no agent has said, and can ask the agent in a short read-only run. Your
+  own command (Project → Run command) wins over both.
+- A shell in the project's workspace (`!`, Project → Shell in the
+  workspace); `exit` comes back.
+- Ctrl-C in a program or shell started from dropbuild stops that program,
+  not dropbuild. The agents keep working meanwhile.
 
 ## 0.1.0 — 2026-12-17
 

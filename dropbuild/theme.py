@@ -192,7 +192,7 @@ UNICODE_GLYPHS = {
     "close": "[■]", "shade": "░", "block": "█",
     "up": "▲", "down": "▼", "submenu": "►", "check": "√", "bullet": "•",
     "cross": "×", "run": "►", "pause": "‖", "dot": "·", "arrow": "→",
-    "gear": "☼",
+    "gear": "☼", "tab": "»",
 }
 
 ASCII_GLYPHS = {
@@ -203,7 +203,7 @@ ASCII_GLYPHS = {
     "close": "[x]", "shade": ".", "block": "#",
     "up": "^", "down": "v", "submenu": ">", "check": "+", "bullet": "*",
     "cross": "x", "run": ">", "pause": "=", "dot": ".", "arrow": "->",
-    "gear": "*",
+    "gear": "*", "tab": ">",
 }
 
 

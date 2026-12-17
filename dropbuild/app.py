@@ -28,17 +28,17 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, config, dialogs, helptext, manual, model, textedit,
-               theme)
+from . import (__version__, config, dialogs, files, helptext, launch,
+               manual, model, textedit, theme)
 from .config import Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
 from .util import plural, read_key, truncate, typed_char
-from .views import (BoardView, LogView, ProjectsView, RunLogView, TicketView,
-                    View)
+from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
+                    RunLogView, TicketView, View)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -59,6 +59,8 @@ NOTE_HINT = ("A note is an instruction for the agent: it is included every "
              "time an agent works on this ticket.")
 COMMENT_HINT = ("A comment joins the ticket's discussion. The agent reads the "
                 "discussion the next time it works on the ticket.")
+#: The shell a run command is given to.
+RUN_SHELL = "/bin/sh"
 
 # ---------------------------------------------------------------------------
 # The menu bar
@@ -85,6 +87,11 @@ MENUS: List[dict] = [
          "key": "R"},
         {"label": "Pl~a~n tickets from requirements", "name": "plan",
          "key": "P"},
+        {"sep": True},
+        {"label": "R~u~n the project...", "name": "run", "key": "x"},
+        {"label": "Run comman~d~...", "name": "run_command"},
+        {"label": "S~h~ell in the workspace", "name": "shell", "key": "!"},
+        {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
@@ -116,6 +123,7 @@ MENUS: List[dict] = [
         {"label": "~P~rojects", "name": "projects"},
         {"label": "~B~oard", "name": "board"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
     ]},
@@ -139,7 +147,8 @@ MENUS: List[dict] = [
 NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
-                 "manual_check", "manual_refresh", "open_file"}
+                 "manual_check", "manual_refresh", "open_file", "run",
+                 "run_command", "shell", "files", "view_file", "edit_file"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -159,6 +168,9 @@ FKEYS: Dict[str, Dict[int, str]] = {
     "log": {1: "help", 2: "requirements", 3: "board", 4: "events_only",
             5: "start", 6: "pause", 8: "restart", 9: "plan", 10: "quit"},
     "runlog": {1: "help", 10: "quit"},
+    "files": {1: "help", 2: "requirements", 3: "view_file", 4: "edit_file",
+              5: "start", 6: "pause", 8: "shell", 9: "run", 10: "quit"},
+    "file": {1: "help", 4: "edit_file", 8: "shell", 10: "quit"},
 }
 
 #: What each letter does, wherever the view has not used it itself.
@@ -169,7 +181,7 @@ LETTERS: Dict[str, str] = {
     "<": "left", ",": "left", ">": "right", ".": "right", "d": "done",
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
-    "b": "board", "W": "open_file",
+    "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
 }
 
 
@@ -198,10 +210,10 @@ OPEN_LIMIT = 200
 def openable_files(root: str) -> List[str]:
     """The documents, pages and pictures under ``root``, newest first."""
     out = []
-    for folder, dirs, files in os.walk(root):
+    for folder, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS
                    and not d.startswith(".")]
-        for name in files:
+        for name in names:
             if name.lower().endswith(OPENABLE):
                 path = os.path.join(folder, name)
                 try:
@@ -466,6 +478,9 @@ class App:
             "manual_check": self.a_manual_check,
             "manual_refresh": self.a_manual_refresh,
             "open_file": self.a_open_file,
+            "run": self.a_run, "run_command": self.a_run_command,
+            "shell": self.a_shell, "files": self.a_files,
+            "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
 
     def act(self, name: str) -> None:
@@ -488,6 +503,8 @@ class App:
 
     # -- navigation ------------------------------------------------------------
     def a_back(self) -> None:
+        if self.view.back(self):
+            return
         if len(self.views) <= 1:
             return
         gone = self.views.pop()
@@ -561,25 +578,70 @@ class App:
             return []
 
     def _run_editor(self, argv: List[str], path: str) -> bool:
+        code, error = self.outside(argv + [path])
+        if error:
+            dialogs.message(self.stdscr, "Editor",
+                            f"Could not run {argv[0]}: {error}", error=True)
+        return not error
+
+    def outside(self, argv: List[str], cwd: Optional[str] = None,
+                env: Optional[Dict[str, str]] = None, banner: str = "",
+                pause: bool = False) -> Tuple[Optional[int], str]:
+        """Run a program on the terminal itself, the screen put away until
+        it ends: (its exit status, or None; why it could not start, or "").
+
+        Ctrl-C and Ctrl-\\ reach the program and not dropbuild: while it runs
+        they are caught here by handlers that do nothing, and a caught
+        signal -- unlike an ignored one -- is back to its default in the
+        program.  The engine goes on working meanwhile, on its own threads.
+        ``pause`` waits for Enter afterwards, so the last of the program's
+        output can be read before the screen comes back.
+        """
         curses.def_prog_mode()
         curses.endwin()
+        saved = {}
+        for sig in (signal.SIGINT, signal.SIGQUIT):
+            try:
+                saved[sig] = signal.signal(sig, _held)
+            except (ValueError, OSError):        # not the main thread
+                pass
+        code: Optional[int] = None
+        error = ""
         try:
-            subprocess.call(argv + [path])
-            ok = True
-        except OSError as exc:
-            ok = False
-            error = str(exc)
+            if banner:
+                print(banner, flush=True)
+            try:
+                code = subprocess.call(argv, cwd=cwd, env=env)
+            except OSError as exc:
+                error = exc.strerror or str(exc)
+            if pause:
+                said = (f"could not start: {error}" if error else
+                        f"exit status {code}")
+                print(f"\n[dropbuild: {said}. Press Enter to go back to "
+                      f"dropbuild.]", flush=True)
+                self.wait_for_enter()
         finally:
+            for sig, handler in saved.items():
+                if handler is not None:
+                    signal.signal(sig, handler)
             curses.reset_prog_mode()
             self.stdscr.refresh()
             try:
                 curses.curs_set(0)
             except curses.error:
                 pass
-        if not ok:
-            dialogs.message(self.stdscr, "Editor",
-                            f"Could not run {argv[0]}: {error}", error=True)
-        return ok
+        return code, error
+
+    @staticmethod
+    def wait_for_enter() -> None:
+        """Read the terminal until Enter, or until there is nothing to read."""
+        while True:
+            try:
+                chunk = os.read(0, 256)
+            except OSError:
+                return
+            if not chunk or b"\n" in chunk or b"\r" in chunk:
+                return
 
     def edit_file(self, title: str, path: str, hint: str) -> Optional[str]:
         """Edit a whole file: in the outside editor when one is set, else in
@@ -1019,6 +1081,215 @@ class App:
         self.say(f"{project.name}: up to "
                  f"{plural(self.engine.limit_for(project), 'run')} at once.")
 
+    # -- running it and the shell ---------------------------------------------------
+    def _workspace(self, project: Project) -> str:
+        os.makedirs(project.workspace_dir, exist_ok=True)
+        return project.workspace_dir
+
+    def _child_env(self, project: Project) -> Dict[str, str]:
+        env = dict(os.environ)
+        env["DROPBUILD_PROJECT"] = project.path
+        env["DROPBUILD_WORKSPACE"] = project.workspace_dir
+        return env
+
+    def a_shell(self) -> None:
+        project = self.project()
+        assert project is not None
+        directory = self.shell_directory(project)
+        shell = os.environ.get("SHELL") or "/bin/sh"
+        code, error = self.outside(
+            [shell], cwd=directory, env=self._child_env(project),
+            banner=f"dropbuild: a shell in {directory}\n"
+                   f"Type exit (or Ctrl-D) to go back to dropbuild. The "
+                   f"agents keep working meanwhile.\n")
+        if error:
+            dialogs.message(self.stdscr, "Shell",
+                            f"Could not run {shell}: {error}", error=True)
+            return
+        self.say(f"Back from the shell in {directory}.")
+
+    def shell_directory(self, project: Project) -> str:
+        """Where the shell starts: the directory a view is showing, else the
+        project's workspace -- its code."""
+        here = getattr(self.view, "directory", None)
+        if isinstance(here, str) and os.path.isdir(here):
+            return here
+        return self._workspace(project)
+
+    def a_run(self) -> None:
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            found = launch.resolve(project)
+        if found is None:
+            self._no_run_command(project)
+            return
+        choice = dialogs.menu(
+            self.stdscr, f"Run {project.name}",
+            ["Run it", "Change the command...", "Ask the agent how to start it"],
+            keys=["r", "c", "a"],
+            text=f"$ {found.command}\n\nFrom {found.why}.\nRuns in "
+                 f"{project.workspace_dir}")
+        if choice == 1:
+            self.a_run_command()
+            return
+        if choice == 2:
+            self._ask_how_to_run(project)
+            return
+        if choice != 0:
+            return
+        self.run_project(project, found.command)
+
+    def run_project(self, project: Project, command: str) -> None:
+        directory = self._workspace(project)
+        code, error = self.outside(
+            [RUN_SHELL, "-c", command], cwd=directory,
+            env=self._child_env(project), pause=True,
+            banner=f"dropbuild: running {project.name}\n  $ {command}\n"
+                   f"  in {directory}\n  Ctrl-C stops it.\n")
+        said = f"could not start: {error}" if error else f"exit status {code}"
+        with self.ws.lock:
+            project.log("", LOG_EVENT, f"Ran {command}: {said}")
+        self.say(f"{project.name}: {command} -- {said}.")
+
+    def _no_run_command(self, project: Project) -> None:
+        if self.engine.launching(project):
+            self.say("The agent is still finding how to start it; x again "
+                     "once it has answered (l shows the log).")
+            return
+        choice = dialogs.menu(
+            self.stdscr, f"Run {project.name}",
+            ["Ask the agent how to start it", "Type the command myself..."],
+            keys=["a", "t"],
+            text="No agent has said how to start it yet, and nothing in its\n"
+                 "workspace looks like a program dropbuild knows.")
+        if choice == 0:
+            self._ask_how_to_run(project)
+        elif choice == 1:
+            self.a_run_command()
+
+    def _ask_how_to_run(self, project: Project) -> None:
+        if not self.engine.launch(project):
+            self.say("The agent is already finding how to start it.")
+            return
+        agent = self.settings.profile(project.agent).name
+        self.say(f"Asking {agent} how to start {project.name}; x runs it once "
+                 f"it has answered.")
+
+    def a_run_command(self) -> None:
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            found = launch.resolve(project)
+            agents = project.run_command
+        notes = ["It runs with /bin/sh in the project's workspace.",
+                 "Blank: use the agent's command, or dropbuild's guess."]
+        if agents:
+            notes.insert(0, f"The agent's: {agents}")
+        answer = dialogs.prompt(
+            self.stdscr, f"Run command {theme.glyph('dot')} {project.name}",
+            "Command that starts the project:",
+            default=project.run_override or (found.command if found else ""),
+            notes=notes)
+        if answer is None:
+            return
+        answer = answer.strip()
+        if answer == (project.run_override
+                      or (found.command if found else "")):
+            return                                # left as it was offered
+        with self.ws.lock:
+            project.set_run_override(answer)
+        self.say(f"x now runs: {answer}" if answer else
+                 "Your command is cleared; x uses the agent's, or a guess.")
+
+    # -- files ----------------------------------------------------------------------
+    def a_files(self) -> None:
+        project = self.project()
+        assert project is not None
+        if isinstance(self.view, FilesView) and self.view.project is project:
+            return
+        self.views.append(FilesView(project))
+
+    def _file_here(self) -> Optional[str]:
+        """The file the view is on; None, having said why, when none."""
+        view = self.view
+        if isinstance(view, FileView):
+            return view.path
+        if isinstance(view, FilesView):
+            path = view.selected_file()
+            if path is None:
+                self.say("That is a directory: Enter opens it. Choose a "
+                         "file.")
+            return path
+        self.say("Choose a file in the Files view (F) first.")
+        return None
+
+    def a_view_file(self) -> None:
+        project = self.project()
+        assert project is not None
+        view = self.view
+        if isinstance(view, FilesView):
+            entry = view.selected()
+            if entry is not None and entry.is_dir:
+                view.open(self)
+                return
+        path = self._file_here()
+        if path is None:
+            return
+        if not isinstance(self.view, FileView):
+            self.views.append(FileView(project, path))
+
+    def a_edit_file(self) -> None:
+        project = self.project()
+        assert project is not None
+        path = self._file_here()
+        if path is None:
+            return
+        rel = os.path.relpath(path, os.path.dirname(project.path))
+        argv = self._external_editor()
+        if argv:
+            if not self._run_editor(argv, path):
+                return
+            self._after_file_edit(project, path, f"Back from editing {rel}.")
+            return
+        try:
+            text, newline = files.load_for_edit(path)
+        except files.EditRefused as exc:
+            dialogs.message(self.stdscr, "Edit file",
+                            f"The built-in editor cannot edit {rel}:\n{exc}",
+                            error=True)
+            return
+        uses_tabs = any(line.startswith("\t") for line in text.split("\n"))
+        edited = textedit.edit_text(
+            self.stdscr, rel, text,
+            f"F2 or Ctrl-S saves to {path}. Esc leaves it as it was.",
+            tab="\t" if uses_tabs else textedit.TAB)
+        if edited is None or edited == text:
+            return
+        try:
+            files.save_text(path, edited, newline)
+        except OSError as exc:
+            dialogs.message(self.stdscr, "Edit file",
+                            f"Could not save {rel}: {exc.strerror or exc}",
+                            error=True)
+            return
+        self._after_file_edit(project, path, f"Saved {rel}.")
+
+    def _after_file_edit(self, project: Project, path: str, said: str) -> None:
+        """A file was edited: re-read the project if it was one of its own
+        records, so the board shows what the file now says."""
+        records = (os.path.abspath(project.project_file),
+                   os.path.abspath(project.tickets_dir) + os.sep)
+        where = os.path.abspath(path)
+        if where == records[0] or where.startswith(records[1]):
+            with self.ws.lock:
+                project.load()
+            said += " The project was read again."
+        with self.ws.lock:
+            project.log("", LOG_EVENT,
+                        f"File edited: {os.path.relpath(path, project.path)}")
+        self.say(said)
+
     # -- tickets ------------------------------------------------------------------
     def a_new_ticket(self) -> None:
         project = self.project()
@@ -1275,6 +1546,10 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
     # Raw mode: flow control would otherwise eat Ctrl-S, the editor's save.
     curses.raw()
     App(stdscr, workspace, engine, settings).run()
+
+
+def _held(signum, frame) -> None:
+    """A signal meant for a program dropbuild is running: nothing to do."""
 
 
 def _exit_on_signal(signum, frame) -> None:

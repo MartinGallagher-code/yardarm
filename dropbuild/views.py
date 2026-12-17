@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Martin J. Gallagher
 """The screens: the projects and their activity, a project's board, one
-ticket, and the logs.
+ticket, the logs, and a project's files.
 
 Each view draws itself into the desktop -- the rectangle between the menu
 bar and the hint line -- as one or more Turbo Vision windows, answers the
@@ -22,7 +22,7 @@ import os
 import time
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
-from . import model, theme
+from . import files, model, theme
 from .model import Ticket
 from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
 from .agent import Usage
@@ -183,6 +183,11 @@ class View:
         raise NotImplementedError
 
     def handle_key(self, app: "App", key) -> bool:
+        return False
+
+    def back(self, app: "App") -> bool:
+        """Backspace inside the view (up a directory, say); whether it was
+        used, or the previous screen should come back."""
         return False
 
     def keybar(self, app: "App") -> List[Tuple[str, str]]:
@@ -357,7 +362,7 @@ class ProjectsView(View):
 
     def hint(self, app: "App") -> str:
         return ("Enter board  n new  r requirements  s start  p pause  "
-                "R restart  P plan  Tab log  Esc menu")
+                "x run  ! shell  R restart  P plan  Tab log  Esc menu")
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +370,8 @@ class ProjectsView(View):
 # ---------------------------------------------------------------------------
 
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
-               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan"}
+               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan",
+               model.STAGE_LAUNCH: "start"}
 
 
 class BoardView(View):
@@ -619,7 +625,7 @@ class BoardView(View):
 
     def hint(self, app: "App") -> str:
         return ("n new  c comment  a note  m move  < > shift  d done  "
-                "Enter open  Bksp back  Esc menu")
+                "Enter open  x run  ! shell  Bksp back  Esc menu")
 
 
 # ---------------------------------------------------------------------------
@@ -1001,3 +1007,311 @@ class RunLogView(View):
 
     def hint(self, app: "App") -> str:
         return "Up/Down PgUp/PgDn scroll  End follow  Bksp back"
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+def _scroll(key, top: int, body: int, total: int) -> Optional[int]:
+    """Where ``top`` goes for a scrolling key, or None for another key."""
+    last = max(0, total - body)
+    if key in KEYS_UP:
+        return max(0, top - 1)
+    if key in KEYS_DOWN:
+        return min(last, top + 1)
+    if key == curses.KEY_PPAGE:
+        return max(0, top - max(1, body - 1))
+    if key in (curses.KEY_NPAGE, ord(" ")):
+        return min(last, top + max(1, body - 1))
+    if key == curses.KEY_HOME:
+        return 0
+    if key == curses.KEY_END:
+        return last
+    return None
+
+
+class FilesView(View):
+    """A project's directory and everything under it, a directory at a time,
+    in the manner of a commander's panel.  It never goes above the project.
+    """
+
+    name = "files"
+    UP = ".."
+
+    def __init__(self, project: Project, directory: str = "") -> None:
+        self.project = project
+        self.root = project.path
+        self.directory = directory if directory and files.within(
+            self.root, directory) else self.root
+        self.index = 0
+        self.top = 0
+        self._body = 1
+        self._entries: List[files.Entry] = []
+        self._stamp: Tuple[str, float] = ("", -1.0)
+        self.error = ""
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    # -- the listing ---------------------------------------------------------
+    def entries(self) -> List[files.Entry]:
+        """The directory's entries, ".." first unless at the project's top;
+        read again whenever the directory changes on disk."""
+        try:
+            mtime = os.stat(self.directory).st_mtime
+        except OSError:
+            mtime = -2.0
+        if self._stamp != (self.directory, mtime):
+            self._stamp = (self.directory, mtime)
+            try:
+                listed = files.list_dir(self.directory)
+                self.error = ""
+            except OSError as exc:
+                listed = []
+                self.error = exc.strerror or str(exc)
+            if os.path.abspath(self.directory) != os.path.abspath(self.root):
+                listed.insert(0, files.Entry(
+                    self.UP, os.path.dirname(self.directory), True, 0, 0.0,
+                    False))
+            self._entries = listed
+        return self._entries
+
+    def selected(self) -> Optional[files.Entry]:
+        found = self.entries()
+        if not found:
+            return None
+        self.index = max(0, min(self.index, len(found) - 1))
+        return found[self.index]
+
+    def selected_file(self) -> Optional[str]:
+        entry = self.selected()
+        return entry.path if entry is not None and not entry.is_dir else None
+
+    def relative(self, path: str) -> str:
+        rel = os.path.relpath(path, os.path.dirname(self.root))
+        return rel if rel != "." else self.project.slug
+
+    # -- moving about --------------------------------------------------------
+    def enter(self, path: str, select: str = "") -> None:
+        if not files.within(self.root, path):
+            path = self.root
+        self.directory = path
+        self._stamp = ("", -1.0)
+        self.index = 0
+        self.top = 0
+        if select:
+            for i, entry in enumerate(self.entries()):
+                if entry.name == select:
+                    self.index = i
+                    break
+
+    def up(self) -> bool:
+        if os.path.abspath(self.directory) == os.path.abspath(self.root):
+            return False
+        self.enter(os.path.dirname(self.directory),
+                   select=os.path.basename(self.directory))
+        return True
+
+    def open(self, app: "App") -> None:
+        entry = self.selected()
+        if entry is None:
+            return
+        if entry.name == self.UP:
+            self.up()
+        elif entry.is_dir:
+            self.enter(entry.path)
+        else:
+            app.act("view_file")
+
+    def back(self, app: "App") -> bool:
+        return self.up()
+
+    # -- drawing -------------------------------------------------------------
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        found = self.entries()
+        title = f"Files {theme.glyph('dot')} {self.project.name}"
+        window(win, y, x, h, w, title, True,
+               truncate(self.relative(self.directory), max(10, w - 10)))
+        inner_w = w - 3
+        size_w, time_w = 7, 12
+        name_w = max(8, inner_w - size_w - time_w)
+        theme.paint(win, y + 1, x + 1,
+                    ljust(" Name", name_w) + rjust("Size", size_w)
+                    + rjust("Modified", time_w - 1) + " ", "panelhead",
+                    inner_w)
+        body = max(1, h - 3)
+        self._body = body
+        if self.error:
+            theme.paint(win, y + 3, x + 3, truncate(
+                f"Cannot read this directory: {self.error}", w - 6), "bad")
+            return
+        if not found:
+            theme.paint(win, y + 3, x + 3, "(empty)", "paneldim")
+            return
+        self.index = max(0, min(self.index, len(found) - 1))
+        self.top = max(min(self.top, self.index), self.index - body + 1, 0)
+        for row in range(min(body, len(found) - self.top)):
+            i = self.top + row
+            entry = found[i]
+            selected = i == self.index
+            if entry.name == self.UP:
+                name, size, when = "..", "UP--DIR", ""
+            elif entry.is_dir:
+                name, size = entry.name + "/", "<DIR>"
+                when = files.modified(entry.mtime)
+            else:
+                name, size = entry.name, files.human_size(entry.size)
+                when = files.modified(entry.mtime)
+            if entry.is_link and entry.name != self.UP:
+                name += " @"
+            role = "cursor" if selected else (
+                "panelbright" if entry.is_dir else
+                "paneldim" if entry.name.startswith(".") else "panel")
+            paint_row(win, y + 2 + row, x + 1, inner_w,
+                      [(ljust(" " + name, name_w), role),
+                       (rjust(size, size_w), role),
+                       (rjust(when, time_w - 1) + " ", role)],
+                      "cursor" if selected else "panel")
+        theme.scrollbar(win, y + 2, x + w - 1, body, self.top, body,
+                        len(found))
+
+    def handle_key(self, app: "App", key) -> bool:
+        found = self.entries()
+        count = len(found)
+        if key in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT):
+            self.open(app)
+            return True
+        if key == curses.KEY_LEFT:
+            self.up()
+            return True
+        if key in (ord("e"), ord("E")):
+            app.act("edit_file")
+            return True
+        if not count:
+            return False
+        if key in KEYS_UP:
+            self.index = max(0, self.index - 1)
+        elif key in KEYS_DOWN:
+            self.index = min(count - 1, self.index + 1)
+        elif key == curses.KEY_PPAGE:
+            self.index = max(0, self.index - self._body)
+        elif key == curses.KEY_NPAGE:
+            self.index = min(count - 1, self.index + self._body)
+        elif key == curses.KEY_HOME:
+            self.index = 0
+        elif key == curses.KEY_END:
+            self.index = count - 1
+        else:
+            return False
+        return True
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", "Reqs"), ("3", "View"), ("4", "Edit"),
+                ("5", "Start"), ("6", "Pause"), ("7", ""), ("8", "Shell"),
+                ("9", "Run"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return ("Enter open  e edit  Left/Bksp up  ! shell here  x run  "
+                "Esc menu")
+
+
+class FileView(View):
+    """One file, read-only: text with line numbers, or a hex dump of
+    anything that is not text.  It reads the file again when it changes."""
+
+    name = "file"
+    TAB = 4
+
+    def __init__(self, project: Project, path: str) -> None:
+        self.project = project
+        self.path = path
+        self.directory = os.path.dirname(path)
+        self.top = 0
+        self._body = 1
+        self._total = 0
+        self._text: Optional[files.FileText] = None
+        self._stamp: Tuple[float, int] = (-1.0, -1)
+        self._rows: Tuple[object, List[DocRow]] = (None, [])
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    def text(self) -> files.FileText:
+        try:
+            info = os.stat(self.path)
+            stamp = (info.st_mtime, info.st_size)
+        except OSError:
+            stamp = (-2.0, -2)
+        if self._text is None or stamp != self._stamp:
+            self._stamp = stamp
+            self._text = files.read_for_view(self.path)
+        return self._text
+
+    def rows(self, width: int) -> List[DocRow]:
+        found = self.text()
+        if self._rows[0] != (found, width):         # laid out once per read
+            self._rows = ((found, width), self._layout(found, width))
+        return self._rows[1]
+
+    def _layout(self, found: files.FileText, width: int) -> List[DocRow]:
+        if found.error:
+            return [[(f"Cannot read this file: {found.error}", "bad")]]
+        if found.binary:
+            rows: List[DocRow] = [[
+                (f"Not text: the first {files.human_size(found.shown)} of "
+                 f"{files.human_size(found.size)}, as bytes.", "textdim")],
+                []]
+            rows.extend([[(line[:width], "logagent")]
+                         for line in found.lines])
+            return rows
+        gutter = max(4, len(str(len(found.lines)))) + 1
+        room = max(1, width - gutter - 1)
+        rows = []
+        for number, line in enumerate(found.lines, start=1):
+            line = line.expandtabs(self.TAB)
+            pieces = [line[i:i + room] for i in range(0, len(line), room)] \
+                or [""]
+            rows.append([(rjust(str(number), gutter - 1) + " ", "logtime"),
+                         (" " + pieces[0], "text")])
+            for piece in pieces[1:]:
+                rows.append([(" " * gutter, "panel"), (" " + piece, "text")])
+        if found.shown < found.size:
+            rows.append([])
+            rows.append([(f"(the rest, {files.human_size(found.size - found.shown)}"
+                          f", is not shown)", "textdim")])
+        return rows
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        name = os.path.relpath(self.path, os.path.dirname(self.project.path))
+        found = self.text()
+        footer = "" if found.error else files.human_size(found.size)
+        window(win, y, x, h, w, truncate(name, max(10, w - 12)), True, footer)
+        width = max(1, w - 3)
+        rows = self.rows(width)
+        body = h - 2
+        self._body = body
+        self._total = len(rows)
+        self.top = max(0, min(self.top, len(rows) - body))
+        for i in range(min(body, len(rows) - self.top)):
+            paint_row(win, y + 1 + i, x + 1, width, rows[self.top + i])
+        theme.scrollbar(win, y + 1, x + w - 1, body, self.top, body,
+                        len(rows))
+
+    def handle_key(self, app: "App", key) -> bool:
+        if key in (ord("e"), ord("E")):
+            app.act("edit_file")
+            return True
+        top = _scroll(key, self.top, self._body, self._total)
+        if top is None:
+            return False
+        self.top = top
+        return True
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", ""), ("3", ""), ("4", "Edit"),
+                ("5", ""), ("6", ""), ("7", ""), ("8", "Shell"), ("9", ""),
+                ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return "Up/Down PgUp/PgDn scroll  e edit  ! shell here  Bksp back"
