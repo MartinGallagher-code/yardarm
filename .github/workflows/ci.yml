@@ -28,6 +28,14 @@ jobs:
         include:
           - os: ubuntu-24.04
             python: "3.9"
+          # macOS is a supported platform, and it is where the foundations
+          # differ: a BSD-flavoured curses with its own terminfo, and Apple's
+          # pty. The oldest and newest Python catch that without paying for
+          # the whole grid at ten times the minutes of a Linux runner.
+          - os: macos-latest
+            python: "3.9"
+          - os: macos-latest
+            python: "3.13"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
