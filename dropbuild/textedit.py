@@ -30,8 +30,11 @@ TAB = "    "
 class TextArea:
     """The text being edited and the cursor in it."""
 
-    def __init__(self, text: str = "", width: int = 40) -> None:
+    def __init__(self, text: str = "", width: int = 40,
+                 tab: str = TAB) -> None:
         self.lines: List[str] = text.split("\n") if text else [""]
+        #: What the Tab key types: spaces, or a tab for a file that uses them.
+        self.tab = tab
         self.row = 0
         self.col = 0
         self.width = max(2, width)
@@ -237,7 +240,7 @@ class TextArea:
         elif key == 11:                              # Ctrl-K
             self.kill_line()
         elif key == 9:
-            self.insert(TAB)
+            self.insert(self.tab)
         else:
             char = typed_char(key)
             if char is None:
@@ -250,11 +253,14 @@ class TextArea:
 SAVE_KEYS = (curses.KEY_F2, 19)
 
 
-def edit_text(stdscr, title: str, text: str = "", hint: str = "") -> str | None:
+def edit_text(stdscr, title: str, text: str = "", hint: str = "",
+              tab: str = TAB) -> str | None:
     """Edit ``text`` in a large dialog; the new text, or None if cancelled.
 
     F2 or Ctrl-S saves, Esc cancels -- asking first when something changed.
-    ``hint`` is said above the text: what belongs in it.
+    ``hint`` is said above the text: what belongs in it.  ``tab`` is what
+    the Tab key types.  A tab in the text is drawn as one marked cell, so
+    the cursor stays where the text says it is.
     """
     from . import dialogs
 
@@ -263,7 +269,7 @@ def edit_text(stdscr, title: str, text: str = "", hint: str = "") -> str | None:
         return dialogs._center(stdscr, max(6, max_y - 4),
                                max(20, min(max_x - 4, 110)))
 
-    area = TextArea(text)
+    area = TextArea(text, tab=tab)
     win = open_window()
     dialogs._cursor(1)
     try:
@@ -284,7 +290,8 @@ def edit_text(stdscr, title: str, text: str = "", hint: str = "") -> str | None:
                 content = ""
                 if visual < len(segs):
                     line, start, end = segs[visual]
-                    content = area.lines[line][start:end]
+                    content = area.lines[line][start:end].replace(
+                        "\t", theme.glyph("tab"))
                 theme.paint(win, body_top + i, 1, content, "input", win_w - 3)
             theme.scrollbar(win, body_top, win_w - 2, body_h, area.top,
                             body_h, len(segs))

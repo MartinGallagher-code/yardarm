@@ -21,7 +21,8 @@ Anything the agent cannot finish goes to **Blocked** with a comment saying
 why. You answer with a comment or a note and send it back.
 
 At any point you can **run the project** (`x`) to try what the agents have
-built, or open a **shell** in its code (`!`), without leaving dropbuild.
+built, open a **shell** in its code (`!`), or **browse, read and edit its
+files** (`F`), without leaving dropbuild.
 
 [codex](https://developers.openai.com/codex/noninteractive) is the default
 agent. [Claude Code](https://code.claude.com/docs/en/headless) works too,
@@ -34,7 +35,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               dropbuild 0.2.0   20:29
+  ≡  Project  Ticket  View  Help                                               dropbuild 0.3.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -96,6 +97,11 @@ Only one dropbuild runs on a given root at a time.
   only events (`v`).
 - **Run output.** The complete output of one agent run, followed live
   while it runs.
+- **Files.** The project's directory, a directory at a time, in the manner
+  of a commander's panel: requirements, tickets, runs and the workspace's
+  code. It never goes above the project.
+- **File.** One file, read-only, with line numbers (anything that is not
+  text is shown as a hex dump), read again whenever it changes.
 
 ## What you do
 
@@ -142,9 +148,26 @@ With none of those, `x` offers to ask the agent: a short read-only run that
 only answers how to start it. The run dialog shows the command and where it
 came from before anything runs, and can change it or ask the agent again.
 
-`!` opens your shell (`$SHELL`) in the project's `workspace/`, with
-`DROPBUILD_PROJECT` and `DROPBUILD_WORKSPACE` set; `exit` comes back. The
-agents keep working on the project's tickets while you are in either.
+`!` opens your shell (`$SHELL`) in the project's `workspace/` -- or in the
+directory the Files view is showing -- with `DROPBUILD_PROJECT` and
+`DROPBUILD_WORKSPACE` set; `exit` comes back. The agents keep working on the
+project's tickets while you are in either.
+
+## Files
+
+`F` (Project → Files) browses the project's directory. Enter or Right opens
+a directory or reads a file (F3), Left or Backspace goes up, and `e` (F4)
+edits the file under the cursor or on screen:
+
+- With no `editor` in the settings, in the built-in editor. It takes UTF-8
+  text up to 1 MB, keeps the file's line endings and permissions, and
+  types a tab for Tab in a file indented with tabs (a Makefile, say). A
+  file that is not text is refused, not mangled.
+- With `editor` set (`vim`, `$EDITOR`), in that editor, for any file.
+
+Editing `project.json` or a ticket's file re-reads the project, so the board
+shows what the file now says. The agents may be changing the workspace at the
+same time; pause the project (`p`) first if that matters.
 
 ## Where things live
 

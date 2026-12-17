@@ -259,8 +259,9 @@ class ScriptedDialogs:
     def _help(self, stdscr, title, sections, intro=""):
         self.seen.append(("help", title, len(sections)))
 
-    def _edit(self, stdscr, title, text="", hint=""):
+    def _edit(self, stdscr, title, text="", hint="", tab="    "):
         self.seen.append(("edit", title, text))
+        self.tabs = getattr(self, "tabs", []) + [tab]
         answer = self._take(self.edits, "editor", title)
         return text if answer is ... else answer
 

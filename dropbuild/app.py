@@ -30,15 +30,15 @@ import sys
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, config, dialogs, helptext, launch, model,
-               textedit, theme)
+from . import (__version__, config, dialogs, files, helptext, launch,
+               model, textedit, theme)
 from .config import Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
 from .util import plural, read_key, typed_char
-from .views import (BoardView, LogView, ProjectsView, RunLogView, TicketView,
-                    View)
+from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
+                    RunLogView, TicketView, View)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -89,6 +89,7 @@ MENUS: List[dict] = [
         {"label": "R~u~n the project...", "name": "run", "key": "x"},
         {"label": "Run comman~d~...", "name": "run_command"},
         {"label": "S~h~ell in the workspace", "name": "shell", "key": "!"},
+        {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
@@ -120,6 +121,7 @@ MENUS: List[dict] = [
         {"label": "~P~rojects", "name": "projects"},
         {"label": "~B~oard", "name": "board"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
     ]},
@@ -133,7 +135,7 @@ MENUS: List[dict] = [
 #: Actions that need a project, and those that need a ticket.
 NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "run",
-                 "run_command", "shell"}
+                 "run_command", "shell", "files", "view_file", "edit_file"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -153,6 +155,9 @@ FKEYS: Dict[str, Dict[int, str]] = {
     "log": {1: "help", 2: "requirements", 3: "board", 4: "events_only",
             5: "start", 6: "pause", 8: "restart", 9: "plan", 10: "quit"},
     "runlog": {1: "help", 10: "quit"},
+    "files": {1: "help", 2: "requirements", 3: "view_file", 4: "edit_file",
+              5: "start", 6: "pause", 8: "shell", 9: "run", 10: "quit"},
+    "file": {1: "help", 4: "edit_file", 8: "shell", 10: "quit"},
 }
 
 #: What each letter does, wherever the view has not used it itself.
@@ -163,7 +168,7 @@ LETTERS: Dict[str, str] = {
     "<": "left", ",": "left", ">": "right", ".": "right", "d": "done",
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
-    "b": "board", "x": "run", "!": "shell",
+    "b": "board", "x": "run", "!": "shell", "F": "files",
 }
 
 
@@ -425,7 +430,8 @@ class App:
             "ticket_log": self.a_ticket_log,
             "events_only": self.a_events_only,
             "run": self.a_run, "run_command": self.a_run_command,
-            "shell": self.a_shell,
+            "shell": self.a_shell, "files": self.a_files,
+            "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
 
     def act(self, name: str) -> None:
@@ -448,6 +454,8 @@ class App:
 
     # -- navigation ------------------------------------------------------------
     def a_back(self) -> None:
+        if self.view.back(self):
+            return
         if len(self.views) <= 1:
             return
         gone = self.views.pop()
@@ -951,6 +959,94 @@ class App:
             project.set_run_override(answer)
         self.say(f"x now runs: {answer}" if answer else
                  "Your command is cleared; x uses the agent's, or a guess.")
+
+    # -- files ----------------------------------------------------------------------
+    def a_files(self) -> None:
+        project = self.project()
+        assert project is not None
+        if isinstance(self.view, FilesView) and self.view.project is project:
+            return
+        self.views.append(FilesView(project))
+
+    def _file_here(self) -> Optional[str]:
+        """The file the view is on; None, having said why, when none."""
+        view = self.view
+        if isinstance(view, FileView):
+            return view.path
+        if isinstance(view, FilesView):
+            path = view.selected_file()
+            if path is None:
+                self.say("That is a directory: Enter opens it. Choose a "
+                         "file.")
+            return path
+        self.say("Choose a file in the Files view (F) first.")
+        return None
+
+    def a_view_file(self) -> None:
+        project = self.project()
+        assert project is not None
+        view = self.view
+        if isinstance(view, FilesView):
+            entry = view.selected()
+            if entry is not None and entry.is_dir:
+                view.open(self)
+                return
+        path = self._file_here()
+        if path is None:
+            return
+        if not isinstance(self.view, FileView):
+            self.views.append(FileView(project, path))
+
+    def a_edit_file(self) -> None:
+        project = self.project()
+        assert project is not None
+        path = self._file_here()
+        if path is None:
+            return
+        rel = os.path.relpath(path, os.path.dirname(project.path))
+        argv = self._external_editor()
+        if argv:
+            if not self._run_editor(argv, path):
+                return
+            self._after_file_edit(project, path, f"Back from editing {rel}.")
+            return
+        try:
+            text, newline = files.load_for_edit(path)
+        except files.EditRefused as exc:
+            dialogs.message(self.stdscr, "Edit file",
+                            f"The built-in editor cannot edit {rel}:\n{exc}",
+                            error=True)
+            return
+        uses_tabs = any(line.startswith("\t") for line in text.split("\n"))
+        edited = textedit.edit_text(
+            self.stdscr, rel, text,
+            f"F2 or Ctrl-S saves to {path}. Esc leaves it as it was.",
+            tab="\t" if uses_tabs else textedit.TAB)
+        if edited is None or edited == text:
+            return
+        try:
+            files.save_text(path, edited, newline)
+        except OSError as exc:
+            dialogs.message(self.stdscr, "Edit file",
+                            f"Could not save {rel}: {exc.strerror or exc}",
+                            error=True)
+            return
+        self._after_file_edit(project, path, f"Saved {rel}.")
+
+    def _after_file_edit(self, project: Project, path: str, said: str) -> None:
+        """A file was edited: re-read the project if it was one of its own
+        records, so the board shows what the file now says."""
+        records = (os.path.abspath(project.project_file),
+                   os.path.abspath(project.tickets_dir) + os.sep)
+        where = os.path.abspath(path)
+        if where == records[0] or where.startswith(records[1]):
+            with self.ws.lock:
+                project.load()
+            said += " The project was read again."
+        with self.ws.lock:
+            project.log("", LOG_EVENT,
+                        f"File edited: {os.path.relpath(path, project.path)}")
+        self.say(said)
 
     # -- tickets ------------------------------------------------------------------
     def a_new_ticket(self) -> None:

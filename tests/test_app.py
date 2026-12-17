@@ -15,8 +15,8 @@ import pytest
 from dropbuild import app as app_module
 from dropbuild import config, model, theme
 from dropbuild.app import App, FKEYS, LETTERS, MENUS, main
-from dropbuild.views import (BoardView, LogView, ProjectsView, RunLogView,
-                             TicketView)
+from dropbuild.views import (BoardView, FilesView, FileView, LogView,
+                             ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
                      with_curses_screen)
@@ -84,7 +84,9 @@ def test_fkeys_match_each_views_keybar(app, ws):
         project = ws.create_project("P", git=False)
     ticket = project.new_ticket("T")
     for view in (ProjectsView(), BoardView(project),
-                 TicketView(project, ticket.id), LogView(project)):
+                 TicketView(project, ticket.id), LogView(project),
+                 FilesView(project),
+                 FileView(project, project.requirements_file)):
         labels = dict(view.keybar(app))
         for number, action in FKEYS[view.name].items():
             assert labels.get(str(number)), (view.name, number, action)

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — 2026-12-17
+
+- The project's files from inside dropbuild (`F`, Project → Files): browse
+  its directory, read any file (text with line numbers, anything else as a
+  hex dump), and edit any file -- text in the built-in editor, anything in
+  the outside editor named in the settings. Saves keep line endings and
+  permissions; editing `project.json` or a ticket re-reads the project.
+- `!` opens the shell in the directory the Files view shows.
+- The built-in editor draws a tab as one marked cell, and types a tab for
+  Tab in a file indented with tabs.
+
 ## 0.2.0 — 2026-12-17
 
 - Run the project from dropbuild (`x`, Project → Run the project): the
