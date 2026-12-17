@@ -1,0 +1,1098 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The application: the screen, its menu bar, its keys, and every action.
+
+The layout is Meridian Commander's, and Turbo Vision's before it: a grey
+menu bar along the top with the clock in the corner, a shaded blue desktop
+with framed windows on it, a hint line, and the F-key bar along the bottom.
+The desktop shows one view at a time -- the projects, a board, a ticket, a
+log -- and Backspace walks back through them.
+
+Every action has a name, and the menu bar, the F-keys and the letter keys
+all reach it through :meth:`App.act`, so the menu is a map of the keys
+rather than a place features hide.
+
+The screen redraws twice a second whether or not a key is pressed, so the
+board and the logs move as the engine works.  Nothing here waits on the
+engine: it runs on threads of its own.
+"""
+
+from __future__ import annotations
+
+import curses
+import locale
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from typing import Callable, Dict, List, Optional
+
+from . import __version__, config, dialogs, helptext, model, textedit, theme
+from .config import Settings
+from .engine import Engine
+from .model import Ticket
+from .store import LOG_EVENT, InstanceLocked, Project, Workspace
+from .util import plural, read_key, typed_char
+from .views import (BoardView, LogView, ProjectsView, RunLogView, TicketView,
+                    View)
+
+#: How long getch() waits for a key before the screen is redrawn anyway.
+POLL_MS = 500
+#: How long curses waits after Esc for the rest of a key's sequence, in ms.
+ESCDELAY_MS = 25
+#: How long a message stays on the hint line before the hint comes back.
+MESSAGE_SECONDS = 20.0
+
+REQUIREMENTS_HINT = (
+    "What the project is for and what it must do. Every design, build and "
+    "test run reads this, so be specific: features, users, constraints, "
+    "languages and frameworks, what is out of scope.")
+DESCRIPTION_HINT = (
+    "Say what you want and why. The design stage turns this into a full "
+    "design document -- goals, technical design, acceptance criteria, test "
+    "plan -- before anything is built.")
+NOTE_HINT = ("A note is an instruction for the agent: it is included every "
+             "time an agent works on this ticket.")
+COMMENT_HINT = ("A comment joins the ticket's discussion. The agent reads the "
+                "discussion the next time it works on the ticket.")
+
+# ---------------------------------------------------------------------------
+# The menu bar
+# ---------------------------------------------------------------------------
+
+MENUS: List[dict] = [
+    {"label": "≡", "name": "system", "items": [
+        {"label": "~A~bout...", "name": "about"},
+        {"sep": True},
+        {"label": "~C~olours...", "name": "colours"},
+        {"label": "~S~ettings file...", "name": "settings"},
+    ]},
+    {"label": "~P~roject", "name": "project", "items": [
+        {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
+        {"label": "Open ~b~oard", "name": "board", "key": "Enter"},
+        {"label": "~R~equirements...", "name": "requirements", "key": "F2"},
+        {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"sep": True},
+        {"label": "~S~tart processing", "name": "start", "key": "F5"},
+        {"label": "~P~ause processing...", "name": "pause", "key": "F6"},
+        {"label": "Res~t~art from current state", "name": "restart",
+         "key": "R"},
+        {"label": "Pl~a~n tickets from requirements", "name": "plan",
+         "key": "P"},
+        {"sep": True},
+        {"label": "A~g~ent...", "name": "agent"},
+        {"label": "Parallel ~w~ork...", "name": "parallel"},
+        {"sep": True},
+        {"label": "All pro~j~ects", "name": "projects"},
+        {"label": "E~x~it", "name": "quit", "key": "F10"},
+    ]},
+    {"label": "~T~icket", "name": "ticket", "items": [
+        {"label": "~N~ew ticket...", "name": "new_ticket", "key": "n"},
+        {"label": "~O~pen", "name": "open_ticket", "key": "Enter"},
+        {"label": "~E~dit title & description...", "name": "edit_ticket",
+         "key": "e"},
+        {"label": "Edit design ~f~ield...", "name": "design_field",
+         "key": "f"},
+        {"label": "Add no~t~e...", "name": "note", "key": "a"},
+        {"label": "Add ~c~omment...", "name": "comment", "key": "c"},
+        {"sep": True},
+        {"label": "~M~ove to...", "name": "move", "key": "m"},
+        {"label": "Move ~l~eft", "name": "left", "key": "<"},
+        {"label": "Move ~r~ight", "name": "right", "key": ">"},
+        {"label": "Mark ~d~one", "name": "done", "key": "d"},
+        {"label": "~P~riority...", "name": "priority", "key": "+/-"},
+        {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
+        {"sep": True},
+        {"label": "Run o~u~tput...", "name": "output", "key": "o"},
+        {"label": "Ticket ~a~ctivity", "name": "ticket_log"},
+    ]},
+    {"label": "~V~iew", "name": "view", "items": [
+        {"label": "~P~rojects", "name": "projects"},
+        {"label": "~B~oard", "name": "board"},
+        {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"sep": True},
+        {"label": "~E~vents only", "name": "events_only", "key": "v"},
+    ]},
+    {"label": "~H~elp", "name": "help", "items": [
+        {"label": "~C~ontents", "name": "help", "key": "F1"},
+        {"sep": True},
+        {"label": "~A~bout...", "name": "about"},
+    ]},
+]
+
+#: Actions that need a project, and those that need a ticket.
+NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
+                 "plan", "agent", "parallel", "new_ticket"}
+NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
+                "comment", "move", "left", "right", "done", "priority",
+                "priority_up", "priority_down", "redesign", "output",
+                "ticket_log"}
+
+#: What each F-key does, per view.
+FKEYS: Dict[str, Dict[int, str]] = {
+    "projects": {1: "help", 2: "requirements", 3: "board", 4: "log",
+                 5: "start", 6: "pause", 7: "new_project", 8: "restart",
+                 9: "plan", 10: "quit"},
+    "board": {1: "help", 2: "requirements", 3: "open_ticket",
+              4: "edit_ticket", 5: "start", 6: "pause", 7: "new_ticket",
+              8: "move", 9: "done", 10: "quit"},
+    "ticket": {1: "help", 2: "requirements", 3: "output", 4: "edit_ticket",
+               5: "design_field", 6: "note", 7: "comment", 8: "move",
+               9: "done", 10: "quit"},
+    "log": {1: "help", 2: "requirements", 3: "board", 4: "events_only",
+            5: "start", 6: "pause", 8: "restart", 9: "plan", 10: "quit"},
+    "runlog": {1: "help", 10: "quit"},
+}
+
+#: What each letter does, wherever the view has not used it itself.
+LETTERS: Dict[str, str] = {
+    "n": "new", "r": "requirements", "s": "start", "p": "pause",
+    "R": "restart", "P": "plan", "l": "log", "e": "edit_ticket",
+    "f": "design_field", "a": "note", "c": "comment", "m": "move",
+    "<": "left", ",": "left", ">": "right", ".": "right", "d": "done",
+    "+": "priority_up", "=": "priority_up", "-": "priority_down",
+    "D": "redesign", "o": "output", "v": "events_only", "?": "help",
+    "b": "board",
+}
+
+
+def menu_layout() -> List[tuple]:
+    """Where each menu's caption sits on the bar: (start column, width)."""
+    spans = []
+    col = 1
+    for entry in MENUS:
+        width = len(theme.strip_hotkey(entry["label"])) + 2
+        spans.append((col, width))
+        col += width
+    return spans
+
+
+class App:
+    """The screen and everything a person can do from it."""
+
+    def __init__(self, stdscr, workspace: Workspace, engine: Engine,
+                 settings: Settings) -> None:
+        self.stdscr = stdscr
+        self.ws = workspace
+        self.engine = engine
+        self.settings = settings
+        self.views: List[View] = [ProjectsView()]
+        self.running = True
+        self.events_only = False
+        self.message = ""
+        self.message_at = 0.0
+        self._open_menu: Optional[int] = None
+
+    # -- helpers ---------------------------------------------------------------
+    @property
+    def view(self) -> View:
+        return self.views[-1]
+
+    def project(self) -> Optional[Project]:
+        return self.view.current_project(self)
+
+    def ticket(self) -> Optional[Ticket]:
+        return self.view.current_ticket(self)
+
+    def say(self, text: str) -> None:
+        self.message = text
+        self.message_at = time.time()
+
+    def _board(self) -> Optional[BoardView]:
+        for view in reversed(self.views):
+            if isinstance(view, BoardView):
+                return view
+        return None
+
+    # -- drawing ---------------------------------------------------------------
+    def draw(self) -> None:
+        stdscr = self.stdscr
+        stdscr.erase()
+        height, width = stdscr.getmaxyx()
+        if height < 10 or width < 40:
+            theme.paint(stdscr, 0, 0, "Terminal too small for dropbuild",
+                        "panel", width)
+            stdscr.noutrefresh()
+            curses.doupdate()
+            return
+        for row in range(1, height - 2):
+            theme.fill(stdscr, row, 0, width, "desktop", theme.glyph("shade"))
+        self._draw_menu_bar(width)
+        with self.ws.lock:
+            try:
+                self.view.draw(self, stdscr, 1, 0, height - 3, width)
+            except curses.error:
+                pass
+            status = self.engine.status()
+        self._draw_hint(height - 2, width, status)
+        self._draw_keybar(height - 1, width)
+        stdscr.noutrefresh()
+        curses.doupdate()
+
+    def _draw_menu_bar(self, width: int) -> None:
+        stdscr = self.stdscr
+        theme.fill(stdscr, 0, 0, width, "menu")
+        for index, ((start, span), entry) in enumerate(
+                zip(menu_layout(), MENUS)):
+            if start + span > width:
+                break
+            selected = index == self._open_menu
+            role = "menusel" if selected else "menu"
+            hot = "menuselhot" if selected else "menuhot"
+            theme.fill(stdscr, 0, start, span, role)
+            theme.paint_caption(stdscr, 0, start + 1, entry["label"], role,
+                                hot)
+        clock = time.strftime("%H:%M")
+        title = f"dropbuild {__version__}"
+        if width > 60:
+            theme.paint(stdscr, 0, width - len(clock) - len(title) - 5,
+                        title, "menudim")
+        theme.paint(stdscr, 0, width - len(clock) - 2, clock, "clock")
+
+    def _draw_hint(self, y: int, width: int, status: str) -> None:
+        text = self.message
+        if not text or time.time() - self.message_at > MESSAGE_SECONDS:
+            text = self.view.hint(self)
+        right = width - len(status) - 2
+        theme.paint(self.stdscr, y, max(1, right), status, "hintkey")
+        room = max(0, right - 3)
+        if len(text) > room:
+            # Whole hints only: cut where two spaces part them, if any do.
+            cut = text.rfind("  ", 0, room + 1)
+            text = text[:cut] if cut > 0 else text[:room]
+        theme.paint(self.stdscr, y, 1, text, "hint")
+
+    def _draw_keybar(self, y: int, width: int) -> None:
+        keys = self.view.keybar(self)
+        theme.fill(self.stdscr, y, 0, width, "keybar")
+        if not keys:
+            return
+        seg = max(1, width // len(keys))
+        x = 0
+        for num, label in keys:
+            if x >= width:
+                break
+            room = max(0, seg - len(num))
+            theme.paint(self.stdscr, y, x, num, "keybarkey")
+            theme.paint(self.stdscr, y, x + len(num),
+                        label.ljust(room)[:room], "keybar")
+            x += seg
+
+    # -- the loop --------------------------------------------------------------
+    def run(self) -> None:
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        while self.running:
+            self.stdscr.timeout(POLL_MS)
+            self.draw()
+            key = read_key(self.stdscr)
+            if key == -1:
+                continue
+            self.handle_key(key)
+
+    def handle_key(self, key) -> None:
+        if key == curses.KEY_RESIZE:
+            return
+        if key == 27:
+            self._menu_key()
+            return
+        if key == 3:                                      # Ctrl-C
+            self.act("quit")
+            return
+        if isinstance(key, int) and curses.KEY_F1 <= key <= curses.KEY_F10:
+            action = FKEYS.get(self.view.name, {}).get(key - curses.KEY_F1 + 1)
+            if action:
+                self.act(action)
+            return
+        if key in (curses.KEY_BACKSPACE, 127, 8):
+            self.act("back")
+            return
+        if self.view.handle_key(self, key):
+            return
+        if key == getattr(curses, "KEY_SLEFT", -2):
+            self.act("left")
+            return
+        if key == getattr(curses, "KEY_SRIGHT", -2):
+            self.act("right")
+            return
+        char = typed_char(key)
+        if char == "q":
+            self.act("back")
+            return
+        if char and char in LETTERS:
+            self.act(LETTERS[char])
+
+    def _menu_key(self) -> None:
+        """Esc opens the menu bar; Esc then a letter is Alt+letter."""
+        following = self._peek_key()
+        if following == -1:
+            self.open_menu(0 if len(self.views) == 1 else 2
+                           if self.ticket() else 1)
+            return
+        if isinstance(following, int) and 32 <= following < 127:
+            letter = chr(following).lower()
+            for index, entry in enumerate(MENUS):
+                if theme.hotkey_letter(entry["label"]) == letter:
+                    self.open_menu(index)
+                    return
+
+    def _peek_key(self):
+        try:
+            self.stdscr.timeout(40)
+            return read_key(self.stdscr)
+        except curses.error:
+            return -1
+        finally:
+            self.stdscr.timeout(POLL_MS)
+
+    def _menu_items(self, index: int) -> List[dict]:
+        project = self.project()
+        ticket = self.ticket()
+        items = []
+        for item in MENUS[index]["items"]:
+            entry = dict(item)
+            name = entry.get("name", "")
+            if name in NEEDS_PROJECT and project is None:
+                entry["disabled"] = True
+            if name in NEEDS_TICKET and ticket is None:
+                entry["disabled"] = True
+            if name == "done" and (ticket is None
+                                   or ticket.column != model.REVIEW):
+                entry["disabled"] = True
+            if name == "events_only":
+                entry["checked"] = self.events_only
+            if name == "start" and project is not None:
+                entry["checked"] = project.state == model.RUNNING
+            items.append(entry)
+        return items
+
+    def open_menu(self, index: int) -> None:
+        spans = menu_layout()
+        chosen = None
+        while True:
+            index %= len(MENUS)
+            self._open_menu = index
+            self.draw()
+            chosen = dialogs.dropdown(self.stdscr, self._menu_items(index), 1,
+                                      spans[index][0])
+            if chosen == dialogs.PREVIOUS_MENU:
+                index -= 1
+                continue
+            if chosen == dialogs.NEXT_MENU:
+                index += 1
+                continue
+            break
+        self._open_menu = None
+        if chosen:
+            self.act(chosen)
+
+    # -- actions ---------------------------------------------------------------
+    def actions(self) -> Dict[str, Callable[[], None]]:
+        return {
+            "about": self.a_about, "colours": self.a_colours,
+            "settings": self.a_settings, "help": self.a_help,
+            "quit": self.a_quit, "back": self.a_back,
+            "projects": self.a_projects, "new": self.a_new,
+            "new_project": self.a_new_project, "board": self.a_board,
+            "requirements": self.a_requirements, "log": self.a_log,
+            "start": self.a_start, "pause": self.a_pause,
+            "restart": self.a_restart, "plan": self.a_plan,
+            "agent": self.a_agent, "parallel": self.a_parallel,
+            "new_ticket": self.a_new_ticket,
+            "open_ticket": self.a_open_ticket,
+            "edit_ticket": self.a_edit_ticket,
+            "design_field": self.a_design_field, "note": self.a_note,
+            "comment": self.a_comment, "move": self.a_move,
+            "left": lambda: self.a_shift(-1),
+            "right": lambda: self.a_shift(1),
+            "done": self.a_done, "priority": self.a_priority,
+            "priority_up": lambda: self.a_bump(-1),
+            "priority_down": lambda: self.a_bump(1),
+            "redesign": self.a_redesign, "output": self.a_output,
+            "ticket_log": self.a_ticket_log,
+            "events_only": self.a_events_only,
+        }
+
+    def act(self, name: str) -> None:
+        """Run a named action, refusing politely when it has nothing to act
+        on, and showing -- not crashing on -- anything that goes wrong."""
+        handler = self.actions().get(name)
+        if handler is None:
+            return
+        if name in NEEDS_PROJECT and self.project() is None:
+            self.say("Choose a project first (n creates one).")
+            return
+        if name in NEEDS_TICKET and self.ticket() is None:
+            self.say("No ticket here: choose one on the board.")
+            return
+        try:
+            handler()
+        except Exception as exc:                  # pragma: no cover - guard
+            dialogs.message(self.stdscr, "Something went wrong",
+                            f"{name}: {exc!r}", error=True)
+
+    # -- navigation ------------------------------------------------------------
+    def a_back(self) -> None:
+        if len(self.views) <= 1:
+            return
+        gone = self.views.pop()
+        board = self.view if isinstance(self.view, BoardView) else None
+        ticket = gone.current_ticket(self)
+        if board is not None and ticket is not None:
+            with self.ws.lock:
+                board.select(ticket.id)
+
+    def a_projects(self) -> None:
+        project = self.project()
+        del self.views[1:]
+        if project is not None:
+            self.views[0].select(self, project)  # type: ignore[attr-defined]
+
+    def a_board(self) -> None:
+        project = self.project()
+        assert project is not None
+        for index, view in enumerate(self.views):
+            if isinstance(view, BoardView) and view.project is project:
+                ticket = self.ticket()
+                del self.views[index + 1:]
+                if ticket is not None:
+                    view.select(ticket.id)
+                return
+        self.views[0].select(self, project)  # type: ignore[attr-defined]
+        del self.views[1:]
+        self.views.append(BoardView(project))
+
+    def a_open_ticket(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if isinstance(self.view, TicketView):
+            return
+        self.views.append(TicketView(project, ticket.id))
+
+    def a_log(self) -> None:
+        project = self.project()
+        assert project is not None
+        if isinstance(self.view, LogView):
+            return
+        self.views.append(LogView(project))
+
+    def a_ticket_log(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        self.views.append(LogView(project, ticket.id))
+
+    def a_events_only(self) -> None:
+        self.events_only = not self.events_only
+        self.say("Activity: events only" if self.events_only else
+                 "Activity: everything, agents' output included")
+
+    def a_new(self) -> None:
+        if isinstance(self.view, ProjectsView):
+            self.act("new_project")
+        else:
+            self.act("new_ticket")
+
+    # -- long text ---------------------------------------------------------------
+    def _external_editor(self) -> List[str]:
+        command = self.settings.editor.strip()
+        if not command:
+            return []
+        if command in ("$EDITOR", "$VISUAL"):
+            command = os.environ.get("VISUAL") or os.environ.get("EDITOR") \
+                or ""
+        try:
+            return shlex.split(command)
+        except ValueError:
+            return []
+
+    def _run_editor(self, argv: List[str], path: str) -> bool:
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            subprocess.call(argv + [path])
+            ok = True
+        except OSError as exc:
+            ok = False
+            error = str(exc)
+        finally:
+            curses.reset_prog_mode()
+            self.stdscr.refresh()
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+        if not ok:
+            dialogs.message(self.stdscr, "Editor",
+                            f"Could not run {argv[0]}: {error}", error=True)
+        return ok
+
+    def edit_file(self, title: str, path: str, hint: str) -> Optional[str]:
+        """Edit a whole file: in the outside editor when one is set, else in
+        the built-in one.  The new text, or None when nothing was saved."""
+        try:
+            with open(path, encoding="utf-8") as handle:
+                before = handle.read()
+        except OSError:
+            before = ""
+        argv = self._external_editor()
+        if argv:
+            if not self._run_editor(argv, path):
+                return None
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    after = handle.read()
+            except OSError:
+                return None
+            return after if after != before else None
+        text = textedit.edit_text(self.stdscr, title, before, hint)
+        return text if text is not None and text != before else None
+
+    # -- the system menu -----------------------------------------------------------
+    def a_about(self) -> None:
+        dialogs.message(self.stdscr, "About dropbuild", "\n".join([
+            f"dropbuild {__version__}",
+            "Runs coding agents in the background against your projects'",
+            "tickets, toward their requirements.",
+            "",
+            f"Projects:  {self.ws.root}",
+            f"Agent:     {self.settings.agent}",
+            f"Settings:  {config.config_path()}",
+            "",
+            "License: GPL-3.0-or-later. The look is Meridian Commander's.",
+        ]))
+
+    def a_help(self) -> None:
+        dialogs.help_screen(self.stdscr, "dropbuild help", helptext.SECTIONS,
+                            helptext.INTRO)
+
+    def a_colours(self) -> None:
+        names = theme.names()
+        start = names.index(theme.current) if theme.current in names else 0
+        choice = dialogs.menu(self.stdscr, "Colours", names, start=start)
+        if choice is None:
+            return
+        self.settings.scheme = theme.init(names[choice])
+        config.save_value("ui", "scheme", self.settings.scheme)
+        self.say(f"Colour scheme: {self.settings.scheme}")
+
+    def a_settings(self) -> None:
+        path = config.ensure_config()
+        text = self.edit_file("Settings", path,
+                              "dropbuild's settings. Changes to agents and "
+                              "limits apply to the next run; a new projects "
+                              "root needs a restart of dropbuild.")
+        if text is None:
+            return
+        if not self._external_editor():
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        fresh = config.load()
+        root_changed = fresh.root_path != self.settings.root_path
+        with self.ws.lock:
+            root = self.settings.root
+            self.settings.__dict__.update(fresh.__dict__)
+            self.settings.root = root
+        self.settings.scheme = theme.init(self.settings.scheme)
+        self.say("Settings reloaded" + (" (the new projects root takes "
+                                         "effect when dropbuild restarts)"
+                                         if root_changed else ""))
+
+    def a_quit(self) -> None:
+        live = self.engine.live()
+        if live:
+            if not dialogs.confirm(
+                    self.stdscr, "Quit",
+                    f"{plural(len(live), 'agent run')} going. Quitting stops "
+                    f"{'it' if len(live) == 1 else 'them'};\nthe work is "
+                    f"picked up again the next time dropbuild runs.\n\n"
+                    f"Quit dropbuild?"):
+                return
+        self.running = False
+
+    # -- projects ---------------------------------------------------------------
+    def a_new_project(self) -> None:
+        name = dialogs.prompt(self.stdscr, "New project", "Project name:",
+                              notes=[f"It gets a directory of its own in "
+                                     f"{self.ws.root}"])
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        key = dialogs.prompt(self.stdscr, "New project",
+                             "Ticket key -- the letters ticket numbers start "
+                             "with:", default=model.project_key(name))
+        if key is None:
+            return
+        key = re.sub(r"[^A-Za-z0-9]", "", key).upper()[:6] \
+            or model.project_key(name)
+        agent = self._choose_agent(None)
+        if agent is None:
+            return
+        with self.ws.lock:
+            project = self.ws.create_project(name, key, git=self.settings.git)
+            if agent != self.settings.agent:
+                project.agent = agent
+                project.save()
+        self.views[0].select(self, project)  # type: ignore[attr-defined]
+        del self.views[1:]
+        self.views.append(BoardView(project))
+        text = self.edit_file(f"Requirements {theme.glyph('dot')} {name}",
+                              project.requirements_file, REQUIREMENTS_HINT)
+        if text is not None:
+            with self.ws.lock:
+                project.set_requirements(text)
+                project.log("", LOG_EVENT, "Requirements written")
+        self.say(f"{name} created. n adds a ticket, P plans tickets from the "
+                 f"requirements, s starts processing.")
+
+    def _choose_agent(self, project: Optional[Project]) -> Optional[str]:
+        names = sorted(self.settings.profiles,
+                       key=lambda n: (n != self.settings.agent, n))
+        current = (project.agent or self.settings.agent) if project \
+            else self.settings.agent
+        labels = [name + ("  (the default)" if name == self.settings.agent
+                          else "") for name in names]
+        choice = dialogs.menu(self.stdscr, "Agent", labels,
+                              text="Which agent works on this project?",
+                              start=names.index(current)
+                              if current in names else 0)
+        return None if choice is None else names[choice]
+
+    def a_requirements(self) -> None:
+        project = self.project()
+        assert project is not None
+        text = self.edit_file(f"Requirements {theme.glyph('dot')} {project.name}",
+                              project.requirements_file, REQUIREMENTS_HINT)
+        if text is None:
+            return
+        with self.ws.lock:
+            if not self._external_editor():
+                project.set_requirements(text)
+            project.log("", LOG_EVENT, "Requirements updated")
+        self.say("Requirements saved. Runs from now on read the new text.")
+
+    def a_start(self) -> None:
+        project = self.project()
+        assert project is not None
+        if project.state == model.RUNNING:
+            self.say(f"{project.name} is already running.")
+            return
+        self.engine.start_project(project)
+        self.say(f"{project.name}: processing started.")
+
+    def a_pause(self) -> None:
+        project = self.project()
+        assert project is not None
+        if project.state == model.PAUSED and not self.engine.tasks_for(
+                project):
+            self.say(f"{project.name} is already paused.")
+            return
+        going = [t for t in self.engine.tasks_for(project) if not t.discard]
+        stop = False
+        if going:
+            choice = dialogs.menu(
+                self.stdscr, f"Pause {project.name}",
+                ["Stop the running work now (it is redone when you start "
+                 "again)",
+                 "Let the running work finish; start nothing new"],
+                text=f"{plural(len(going), 'agent run')} going: "
+                     + ", ".join(t.describe() for t in going[:4]))
+            if choice is None:
+                return
+            stop = choice == 0
+        stopped = self.engine.pause_project(project, stop)
+        self.say(f"{project.name}: paused"
+                 + (f", {plural(stopped, 'run')} stopped" if stopped else ""))
+
+    def a_restart(self) -> None:
+        project = self.project()
+        assert project is not None
+        if not dialogs.confirm(
+                self.stdscr, "Restart from current state",
+                f"Restart {project.name}?\n\n"
+                "Anything running on it is stopped, the project is re-read\n"
+                "from disk, retry counts are cleared, and processing starts\n"
+                "again from the board as it stands."):
+            return
+        self.engine.restart_project(project)
+        if isinstance(self.view, BoardView):
+            self.view.project = project
+        self.say(f"{project.name}: restarted from the current state.")
+
+    def a_plan(self) -> None:
+        project = self.project()
+        assert project is not None
+        if self.engine.planning(project):
+            self.say("Planning is already going for this project.")
+            return
+        if not project.requirements_written() and not dialogs.confirm(
+                self.stdscr, "Plan tickets",
+                "The requirements are still the empty template.\n"
+                "Plan tickets anyway?"):
+            return
+        self.engine.plan(project)
+        agent = self.settings.profile(project.agent).name
+        self.say(f"Planning tickets for {project.name} with {agent}; they "
+                 f"arrive in the Backlog.")
+
+    def a_agent(self) -> None:
+        project = self.project()
+        assert project is not None
+        agent = self._choose_agent(project)
+        if agent is None:
+            return
+        with self.ws.lock:
+            project.agent = "" if agent == self.settings.agent else agent
+            project.save()
+            project.log("", LOG_EVENT, f"Agent set to {agent}")
+        self.say(f"{project.name} now works with {agent}.")
+
+    def a_parallel(self) -> None:
+        project = self.project()
+        assert project is not None
+        answer = dialogs.prompt(
+            self.stdscr, "Parallel work",
+            f"How many agent runs may work on {project.name} at once?",
+            default=str(project.parallel or self.settings.project_parallel),
+            notes=[f"0 uses the default ({self.settings.project_parallel}); "
+                   f"at most {self.settings.max_parallel} run in all.",
+                   "Runs share the project's directory, so more than one",
+                   "can step on each other's changes."])
+        if answer is None:
+            return
+        try:
+            value = max(0, int(answer.strip() or "0"))
+        except ValueError:
+            self.say("That is not a number.")
+            return
+        with self.ws.lock:
+            project.parallel = value
+            project.save()
+        self.engine.wake()
+        self.say(f"{project.name}: up to "
+                 f"{plural(self.engine.limit_for(project), 'run')} at once.")
+
+    # -- tickets ------------------------------------------------------------------
+    def a_new_ticket(self) -> None:
+        project = self.project()
+        assert project is not None
+        title = dialogs.prompt(self.stdscr, f"New ticket {theme.glyph('dot')} {project.name}",
+                               "Title -- what should be done, in a few "
+                               "words:")
+        if not title or not title.strip():
+            return
+        description = textedit.edit_text(self.stdscr,
+                                         f"New ticket: {title.strip()}", "",
+                                         DESCRIPTION_HINT)
+        if description is None:
+            if not dialogs.confirm(self.stdscr, "New ticket",
+                                   "Create the ticket without a "
+                                   "description?"):
+                return
+            description = ""
+        choice = dialogs.menu(self.stdscr, "Priority",
+                              ["Normal", "High", "Low"], keys=["n", "h", "l"])
+        priority = ["normal", "high", "low"][choice or 0]
+        with self.ws.lock:
+            ticket = project.new_ticket(title, description, priority)
+        self.engine.wake()
+        board = self.view if isinstance(self.view, BoardView) else None
+        if board is not None:
+            with self.ws.lock:
+                board.select(ticket.id)
+        when = "next" if project.state == model.RUNNING else \
+            "once you start the project (s)"
+        self.say(f"{ticket.id} is in the Backlog. Its design document is "
+                 f"written {when}.")
+
+    def a_edit_ticket(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        title = dialogs.prompt(self.stdscr, f"Edit {ticket.id}", "Title:",
+                               default=ticket.title)
+        if title is None:
+            return
+        description = textedit.edit_text(self.stdscr,
+                                         f"{ticket.id} description",
+                                         ticket.description, DESCRIPTION_HINT)
+        if description is None:
+            description = ticket.description
+        order = list(model.PRIORITIES)
+        choice = dialogs.menu(self.stdscr, "Priority",
+                              [p.capitalize() for p in order],
+                              start=order.index(ticket.priority))
+        priority = ticket.priority if choice is None else order[choice]
+        self.engine.edit_ticket(project, ticket, title, description, priority)
+        self.say(f"{ticket.id} saved.")
+
+    def a_design_field(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        labels = []
+        for spec in model.DESIGN_FIELDS:
+            problems = model.field_problems(spec, ticket.design.get(spec.key))
+            mark = theme.glyph("cross") if problems else theme.glyph("check")
+            labels.append(f"{mark} {spec.title}")
+        choice = dialogs.menu(self.stdscr, f"{ticket.id} design field", labels,
+                              text="Which field of the design document?")
+        if choice is None:
+            return
+        spec = model.DESIGN_FIELDS[choice]
+        value = ticket.design.get(spec.key)
+        if spec.kind == "list":
+            current = "\n".join(f"- {item}" for item in model.as_items(value))
+            bar = (f"One item per line; at least {spec.min_items}, each "
+                   f"{spec.item_chars}+ characters.") if spec.min_items \
+                else "One item per line."
+        else:
+            current = model.as_text(value)
+            bar = f"At least {spec.min_chars} characters."
+        text = textedit.edit_text(self.stdscr, f"{ticket.id}: {spec.title}",
+                                  current, f"{spec.guidance} {bar}")
+        if text is None:
+            return
+        problems = self.engine.set_design_field(project, ticket, spec.key,
+                                                text)
+        if problems:
+            self.say(f"{spec.title} saved. {plural(len(problems), 'gap')} "
+                     f"left: {problems[0]}")
+        else:
+            self.say(f"{spec.title} saved. The design document is complete.")
+
+    def a_note(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        text = textedit.edit_text(self.stdscr, f"Note on {ticket.id}", "",
+                                  NOTE_HINT)
+        if not text or not text.strip():
+            return
+        with self.ws.lock:
+            project.note(ticket, text)
+        self.say(f"Note added to {ticket.id}.")
+
+    def a_comment(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        text = textedit.edit_text(self.stdscr, f"Comment on {ticket.id}", "",
+                                  COMMENT_HINT)
+        if not text or not text.strip():
+            return
+        with self.ws.lock:
+            project.comment(ticket, model.AUTHOR_HUMAN, text)
+        self.say(f"Comment added to {ticket.id}.")
+        if ticket.column not in model.HUMAN_COLUMNS:
+            return
+        here = model.column_title(ticket.column)
+        choice = dialogs.menu(
+            self.stdscr, "And now?",
+            [f"Leave it in {here}",
+             "Back to In Process, to act on the comment",
+             "Back to the Backlog"],
+            keys=["l", "i", "b"],
+            text=f"{ticket.id} is in {here}.")
+        target = {1: model.IN_PROCESS, 2: model.BACKLOG}.get(choice or 0)
+        if target:
+            self._move_to(project, ticket, target)
+
+    def _move_to(self, project: Project, ticket: Ticket, column: str) -> None:
+        if column == ticket.column:
+            return
+        task = self.engine.task_for(project, ticket.id)
+        if task is not None and not task.discard:
+            verb = model.STAGE_VERBS.get(task.stage, task.stage)
+            if not dialogs.confirm(
+                    self.stdscr, "Move ticket",
+                    f"An agent is {verb} {ticket.id} right now.\n"
+                    f"Stop that run and move the ticket to "
+                    f"{model.column_title(column)}?"):
+                return
+        self.engine.move_ticket(project, ticket, column)
+        board = self._board()
+        if board is not None and board.project is project:
+            with self.ws.lock:
+                board.select(ticket.id)
+        self.say(f"{ticket.id} moved to {model.column_title(column)}.")
+
+    def a_move(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        labels = [title + ("  (here)" if key == ticket.column else "")
+                  for key, title in model.COLUMNS]
+        choice = dialogs.menu(self.stdscr, f"Move {ticket.id}", labels,
+                              keys=["b", "i", "t", "r", "x", "d"],
+                              start=model.COLUMN_KEYS.index(ticket.column))
+        if choice is None:
+            return
+        self._move_to(project, ticket, model.COLUMN_KEYS[choice])
+
+    def a_shift(self, step: int) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        index = model.COLUMN_KEYS.index(ticket.column) + step
+        if not 0 <= index < len(model.COLUMN_KEYS):
+            return
+        self._move_to(project, ticket, model.COLUMN_KEYS[index])
+
+    def a_done(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if ticket.column != model.REVIEW:
+            self.say("Only a ticket in Review is marked done; m moves a "
+                     "ticket to any column.")
+            return
+        self._move_to(project, ticket, model.DONE)
+
+    def a_priority(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        order = list(model.PRIORITIES)
+        choice = dialogs.menu(self.stdscr, f"{ticket.id} priority",
+                              [p.capitalize() for p in order],
+                              keys=["h", "n", "l"],
+                              start=order.index(ticket.priority))
+        if choice is not None:
+            self.engine.set_priority(project, ticket, order[choice])
+
+    def a_bump(self, step: int) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        order = list(model.PRIORITIES)
+        index = max(0, min(len(order) - 1,
+                           order.index(ticket.priority) + step))
+        self.engine.set_priority(project, ticket, order[index])
+        board = self._board()
+        if board is not None:
+            with self.ws.lock:
+                board.select(ticket.id)
+        self.say(f"{ticket.id}: {order[index]} priority.")
+
+    def a_redesign(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if not dialogs.confirm(
+                self.stdscr, "Redesign",
+                f"Send {ticket.id} back through the design stage?\n"
+                "The current design is kept as the draft to improve,\n"
+                "with your latest notes and comments."):
+            return
+        self.engine.redesign(project, ticket)
+        if ticket.column in model.WORK_COLUMNS:
+            self.say(f"{ticket.id} will be redesigned next.")
+        else:
+            self.say(f"{ticket.id} is redesigned once it is back in the "
+                     f"Backlog.")
+
+    def a_output(self) -> None:
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        runs = [run for run in reversed(ticket.runs) if run.get("log")]
+        if not runs:
+            self.say(f"No agent has worked on {ticket.id} yet.")
+            return
+        index = 0
+        if len(runs) > 1:
+            labels = [f"#{run.get('n')}  {run.get('stage', ''):<10}"
+                      f"{run.get('agent', ''):<8}{run.get('outcome', '')}"
+                      for run in runs]
+            choice = dialogs.menu(self.stdscr, f"{ticket.id} runs", labels)
+            if choice is None:
+                return
+            index = choice
+        run = runs[index]
+        path = os.path.join(project.path, str(run.get("log")))
+        dot = theme.glyph("dot")
+        self.views.append(RunLogView(
+            project, ticket.id, path,
+            f"{ticket.id} {dot} run #{run.get('n')} {dot} {run.get('stage')}"))
+
+
+# ---------------------------------------------------------------------------
+# Starting up
+# ---------------------------------------------------------------------------
+
+def _main(stdscr, workspace: Workspace, engine: Engine,
+          settings: Settings) -> None:
+    if curses.has_colors():
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            pass
+    settings.scheme = theme.init(settings.scheme)
+    stdscr.keypad(True)
+    if "ESCDELAY" not in os.environ:
+        try:
+            curses.set_escdelay(ESCDELAY_MS)
+        except (curses.error, AttributeError):
+            pass
+    # Raw mode: flow control would otherwise eat Ctrl-S, the editor's save.
+    curses.raw()
+    App(stdscr, workspace, engine, settings).run()
+
+
+def _exit_on_signal(signum, frame) -> None:
+    raise SystemExit(128 + signum)
+
+
+def main(argv: List[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="dropbuild",
+        description="A Turbo Vision board that runs coding agents (codex, or "
+                    "Claude Code) in the background on your projects' "
+                    "tickets.")
+    parser.add_argument("--root", metavar="DIR",
+                        help="where the projects live (default: the "
+                             "[workspace] root setting, "
+                             f"{config.DEFAULT_ROOT})")
+    parser.add_argument("--agent", metavar="NAME",
+                        help="the default agent for this session: codex, "
+                             "claude, or an [agent:NAME] from the settings")
+    parser.add_argument("-V", "--version", action="version",
+                        version=f"%(prog)s {__version__}")
+    args = parser.parse_args(argv)
+
+    config.ensure_config()
+    settings = config.load()
+    if args.root:
+        settings.root = args.root
+    if args.agent:
+        if args.agent not in settings.profiles:
+            parser.error(f"no agent called {args.agent!r}; known: "
+                         + ", ".join(sorted(settings.profiles)))
+        settings.agent = args.agent
+
+    workspace = Workspace(settings.root_path)
+    try:
+        workspace.acquire()
+    except InstanceLocked:
+        print(f"dropbuild is already running on {workspace.root}",
+              file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"dropbuild: cannot use {workspace.root}: {exc}",
+              file=sys.stderr)
+        return 1
+    workspace.load()
+    engine = Engine(workspace, settings)
+
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _exit_on_signal)
+    engine.start()
+    try:
+        curses.wrapper(_main, workspace, engine, settings)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        engine.shutdown()
+        workspace.release()
+    return 0

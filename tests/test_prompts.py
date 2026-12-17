@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""What the agents are asked, and how their answers are read."""
+
+from __future__ import annotations
+
+import json
+
+from dropbuild import model, prompts
+from dropbuild.model import Ticket
+
+from support import good_design
+
+
+def ticket(**fields) -> Ticket:
+    base = {"id": "TA-001", "title": "Add due dates",
+            "description": "Each todo gets a date."}
+    base.update(fields)
+    return Ticket(**base)
+
+
+def test_the_design_prompt_asks_for_every_field():
+    text = prompts.design_prompt("Todo", "Lists and dates.", ticket(), [])
+    for spec in model.DESIGN_FIELDS:
+        assert f'"{spec.key}"' in text
+    assert "Lists and dates." in text
+    assert "Each todo gets a date." in text
+    assert "blocking_question" in text
+    assert "Do not create, change or delete any file" in text
+    assert "The current draft" not in text
+
+
+def test_a_second_design_pass_gets_the_draft_and_the_gaps():
+    t = ticket(design={"summary": "Short."},
+               design_problems=["Summary is too thin."])
+    t.notes.append({"time": 0, "text": "Use ISO 8601."})
+    t.comments.append({"time": 0, "author": "you", "text": "Mind time zones"})
+    others = [t, ticket(id="TA-002", title="Dark mode")]
+    text = prompts.design_prompt("Todo", "", t, others)
+    assert "The current draft" in text and "Short." in text
+    assert "Summary is too thin." in text
+    assert "Use ISO 8601." in text
+    assert "Project owner" in text and "Mind time zones" in text
+    assert "TA-002" in text and "Dark mode" in text
+
+
+def test_build_and_test_prompts_carry_the_design():
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    build = prompts.implement_prompt("Todo", "Reqs.", t, [t])
+    check = prompts.test_prompt("Todo", "Reqs.", t, [t])
+    for text in (build, check):
+        assert good_design()["summary"] in text
+        assert prompts.RESULT_MARK in text
+    assert "DONE" in build and "BLOCKED" in build
+    assert "PASS" in check and "FAIL" in check
+
+
+def test_the_plan_prompt():
+    text = prompts.plan_prompt("Todo", "Lists.", [ticket()])
+    assert '"tickets"' in text
+    assert "Add due dates" in text
+
+
+def test_parse_result():
+    assert prompts.parse_result("Did it.\nDROPBUILD-RESULT: DONE") == \
+        ("DONE", "", "Did it.")
+    assert prompts.parse_result(
+        "x\n**DROPBUILD-RESULT: FAIL**: the dates\nare wrong") == \
+        ("FAIL", "the dates are wrong", "x")
+    assert prompts.parse_result("DROPBUILD-RESULT: PASS\nDROPBUILD-RESULT: "
+                                "BLOCKED: which DB?")[:2] == \
+        ("BLOCKED", "which DB?")
+    assert prompts.parse_result("no verdict here") == \
+        (None, "", "no verdict here")
+
+
+def test_extract_json():
+    text = ('Here: ```json\n{"tickets": []}\n``` and also {"x": 1} '
+            'and {"tickets": [{"title": "Last"}]} {broken')
+    assert prompts.extract_json(text) == {"tickets": [{"title": "Last"}]}
+    assert prompts.extract_json(text, ("x",)) == {"x": 1}
+    assert prompts.extract_json("no json") is None
+
+
+def test_parse_design():
+    answer = "Design:\n" + json.dumps(dict(good_design(),
+                                           blocking_question=" Which DB? "))
+    design, question = prompts.parse_design(answer)
+    assert design == good_design()
+    assert question == "Which DB?"
+    assert prompts.parse_design("nothing") == ({}, "")
+
+
+def test_parse_plan():
+    answer = json.dumps({"tickets": [
+        {"title": " First ", "description": "d", "priority": "HIGH"},
+        {"title": "", "description": "no title"},
+        "junk",
+        {"title": "Second", "priority": "urgent"},
+    ]})
+    assert prompts.parse_plan(answer) == [
+        {"title": "First", "description": "d", "priority": "high"},
+        {"title": "Second", "description": "", "priority": "normal"},
+    ]
+    assert prompts.parse_plan("no") == []
+
+
+def test_render_design():
+    text = prompts.render_design(good_design(), only=["summary", "goals"])
+    assert "### Summary" in text and "### Goals" in text
+    assert "Risks" not in text

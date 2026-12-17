@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The views on a real screen: what they show, and how they scroll."""
+
+from __future__ import annotations
+
+import curses
+import time
+
+import pytest
+
+from dropbuild import model
+from dropbuild.app import App
+from dropbuild.store import LOG_AGENT, LOG_EVENT
+from dropbuild.views import BoardView, LogView, RunLogView, TicketView
+
+from support import (StubScreen, good_design, screen_text, wait_for,
+                     with_curses_screen)
+
+
+@pytest.fixture
+def app(ws, engine, settings):
+    return App(StubScreen(), ws, engine, settings)
+
+
+@pytest.fixture
+def project(ws):
+    with ws.lock:
+        return ws.create_project("Todo app", requirements="Reqs.\n",
+                                 git=False)
+
+
+def shot(app, keys=(), rows=36, cols=120):
+    """Draw, press ``keys`` (drawing after each), and return the screen."""
+    def run(stdscr):
+        app.stdscr = stdscr
+        app.draw()
+        for k in keys:
+            app.handle_key(ord(k) if isinstance(k, str) else k)
+            app.draw()
+        return screen_text(stdscr)
+    return with_curses_screen(rows, cols, run)
+
+
+def put(project, column, title, **fields):
+    ticket = project.new_ticket(title)
+    for key, value in fields.items():
+        setattr(ticket, key, value)
+    if column != model.BACKLOG:
+        project.move(ticket, column, model.AUTHOR_SYSTEM)
+    project.save_ticket(ticket)
+    return ticket
+
+
+def detail(app, project, ticket):
+    board = BoardView(project)
+    board.select(ticket.id)
+    app.views[1:] = [board]
+    return shot(app)
+
+
+def test_the_detail_strip_says_what_happens_next(app, project):
+    review = put(project, model.REVIEW, "In review")
+    assert "Waiting for you to review it" in detail(app, project, review)
+    blocked = put(project, model.BLOCKED, "Stuck")
+    project.comment(blocked, model.AUTHOR_AGENT,
+                    "Blocked: Which database?\n\nWhat I looked at")
+    text = detail(app, project, blocked)
+    assert "Blocked: Which database? (c comments" in text
+    assert "Agent, " in text
+    done = put(project, model.DONE, "Finished")
+    assert "Done." in detail(app, project, done)
+    waiting = put(project, model.BACKLOG, "Retrying",
+                  retry_after=time.time() + 90)
+    assert "Retrying in 1m" in detail(app, project, waiting)
+    fresh = put(project, model.BACKLOG, "Fresh")
+    assert "the project is paused" in detail(app, project, fresh)
+    project.state = model.RUNNING
+    assert "Next: designing" in detail(app, project, fresh)
+    half = put(project, model.IN_PROCESS, "Half designed",
+               design={"summary": "x"}, design_problems=["a", "b"])
+    assert "design: 2 gaps" in detail(app, project, half)
+    full = put(project, model.IN_PROCESS, "Designed", design=good_design(),
+               design_status=model.DESIGN_COMPLETE)
+    text = detail(app, project, full)
+    assert "design complete" in text and "Next: implementing" in text
+
+
+def test_a_card_being_worked_on(app, project, engine, script):
+    script.add("design", {"final": "x", "sleep": 30})
+    ticket = put(project, model.BACKLOG, "Busy one")
+    engine.start_project(project)
+    engine.tick()
+    wait_for(lambda: engine.task_for(project, ticket.id) is not None)
+    text = detail(app, project, ticket)
+    assert "design" in text
+    assert "Designing for" in text and "with stub (run 1)" in text
+    app.views[1:] = []
+    text = shot(app)
+    assert "Running" in text
+    engine.shutdown(grace=5)
+
+
+def test_card_marks(app, project):
+    put(project, model.BACKLOG, "Waiting", retry_after=time.time() + 60)
+    put(project, model.BACKLOG, "Half", design={"summary": "x"})
+    put(project, model.BACKLOG, "Brand new")
+    put(project, model.BACKLOG, "Low one", priority="low")
+    app.views[1:] = [BoardView(project)]
+    text = shot(app)
+    assert "retry" in text
+    assert "to design" in text
+
+
+def test_moving_around_the_board(app, project):
+    tickets = [put(project, model.BACKLOG, f"Ticket {n}") for n in range(15)]
+    put(project, model.TESTING, "Under test")
+    board = BoardView(project)
+    app.views[1:] = [board]
+    shot(app, [curses.KEY_DOWN, "j", "k", curses.KEY_END])
+    assert app.ticket() is tickets[-1]
+    shot(app, [curses.KEY_HOME])
+    assert app.ticket() is tickets[0]
+    shot(app, [curses.KEY_NPAGE])
+    assert app.ticket() is not tickets[0]
+    shot(app, [curses.KEY_PPAGE])
+    assert app.ticket() is tickets[0]
+    shot(app, [curses.KEY_UP])
+    assert app.ticket() is tickets[-1]
+    shot(app, [9, 9])
+    assert board.column == model.TESTING
+    shot(app, [curses.KEY_BTAB, curses.KEY_LEFT, curses.KEY_RIGHT])
+    assert board.column == model.IN_PROCESS
+    text = shot(app, [curses.KEY_LEFT] * 6)
+    assert board.column == model.IN_PROCESS
+    assert "empty" in text
+
+
+def test_the_hint_line_cuts_between_hints(app):
+    text = shot(app, cols=80).split("\n")[-2]
+    assert "Agents 0/4" in text
+    hint = text.split("Agents")[0].rstrip()
+    assert hint.endswith(("restart", "plan", "pause", "start"))
+
+
+def test_a_narrow_board(app, project):
+    put(project, model.BACKLOG, "A ticket with a long title indeed")
+    app.views[1:] = [BoardView(project)]
+    text = shot(app, rows=14, cols=60)
+    assert "Back" in text and "Done" in text
+
+
+def test_the_projects_list_and_its_log(app, ws, project):
+    for n in range(40):
+        project.log("TA-001", LOG_AGENT if n % 2 else LOG_EVENT,
+                    f"line {n} " + "word " * 40)
+    with ws.lock:
+        for n in range(12):
+            ws.create_project(f"Project {n:02d}", git=False)
+    view = app.views[0]
+    shot(app, [curses.KEY_END, curses.KEY_HOME, curses.KEY_NPAGE,
+               curses.KEY_PPAGE])
+    assert view.index == 0
+    view.select(app, project)
+    shot(app, [9, curses.KEY_UP, curses.KEY_PPAGE])
+    assert view.focus == "log" and view.log.top is not None
+    shot(app, [curses.KEY_DOWN, curses.KEY_NPAGE, curses.KEY_HOME,
+               curses.KEY_END])
+    assert view.log.top is None
+    shot(app, [9])
+    assert view.focus == "list"
+    text = shot(app)
+    assert "line 39" in text
+    app.events_only = True
+    text = shot(app)
+    assert "line 39" not in text and "line 38" in text
+    assert "events only" in text
+
+
+def test_the_full_log(app, project):
+    ticket = put(project, model.BACKLOG, "One")
+    for n in range(80):
+        project.log(ticket.id, LOG_AGENT, f"output {n}")
+    project.log("", LOG_EVENT, "not about the ticket")
+    app.views[1:] = [LogView(project, ticket.id)]
+    text = shot(app)
+    assert "output 79" in text and "not about the ticket" not in text
+    view = app.view
+    shot(app, [curses.KEY_UP, curses.KEY_PPAGE])
+    assert view.pane.top is not None
+    shot(app, [curses.KEY_END])
+    assert view.pane.top is None
+    app.views[1:] = [LogView(project)]
+    text = shot(app, [curses.KEY_HOME])
+    assert "Project created" in text
+
+
+def test_an_empty_log(app, ws):
+    with ws.lock:
+        project = ws.create_project("Quiet", git=False)
+    project.log_lines.clear()
+    app.views[1:] = [LogView(project)]
+    assert "Nothing logged yet." in shot(app)
+
+
+def test_scrolling_a_ticket(app, project):
+    ticket = put(project, model.BACKLOG, "Long", design=good_design())
+    for n in range(30):
+        project.comment(ticket, model.AUTHOR_HUMAN, f"Comment {n}")
+    view = TicketView(project, ticket.id)
+    app.views[1:] = [view]
+    shot(app, ["j", curses.KEY_DOWN, curses.KEY_NPAGE, " "])
+    assert view.top > 3
+    shot(app, ["k", curses.KEY_PPAGE, curses.KEY_HOME])
+    assert view.top == 0
+    text = shot(app, [curses.KEY_END])
+    assert "Comment 29" in text
+    assert not view.handle_key(app, ord("z"))
+
+
+def test_a_ticket_that_has_gone(app, project):
+    ticket = put(project, model.BACKLOG, "Doomed")
+    view = TicketView(project, ticket.id)
+    app.views[1:] = [view]
+    del project.tickets[ticket.id]
+    assert "no longer" in shot(app) or app.ticket() is None
+
+
+def test_a_ticket_with_runs_shows_them(app, project, engine, script):
+    ticket = put(project, model.BACKLOG, "Run me")
+    engine.start_project(project)
+    engine.tick()
+    wait_for(lambda: not engine.tasks)
+    app.views[1:] = [TicketView(project, ticket.id)]
+    text = shot(app, [curses.KEY_END])
+    assert "Runs" in text and "design" in text and "complete" in text
+
+
+def test_the_run_log(app, project, tmp_path):
+    ticket = put(project, model.BACKLOG, "One")
+    path = tmp_path / "run.log"
+    view = RunLogView(project, ticket.id, str(path), "Run")
+    app.views[1:] = [view]
+    assert "(no output yet)" in shot(app)
+    path.write_text("# started\n" + "\n".join(f"out {n} " + "x" * 200
+                                               for n in range(100)))
+    text = shot(app)
+    assert "out 99" in text
+    shot(app, [curses.KEY_UP, "k", curses.KEY_PPAGE])
+    assert view.top is not None
+    shot(app, ["j", curses.KEY_DOWN, curses.KEY_NPAGE])
+    shot(app, [curses.KEY_HOME])
+    assert view.top == 0
+    shot(app, [curses.KEY_END])
+    assert view.top is None
+    assert not view.handle_key(app, ord("z"))
+    assert app.ticket() is ticket

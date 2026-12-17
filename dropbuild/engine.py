@@ -1,0 +1,724 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The engine: works off every running project's board in the background.
+
+While dropbuild runs, a scheduler thread looks at each project that is
+*running* and starts agent runs on the tickets that need one, up to the
+parallel limits -- ``max_parallel`` across everything, and each project's own
+limit.  Every run gets a thread of its own; the screen never waits for one,
+and a dialog left open holds up nothing but the drawing.
+
+What a ticket needs depends on where it is:
+
+* **No complete design yet** (any work column) -> a *design* run, until every
+  field of its design document clears its bar.  A design that falls short is
+  sent back with the list of what is missing, up to ``design_attempts``
+  times, then the ticket is Blocked.
+* **Backlog**, designed -> moved to In Process and *implemented*.
+* **In Process** -> *implemented*.  DONE moves it to Testing; BLOCKED moves
+  it to Blocked; a failed run is retried after a pause.
+* **Testing** -> *tested*.  PASS moves it to Review (and commits the code);
+  FAIL sends it back to In Process with the failure as a comment.
+
+A ticket that fails ``max_attempts`` times goes to Blocked with a comment
+saying why.  Nothing here ever moves a ticket to Done: that is a person's
+call, from Review.
+
+Testing goes before building, and building before new work, so what is
+furthest along finishes first.  All of the board's state is changed under
+the workspace's lock, by the engine and the screen alike.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+from . import model, prompts
+from .agent import AgentRun, RunResult
+from .config import Settings
+from .model import Ticket
+from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
+                    Workspace, git_commit)
+from .util import plural
+
+#: How often the scheduler looks for work when nothing wakes it sooner.
+TICK_SECONDS = 2.0
+#: How long the engine waits before trying an agent that could not start.
+MISSING_BACKOFF = 60.0
+#: How long quitting waits for stopped runs to end.
+SHUTDOWN_GRACE = 8.0
+#: The key a project's planning run is filed under.
+PLAN_KEY = "#plan"
+
+
+def backoff(attempts: int) -> float:
+    """Seconds to wait before retrying after the ``attempts``-th failure."""
+    return float(min(600, 30 * 2 ** max(0, attempts - 1)))
+
+
+def _thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="dropbuild-run", daemon=True).start()
+
+
+@dataclass
+class Task:
+    """One agent run in flight."""
+
+    project: Project
+    ticket_id: str
+    stage: str
+    number: int
+    agent: str
+    run: Optional[AgentRun] = None
+    started: float = field(default_factory=time.time)
+    #: Set when the run's result must be thrown away: a person moved the
+    #: ticket, the project was paused or restarted, or dropbuild is closing.
+    discard: bool = False
+    reason: str = ""
+
+    @property
+    def key(self) -> Tuple[str, str]:
+        return (self.project.slug, self.ticket_id or PLAN_KEY)
+
+    def describe(self) -> str:
+        what = self.ticket_id or "plan"
+        return f"{what} {model.STAGE_VERBS.get(self.stage, self.stage)}"
+
+
+class Engine:
+    """Schedules, runs and settles agent runs for every project."""
+
+    def __init__(self, workspace: Workspace, settings: Settings,
+                 spawn: Callable[[Callable[[], None]], None] = _thread,
+                 runner: Callable[..., AgentRun] = AgentRun) -> None:
+        self.ws = workspace
+        self.settings = settings
+        self.lock = workspace.lock
+        self.spawn = spawn
+        self.runner = runner
+        self.tasks: Dict[Tuple[str, str], Task] = {}
+        #: Why no runs start just now, when an agent could not be started.
+        self.problem = ""
+        self.problem_until = 0.0
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._done = threading.Condition(self.lock)
+
+    # -- the scheduler thread -----------------------------------------------
+    def start(self) -> None:
+        self.recover()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop,
+                                        name="dropbuild-engine", daemon=True)
+        self._thread.start()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception as exc:          # never let the scheduler die
+                for project in list(self.ws.projects.values()):
+                    project.log("", LOG_ERROR, f"Scheduler error: {exc!r}")
+                    break
+            self._wake.wait(TICK_SECONDS)
+            self._wake.clear()
+
+    def shutdown(self, grace: float = SHUTDOWN_GRACE) -> None:
+        """Stop scheduling, stop every run, and wait a while for them to end."""
+        self._stop.set()
+        self._wake.set()
+        with self.lock:
+            for task in list(self.tasks.values()):
+                self._stop_task(task, "dropbuild was closed")
+        deadline = time.monotonic() + grace
+        with self._done:
+            while self.tasks and time.monotonic() < deadline:
+                self._done.wait(0.1)
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    def recover(self) -> None:
+        """Clear runs a previous session left marked as going.
+
+        A crash, or a quit that could not wait, leaves ``active`` set on a
+        ticket.  The run is long gone; the ticket stays where it is, so the
+        engine picks the work up again from the board as it stands.
+        """
+        with self.lock:
+            for project in self.ws.projects.values():
+                for ticket in project.tickets.values():
+                    if ticket.active is None:
+                        continue
+                    self._close_run(ticket, ticket.active.get("run"),
+                                    "interrupted")
+                    ticket.active = None
+                    project.save_ticket(ticket)
+                    project.log(ticket.id, LOG_EVENT,
+                                "An interrupted run was cleared; the work "
+                                "will be picked up again")
+
+    # -- what is going on ------------------------------------------------------
+    def tasks_for(self, project: Project) -> List[Task]:
+        with self.lock:
+            return [t for t in self.tasks.values() if t.project is project]
+
+    def task_for(self, project: Project, ticket_id: str) -> Optional[Task]:
+        with self.lock:
+            return self.tasks.get((project.slug, ticket_id))
+
+    def live(self) -> List[Task]:
+        with self.lock:
+            return [t for t in self.tasks.values() if not t.discard]
+
+    def limit_for(self, project: Project) -> int:
+        return project.parallel or self.settings.project_parallel
+
+    def status(self) -> str:
+        """The status line's summary of the engine."""
+        running = self.live()
+        text = f"Agents {len(running)}/{self.settings.max_parallel}"
+        if self.problem and time.time() < self.problem_until:
+            text = f"{self.problem}  {text}"
+        return text
+
+    # -- scheduling ------------------------------------------------------------
+    def tick(self) -> None:
+        """One pass over every running project: start what may start."""
+        with self.lock:
+            now = time.time()
+            if now < self.problem_until:
+                return
+            self.problem = ""
+            for project in self.ws.sorted_projects():
+                if project.state == model.RUNNING:
+                    self._schedule(project, now)
+
+    def candidates(self, project: Project) -> List[Ticket]:
+        """The tickets that could use a run, in the order they get one."""
+        out: List[Ticket] = []
+        for column in (model.TESTING, model.IN_PROCESS, model.BACKLOG):
+            out.extend(project.tickets_in(column))
+        return out
+
+    @staticmethod
+    def stage_for(ticket: Ticket) -> str:
+        if not ticket.design_complete:
+            return model.STAGE_DESIGN
+        if ticket.column == model.TESTING:
+            return model.STAGE_TEST
+        return model.STAGE_IMPLEMENT
+
+    def _schedule(self, project: Project, now: float) -> None:
+        free = self.settings.max_parallel - len(self.tasks)
+        mine = sum(1 for t in self.tasks.values() if t.project is project)
+        slots = min(free, self.limit_for(project) - mine)
+        for ticket in self.candidates(project):
+            if slots <= 0:
+                return
+            if (project.slug, ticket.id) in self.tasks:
+                continue
+            if ticket.retry_after > now:
+                continue
+            self._begin(project, ticket, self.stage_for(ticket))
+            slots -= 1
+
+    # -- starting a run --------------------------------------------------------
+    def _prompt(self, project: Project, ticket: Optional[Ticket],
+                stage: str) -> str:
+        requirements = project.requirements
+        others = list(project.tickets.values())
+        if stage == model.STAGE_PLAN or ticket is None:
+            return prompts.plan_prompt(project.name, requirements, others)
+        build = {
+            model.STAGE_DESIGN: prompts.design_prompt,
+            model.STAGE_IMPLEMENT: prompts.implement_prompt,
+            model.STAGE_TEST: prompts.test_prompt,
+        }[stage]
+        return build(project.name, requirements, ticket, others)
+
+    def _begin(self, project: Project, ticket: Optional[Ticket],
+               stage: str) -> Task:
+        """Start one run; the caller holds the lock."""
+        owner = ticket.id if ticket is not None else "plan"
+        directory = project.run_dir(owner)
+        os.makedirs(directory, exist_ok=True)
+        if ticket is not None:
+            number = len(ticket.runs) + 1
+        else:
+            number = 1 + sum(1 for name in os.listdir(directory)
+                             if name.endswith(".log"))
+        base = os.path.join(directory, f"{number:02d}-{stage}")
+        prompt = self._prompt(project, ticket, stage)
+        with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
+            handle.write(prompt)
+        profile = self.settings.profile(project.agent)
+        writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
+        argv = profile.argv(writes, {
+            "last_message": base + ".result.md",
+            "workspace": project.workspace_dir,
+            "project": project.path,
+            "ticket": owner,
+            "stage": stage,
+        })
+        now = time.time()
+        if ticket is not None:
+            if stage == model.STAGE_IMPLEMENT and \
+                    ticket.column == model.BACKLOG:
+                project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                             "picked up")
+            ticket.active = {"stage": stage, "started": now, "run": number,
+                             "agent": profile.name}
+            ticket.runs.append({
+                "n": number, "stage": stage, "agent": profile.name,
+                "started": now, "ended": None, "outcome": "running",
+                "log": os.path.relpath(base + ".log", project.path),
+            })
+            project.save_ticket(ticket)
+        verb = model.STAGE_VERBS[stage].capitalize()
+        project.log(owner if ticket is not None else "",
+                    LOG_EVENT, f"{verb} started with {profile.name} "
+                               f"(run {number})")
+        tag = ticket.id if ticket is not None else "plan"
+
+        def on_line(line: str) -> None:
+            project.log(tag, LOG_AGENT, line)
+
+        run = self.runner(argv, project.workspace_dir, prompt, base + ".log",
+                          final_path=base + ".result.md", on_line=on_line,
+                          timeout=self.settings.timeout_minutes * 60,
+                          output=profile.output)
+        task = Task(project=project, ticket_id=ticket.id if ticket else "",
+                    stage=stage, number=number, agent=profile.name, run=run,
+                    started=now)
+        self.tasks[task.key] = task
+        self.spawn(lambda: self._execute(task))
+        return task
+
+    def _execute(self, task: Task) -> None:
+        """A run's thread: run it, then settle the result under the lock."""
+        assert task.run is not None
+        try:
+            result = task.run.run()
+        except Exception as exc:              # the runner itself broke
+            result = RunResult(error=f"run failed: {exc!r}")
+        after: Optional[Callable[[], None]] = None
+        with self.lock:
+            try:
+                after = self._finish(task, result)
+            except Exception as exc:
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"Could not record the run's result: {exc!r}")
+            finally:
+                self.tasks.pop(task.key, None)
+                self._done.notify_all()
+        if after is not None:
+            try:
+                after()
+            except Exception as exc:
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"After the run: {exc!r}")
+        self.wake()
+
+    # -- settling a run --------------------------------------------------------
+    @staticmethod
+    def _close_run(ticket: Ticket, number, outcome: str) -> None:
+        for run in reversed(ticket.runs):
+            if run.get("n") == number and run.get("ended") is None:
+                run["ended"] = time.time()
+                run["outcome"] = outcome
+                return
+
+    def _finish(self, task: Task, result: RunResult
+                ) -> Optional[Callable[[], None]]:
+        project = task.project
+        if not task.ticket_id:
+            return self._finish_plan(task, result)
+        ticket = project.tickets.get(task.ticket_id)
+        if ticket is None:
+            return None
+        ticket.active = None
+        if task.discard or result.cancelled:
+            self._close_run(ticket, task.number, "stopped")
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Run stopped"
+                        + (f": {task.reason}" if task.reason else ""))
+            return None
+        if result.missing:
+            self._close_run(ticket, task.number, "could not start")
+            project.save_ticket(ticket)
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(ticket.id, LOG_ERROR,
+                        f"{result.error}. Is {task.agent} installed and on "
+                        f"the PATH? Trying again in "
+                        f"{int(MISSING_BACKOFF)}s.")
+            return None
+        if task.stage == model.STAGE_DESIGN:
+            self._finish_design(project, ticket, task, result)
+            return None
+        if task.stage == model.STAGE_IMPLEMENT:
+            self._finish_implement(project, ticket, task, result)
+            return None
+        return self._finish_test(project, ticket, task, result)
+
+    def _fail(self, project: Project, ticket: Ticket, task: Task,
+              reason: str, stay: bool = True) -> None:
+        """Count a failed attempt: retry later, or give up to Blocked."""
+        ticket.attempts += 1
+        project.comment(ticket, model.AUTHOR_SYSTEM,
+                        f"Run {task.number} ({task.stage}) failed: {reason}",
+                        stage=task.stage)
+        if ticket.attempts >= self.settings.max_attempts:
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         f"gave up after {plural(ticket.attempts, 'attempt')}"
+                         f"; last: {reason}")
+            return
+        wait = backoff(ticket.attempts)
+        ticket.retry_after = time.time() + wait
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_ERROR,
+                    f"{task.stage.capitalize()} failed (attempt "
+                    f"{ticket.attempts} of {self.settings.max_attempts}): "
+                    f"{reason}. Retrying in {int(wait)}s.")
+
+    def _finish_design(self, project: Project, ticket: Ticket, task: Task,
+                       result: RunResult) -> None:
+        design, question = prompts.parse_design(result.final)
+        if not design:
+            reason = result.failure() if not result.ok else \
+                "the answer held no design document (one JSON object)"
+            self._close_run(ticket, task.number, "failed")
+            self._design_shortfall(project, ticket, task, reason,
+                                   list(ticket.design_problems))
+            return
+        merged = dict(ticket.design)
+        for key, value in design.items():
+            if value:
+                merged[key] = value
+        ticket.design = merged
+        problems = model.design_problems(merged)
+        self._close_run(ticket, task.number,
+                        "complete" if not problems else "short")
+        if question:
+            ticket.design_problems = problems
+            ticket.design_status = (model.DESIGN_COMPLETE if not problems
+                                    else model.DESIGN_PENDING)
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            f"The design needs a decision: {question}",
+                            stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         "the design needs a decision")
+            return
+        if not problems:
+            ticket.design_status = model.DESIGN_COMPLETE
+            ticket.design_problems = []
+            ticket.design_attempts = 0
+            ticket.retry_after = 0.0
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_OK, "Design document complete: every "
+                                           "field filled in")
+            return
+        self._design_shortfall(project, ticket, task,
+                               f"{plural(len(problems), 'field')} still "
+                               f"short", problems)
+
+    def _design_shortfall(self, project: Project, ticket: Ticket, task: Task,
+                          reason: str, problems: List[str]) -> None:
+        ticket.design_status = model.DESIGN_PENDING
+        ticket.design_problems = problems
+        ticket.design_attempts += 1
+        limit = self.settings.design_attempts
+        if ticket.design_attempts >= limit:
+            listed = "\n".join(f"- {p}" for p in problems) or f"- {reason}"
+            project.comment(ticket, model.AUTHOR_SYSTEM,
+                            f"The design document is still incomplete after "
+                            f"{plural(ticket.design_attempts, 'attempt')}:\n"
+                            f"{listed}\nFill in these fields (Ticket > Edit "
+                            f"design field) or add a note, then move the "
+                            f"ticket back to Backlog.", stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         "design incomplete")
+            return
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_EVENT,
+                    f"Design needs more work ({reason}); sending it back "
+                    f"(attempt {ticket.design_attempts} of {limit})")
+
+    def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
+                          result: RunResult) -> None:
+        verdict, detail, summary = prompts.parse_result(result.final)
+        if verdict == "BLOCKED":
+            self._close_run(ticket, task.number, "blocked")
+            # The reason first: the board shows a comment's first line.
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            f"Blocked: {detail or 'no reason given'}"
+                            + (f"\n\n{summary}" if summary else ""),
+                            stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         detail or "the agent needs help")
+            return
+        if verdict == "DONE" or (verdict is None and result.ok):
+            self._close_run(ticket, task.number, "done")
+            ticket.retry_after = 0.0
+            if summary:
+                project.comment(ticket, model.AUTHOR_AGENT, summary,
+                                stage=task.stage)
+            if verdict is None:
+                project.log(ticket.id, LOG_EVENT,
+                            "No result line in the answer; taking the "
+                            "clean exit as done")
+            project.move(ticket, model.TESTING, model.AUTHOR_SYSTEM,
+                         "implemented")
+            return
+        self._close_run(ticket, task.number, "failed")
+        reason = result.failure() if not result.ok else \
+            f"the answer ended {verdict or 'without a result line'}" \
+            + (f": {detail}" if detail else "")
+        self._fail(project, ticket, task, reason)
+
+    def _finish_test(self, project: Project, ticket: Ticket, task: Task,
+                     result: RunResult) -> Optional[Callable[[], None]]:
+        verdict, detail, summary = prompts.parse_result(result.final)
+        if verdict == "PASS" and result.exit_code in (0, None):
+            self._close_run(ticket, task.number, "passed")
+            ticket.retry_after = 0.0
+            if summary:
+                project.comment(ticket, model.AUTHOR_AGENT, summary,
+                                stage=task.stage)
+            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                         "passed testing")
+            if not self.settings.git:
+                return None
+            directory = project.workspace_dir
+            message = f"{ticket.id}: {ticket.title}"
+
+            def commit() -> None:
+                note = git_commit(directory, message)
+                if note:
+                    project.log(ticket.id, LOG_EVENT, f"git: {note}")
+            return commit
+        if verdict == "FAIL":
+            self._close_run(ticket, task.number, "failed tests")
+            ticket.attempts += 1
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            f"Tests failed: {detail or 'no detail given'}"
+                            + (f"\n\n{summary}" if summary else ""),
+                            stage=task.stage)
+            if ticket.attempts >= self.settings.max_attempts:
+                project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                             f"failed testing "
+                             f"{plural(ticket.attempts, 'time')}")
+                return None
+            project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                         "failed testing")
+            return None
+        self._close_run(ticket, task.number, "failed")
+        reason = result.failure() if not result.ok else \
+            "the tester gave no PASS or FAIL"
+        self._fail(project, ticket, task, reason)
+        return None
+
+    def _finish_plan(self, task: Task, result: RunResult
+                     ) -> Optional[Callable[[], None]]:
+        project = task.project
+        if task.discard or result.cancelled:
+            project.log("plan", LOG_EVENT, "Planning stopped")
+            return None
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log("plan", LOG_ERROR, result.error)
+            return None
+        proposals = prompts.parse_plan(result.final)
+        if not proposals:
+            why = result.failure() if not result.ok else \
+                "the answer held no tickets"
+            project.log("plan", LOG_ERROR, f"Planning produced nothing: {why}")
+            return None
+        known = {t.title.strip().lower() for t in project.tickets.values()}
+        added = 0
+        for item in proposals:
+            if item["title"].strip().lower() in known:
+                continue
+            project.new_ticket(item["title"], item["description"],
+                               item["priority"], actor="planner")
+            known.add(item["title"].strip().lower())
+            added += 1
+        project.log("plan", LOG_OK,
+                    f"Planning added {plural(added, 'ticket')} to the Backlog"
+                    + ("" if project.state == model.RUNNING else
+                       "; start the project to work on them"))
+        return None
+
+    # -- stopping runs ---------------------------------------------------------
+    def _stop_task(self, task: Task, reason: str) -> None:
+        if task.discard:
+            return
+        task.discard = True
+        task.reason = reason
+        if task.run is not None:
+            task.run.cancel()
+
+    def stop_project_runs(self, project: Project, reason: str) -> int:
+        with self.lock:
+            tasks = [t for t in self.tasks.values() if t.project is project
+                     and not t.discard]
+            for task in tasks:
+                self._stop_task(task, reason)
+            return len(tasks)
+
+    # -- what a person does ----------------------------------------------------
+    def start_project(self, project: Project) -> None:
+        with self.lock:
+            project.state = model.RUNNING
+            project.save()
+            work = sum(1 for t in project.tickets.values()
+                       if t.column in model.WORK_COLUMNS)
+            project.log("", LOG_EVENT, f"Processing started: "
+                                       f"{plural(work, 'ticket')} to work on")
+        self.wake()
+
+    def pause_project(self, project: Project, stop_running: bool) -> int:
+        """Start no new runs; with ``stop_running``, stop those going too."""
+        with self.lock:
+            project.state = model.PAUSED
+            project.save()
+            stopped = self.stop_project_runs(project, "paused") \
+                if stop_running else 0
+            going = len([t for t in self.tasks.values()
+                         if t.project is project and not t.discard])
+            text = "Processing paused"
+            if stopped:
+                text += f"; {plural(stopped, 'run')} stopped"
+            elif going:
+                text += f"; {plural(going, 'run')} will finish"
+            project.log("", LOG_EVENT, text)
+            return stopped
+
+    def restart_project(self, project: Project) -> None:
+        """Stop what is running, re-read the project from disk, and start
+        again from the board as it stands.
+
+        Retry counts and back-offs are cleared, so tickets that were waiting
+        out a failure get a fresh go; Review, Blocked and Done stay as they
+        are -- those wait for a person.
+        """
+        with self.lock:
+            self.stop_project_runs(project, "restarted")
+            project.load()
+            work = 0
+            for ticket in project.tickets.values():
+                changed = False
+                if ticket.active is not None:
+                    self._close_run(ticket, ticket.active.get("run"),
+                                    "stopped")
+                    ticket.active = None
+                    changed = True
+                if ticket.column in model.WORK_COLUMNS:
+                    work += 1
+                    if ticket.attempts or ticket.retry_after \
+                            or ticket.design_attempts:
+                        ticket.attempts = 0
+                        ticket.design_attempts = 0
+                        ticket.retry_after = 0.0
+                        changed = True
+                if changed:
+                    project.save_ticket(ticket)
+            project.state = model.RUNNING
+            project.save()
+            project.log("", LOG_EVENT, f"Restarted from the current state: "
+                                       f"{plural(work, 'ticket')} to work on")
+        self.wake()
+
+    def plan(self, project: Project) -> bool:
+        """Start a planning run; False when one is already going."""
+        with self.lock:
+            if (project.slug, PLAN_KEY) in self.tasks:
+                return False
+            self._begin(project, None, model.STAGE_PLAN)
+            return True
+
+    def planning(self, project: Project) -> bool:
+        with self.lock:
+            return (project.slug, PLAN_KEY) in self.tasks
+
+    def move_ticket(self, project: Project, ticket: Ticket,
+                    column: str) -> None:
+        """A person moves a ticket: any column to any column.
+
+        A run on the ticket is stopped and its result thrown away, and the
+        ticket's retry counts start over: a person moving it is a fresh
+        start.
+        """
+        with self.lock:
+            task = self.tasks.get((project.slug, ticket.id))
+            if task is not None:
+                self._stop_task(task, f"moved to {model.column_title(column)}")
+            ticket.attempts = 0
+            ticket.design_attempts = 0
+            ticket.retry_after = 0.0
+            project.move(ticket, column, model.AUTHOR_HUMAN)
+        self.wake()
+
+    def edit_ticket(self, project: Project, ticket: Ticket, title: str,
+                    description: str, priority: str) -> None:
+        with self.lock:
+            ticket.title = title.strip() or ticket.title
+            ticket.description = description.strip()
+            if priority in model.PRIORITIES:
+                ticket.priority = priority
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Ticket edited")
+        self.wake()
+
+    def set_design_field(self, project: Project, ticket: Ticket, key: str,
+                         value: str) -> List[str]:
+        """A person edits one design field; the design's remaining problems."""
+        spec = model.FIELD_BY_KEY[key]
+        with self.lock:
+            ticket.design[key] = model.as_items(value) if spec.kind == "list" \
+                else model.as_text(value)
+            problems = model.design_problems(ticket.design)
+            ticket.design_problems = problems
+            ticket.design_status = (model.DESIGN_COMPLETE if not problems
+                                    else model.DESIGN_PENDING)
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, f"Design field edited: "
+                                              f"{spec.title}")
+        self.wake()
+        return problems
+
+    def redesign(self, project: Project, ticket: Ticket) -> None:
+        """Send the ticket back through the design stage."""
+        with self.lock:
+            task = self.tasks.get((project.slug, ticket.id))
+            if task is not None:
+                self._stop_task(task, "redesign asked for")
+            ticket.design_status = model.DESIGN_PENDING
+            ticket.design_attempts = 0
+            ticket.retry_after = 0.0
+            ticket.design_problems = (
+                model.design_problems(ticket.design) or
+                ["The project owner asked for the design to be revised: "
+                 "take their latest notes and comments into account."])
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Redesign asked for")
+        self.wake()
+
+    def set_priority(self, project: Project, ticket: Ticket,
+                     priority: str) -> None:
+        with self.lock:
+            if priority in model.PRIORITIES and priority != ticket.priority:
+                ticket.priority = priority
+                project.save_ticket(ticket)
+                project.log(ticket.id, LOG_EVENT, f"Priority set to "
+                                                  f"{priority}")
+        self.wake()

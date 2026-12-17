@@ -1,0 +1,968 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The screens: the projects and their activity, a project's board, one
+ticket, and the logs.
+
+Each view draws itself into the desktop -- the rectangle between the menu
+bar and the hint line -- as one or more Turbo Vision windows, answers the
+keys that are its own, and names the F-keys the key bar shows for it.  What
+a key *does* to a project or a ticket is an action of the application
+(:mod:`dropbuild.app`), so the menu bar, the F-keys and the letters all
+reach the same code.
+
+Views read the projects under the workspace's lock, briefly, every time they
+draw: the engine changes tickets from its own threads, and the screen is
+redrawn twice a second to keep up with it.
+"""
+
+from __future__ import annotations
+
+import curses
+import os
+import time
+from typing import TYPE_CHECKING, List, Optional, Tuple
+
+from . import model, theme
+from .model import Ticket
+from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
+from .util import ago, duration, ljust, plural, rjust, short_time, stamp, \
+    truncate, wrap
+
+if TYPE_CHECKING:                                     # pragma: no cover
+    from .app import App
+
+#: One run of text in a row of a document: (text, role).
+Seg = Tuple[str, str]
+#: A row of a document: its runs, left to right.
+DocRow = List[Seg]
+
+LOG_ROLES = {LOG_EVENT: "logevent", LOG_AGENT: "logagent",
+             LOG_ERROR: "logerror", LOG_OK: "logok"}
+
+KEYS_UP = (curses.KEY_UP, ord("k"))
+KEYS_DOWN = (curses.KEY_DOWN, ord("j"))
+
+
+def paint_row(win, y: int, x: int, width: int, row: DocRow,
+              fill_role: str = "panel") -> None:
+    """Paint a row's runs from ``x``, clipped to ``width``, the rest filled."""
+    col = 0
+    for text, role in row:
+        if col >= width:
+            break
+        piece = text[: width - col]
+        theme.paint(win, y, x + col, piece, role)
+        col += len(piece)
+    if col < width:
+        theme.fill(win, y, x + col, width - col, fill_role)
+
+
+def window(win, y: int, x: int, h: int, w: int, title: str, active: bool,
+           footer: str = "") -> None:
+    """A Turbo Vision window: framed, its inside cleared to the panel colour."""
+    for row in range(y + 1, y + h - 1):
+        theme.fill(win, row, x + 1, w - 2, "panel")
+    theme.frame(win, y, x, h, w, "frame" if active else "framenc",
+                title=title, title_role="title" if active else "titlenc",
+                double=active, close=active, footer=footer,
+                footer_role="title" if active else "titlenc")
+
+
+def state_label(project: Project) -> Tuple[str, str]:
+    if project.state == model.RUNNING:
+        return f"{theme.glyph('run')} Running", "running"
+    return f"{theme.glyph('pause')} Paused", "paused"
+
+
+# ---------------------------------------------------------------------------
+# Log lines
+# ---------------------------------------------------------------------------
+
+class LogPane:
+    """A scrolling view of a project's running log.
+
+    It follows the end of the log while ``top`` is None; scrolling up stops
+    it there, and End (or scrolling back to the bottom) follows again.
+    """
+
+    TICKET_W = 7
+
+    def __init__(self, ticket: str = "") -> None:
+        self.top: Optional[int] = None
+        self.ticket = ticket
+
+    def lines(self, app: "App", project: Project) -> List[LogLine]:
+        lines = project.log_snapshot()
+        if app.events_only:
+            lines = [line for line in lines if line.kind != LOG_AGENT]
+        if self.ticket:
+            lines = [line for line in lines if line.ticket == self.ticket]
+        return lines
+
+    def rows(self, lines: List[LogLine], width: int,
+             wrap_lines: bool) -> List[DocRow]:
+        out: List[DocRow] = []
+        lead = 9 + self.TICKET_W + 1
+        text_w = max(1, width - lead)
+        for line in lines:
+            role = LOG_ROLES.get(line.kind, "logagent")
+            when = time.strftime("%H:%M:%S", time.localtime(line.when))
+            tag = ljust("" if line.ticket == "-" else line.ticket,
+                        self.TICKET_W)
+            text = line.text
+            if line.kind == LOG_AGENT:
+                text = "  " + text
+            chunks = [text[i:i + text_w] for i in range(0, len(text), text_w)] \
+                if wrap_lines else [text]
+            chunks = chunks or [""]
+            out.append([(when + " ", "logtime"), (tag + " ", "logticket"),
+                        (chunks[0], role)])
+            for chunk in chunks[1:]:
+                out.append([(" " * lead, "panel"), (chunk, role)])
+        return out
+
+    def draw(self, app: "App", win, project: Optional[Project], y: int, x: int,
+             h: int, w: int, wrap_lines: bool = False) -> None:
+        if project is None or h <= 0 or w <= 2:
+            return
+        rows = self.rows(self.lines(app, project), w - 1, wrap_lines)
+        total = len(rows)
+        last = max(0, total - h)
+        top = last if self.top is None else max(0, min(self.top, last))
+        if self.top is not None and top >= last:
+            self.top = None                      # back at the end: follow
+        for i in range(h):
+            if top + i < total:
+                paint_row(win, y + i, x, w - 1, rows[top + i])
+        if not rows:
+            theme.paint(win, y, x + 1, "Nothing logged yet."[: w - 2],
+                        "paneldim")
+        theme.scrollbar(win, y, x + w - 1, h, top, h, total)
+        self._shown = (top, h, total)
+
+    def handle_key(self, key, height: int) -> bool:
+        top, h, total = getattr(self, "_shown", (0, height, 0))
+        last = max(0, total - h)
+        current = last if self.top is None else self.top
+        if key in KEYS_UP:
+            self.top = max(0, current - 1)
+        elif key in KEYS_DOWN:
+            self.top = min(last, current + 1)
+        elif key == curses.KEY_PPAGE:
+            self.top = max(0, current - max(1, h - 1))
+        elif key == curses.KEY_NPAGE:
+            self.top = min(last, current + max(1, h - 1))
+        elif key == curses.KEY_HOME:
+            self.top = 0
+        elif key == curses.KEY_END:
+            self.top = None
+        else:
+            return False
+        if self.top is not None and self.top >= last:
+            self.top = None
+        return True
+
+
+# ---------------------------------------------------------------------------
+# The base view
+# ---------------------------------------------------------------------------
+
+class View:
+    """A screen the desktop shows."""
+
+    name = "view"
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return None
+
+    def current_ticket(self, app: "App") -> Optional[Ticket]:
+        return None
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        raise NotImplementedError
+
+    def handle_key(self, app: "App", key) -> bool:
+        return False
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return []
+
+    def hint(self, app: "App") -> str:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# The projects
+# ---------------------------------------------------------------------------
+
+#: The board's columns as the projects list shows them: (column, heading).
+COUNT_COLUMNS = [(model.BACKLOG, "Back"), (model.IN_PROCESS, "Proc"),
+                 (model.TESTING, "Test"), (model.REVIEW, "Revw"),
+                 (model.BLOCKED, "Blkd"), (model.DONE, "Done")]
+
+
+class ProjectsView(View):
+    """Every project with its state and its board in numbers, above the
+    running log of the one under the cursor."""
+
+    name = "projects"
+
+    def __init__(self) -> None:
+        self.index = 0
+        self.focus = "list"            # or "log"
+        self.top = 0
+        self.log = LogPane()
+        self._list_h = 1
+        self._log_h = 1
+
+    def projects(self, app: "App") -> List[Project]:
+        return app.ws.sorted_projects()
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        found = self.projects(app)
+        if not found:
+            return None
+        self.index = max(0, min(self.index, len(found) - 1))
+        return found[self.index]
+
+    def select(self, app: "App", project: Project) -> None:
+        for i, candidate in enumerate(self.projects(app)):
+            if candidate is project:
+                self.index = i
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        projects = self.projects(app)
+        list_h = max(5, min(len(projects) + 4, (h * 2) // 5))
+        if h - list_h < 4:
+            list_h = h
+        current = self.current_project(app)
+        footer = ""
+        if current is not None:
+            footer = truncate(current.path, max(10, w - 10))
+        window(win, y, x, list_h, w, f"Projects ({len(projects)})",
+               self.focus == "list", footer)
+        self._draw_list(app, win, projects, y + 1, x + 1, list_h - 2, w - 2)
+        log_h = h - list_h
+        if log_h >= 3:
+            title = "Activity"
+            if current is not None:
+                title += f" {theme.glyph('dot')} {current.name}"
+                if app.events_only:
+                    title += " (events only)"
+            window(win, y + list_h, x, log_h, w, title, self.focus == "log",
+                   "End follows" if self.log.top is not None else "")
+            self._log_h = log_h - 2
+            self.log.draw(app, win, current, y + list_h + 1, x + 1,
+                          log_h - 2, w - 2)
+
+    def _draw_list(self, app: "App", win, projects: List[Project], y: int,
+                   x: int, h: int, w: int) -> None:
+        if h < 1:
+            return
+        counts_w = len(COUNT_COLUMNS) * 5
+        fixed = 10 + counts_w + 9 + 10
+        name_w = max(8, w - fixed - 1)
+        show_last = w - 1 >= name_w + fixed
+        head = (ljust(" Project", name_w) + ljust(" State", 10)
+                + "".join(rjust(label, 5) for _, label in COUNT_COLUMNS)
+                + rjust("Agents", 9) + (rjust("Active", 10) if show_last
+                                        else ""))
+        theme.paint(win, y, x, head, "panelhead", w - 1)
+        body = h - 1
+        self._list_h = body
+        if not projects:
+            theme.paint(win, y + 2, x + 2,
+                        "No projects yet: F7 (or n) creates one."[: w - 4],
+                        "paneldim")
+            return
+        self.index = max(0, min(self.index, len(projects) - 1))
+        self.top = max(min(self.top, self.index), self.index - body + 1, 0)
+        for row in range(min(body, len(projects) - self.top)):
+            i = self.top + row
+            project = projects[i]
+            selected = i == self.index and self.focus == "list"
+            counts = project.counts()
+            running = len([t for t in app.engine.tasks_for(project)
+                           if not t.discard])
+            label, state_role = state_label(project)
+            base = "cursor" if selected else "panel"
+            segs: DocRow = [(ljust(" " + project.name, name_w),
+                             "cursorbright" if selected else "panelbright"),
+                            (ljust(" " + label, 10),
+                             base if selected else state_role)]
+            for column, _ in COUNT_COLUMNS:
+                n = counts.get(column, 0)
+                role = base
+                if not selected and n:
+                    role = {model.REVIEW: "attention",
+                            model.BLOCKED: "blocked",
+                            model.DONE: "good"}.get(column, "panel")
+                elif not selected:
+                    role = "paneldim"
+                segs.append((rjust(str(n) if n else "-", 5), role))
+            agents = f"{running} {theme.glyph('gear')}" if running else "-"
+            if app.engine.planning(project):
+                agents = "plan " + agents if running else "planning"
+            segs.append((rjust(agents, 9),
+                         base if selected else ("busy" if running
+                                                else "paneldim")))
+            if show_last:
+                segs.append((rjust(ago(project.last_activity()), 10),
+                             base if selected else "paneldim"))
+            paint_row(win, y + 1 + row, x, w - 1, segs, base)
+        theme.scrollbar(win, y + 1, x + w - 1, body, self.top, body,
+                        len(projects))
+
+    def handle_key(self, app: "App", key) -> bool:
+        if key == 9:                                         # Tab
+            self.focus = "log" if self.focus == "list" else "list"
+            return True
+        if self.focus == "log" and self.log.handle_key(key, self._log_h):
+            return True
+        if self.focus == "list":
+            count = len(self.projects(app))
+            if key in KEYS_UP and count:
+                self.index = (self.index - 1) % count
+                self.log.top = None
+                return True
+            if key in KEYS_DOWN and count:
+                self.index = (self.index + 1) % count
+                self.log.top = None
+                return True
+            if key == curses.KEY_HOME:
+                self.index = 0
+                return True
+            if key == curses.KEY_END:
+                self.index = max(0, count - 1)
+                return True
+            if key == curses.KEY_PPAGE:
+                self.index = max(0, self.index - self._list_h)
+                return True
+            if key == curses.KEY_NPAGE:
+                self.index = min(max(0, count - 1), self.index + self._list_h)
+                return True
+        if key in (10, 13, curses.KEY_ENTER):
+            app.act("board")
+            return True
+        return False
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", "Reqs"), ("3", "Board"), ("4", "Log"),
+                ("5", "Start"), ("6", "Pause"), ("7", "New"),
+                ("8", "Restart"), ("9", "Plan"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return ("Enter board  n new  r requirements  s start  p pause  "
+                "R restart  P plan  Tab log  Esc menu")
+
+
+# ---------------------------------------------------------------------------
+# The board
+# ---------------------------------------------------------------------------
+
+STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
+               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan"}
+
+
+class BoardView(View):
+    """A project's kanban board: six columns of ticket cards, and the ticket
+    under the cursor in a strip along the bottom."""
+
+    name = "board"
+
+    def __init__(self, project: Project) -> None:
+        self.project = project
+        self.col = 0
+        self.rows = dict.fromkeys(model.COLUMN_KEYS, 0)
+        self.tops = dict.fromkeys(model.COLUMN_KEYS, 0)
+        self._card_rows = 3
+        self._body = 1
+        # Open on the first column with something in it, not on an empty
+        # Backlog while the work sits further along.
+        for index, key in enumerate(model.COLUMN_KEYS):
+            if self.cards(key):
+                self.col = index
+                break
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    @property
+    def column(self) -> str:
+        return model.COLUMN_KEYS[self.col]
+
+    def cards(self, column: str) -> List[Ticket]:
+        return self.project.tickets_in(column)
+
+    def current_ticket(self, app: "App") -> Optional[Ticket]:
+        cards = self.cards(self.column)
+        if not cards:
+            return None
+        self.rows[self.column] = max(0, min(self.rows[self.column],
+                                            len(cards) - 1))
+        return cards[self.rows[self.column]]
+
+    def select(self, ticket_id: str) -> None:
+        """Put the cursor on a ticket, wherever it now is."""
+        ticket = self.project.tickets.get(ticket_id)
+        if ticket is None:
+            return
+        self.col = model.COLUMN_KEYS.index(ticket.column)
+        for i, card in enumerate(self.cards(ticket.column)):
+            if card.id == ticket_id:
+                self.rows[ticket.column] = i
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        detail_h = 7 if h >= 18 else (5 if h >= 13 else 0)
+        cols_h = h - detail_h
+        count = len(model.COLUMNS)
+        base_w = max(8, w // count)
+        cursor_ticket = self.current_ticket(app)
+        now = time.time()
+        for i, (key, title) in enumerate(model.COLUMNS):
+            cx = x + i * base_w
+            cw = base_w if i < count - 1 else w - base_w * (count - 1)
+            if cx >= x + w or cw < 4:
+                break
+            cards = self.cards(key)
+            active = i == self.col
+            caption = f"{title} {len(cards)}" if cards else title
+            window(win, y, cx, cols_h, cw, caption, active)
+            self._draw_cards(app, win, key, cards, y + 1, cx + 1, cols_h - 2,
+                             cw - 2, active, now)
+        if detail_h:
+            self._draw_detail(app, win, cursor_ticket, y + cols_h, x,
+                              detail_h, w, now)
+
+    def _card_marks(self, app: "App", ticket: Ticket,
+                    now: float) -> Tuple[str, str]:
+        task = app.engine.task_for(self.project, ticket.id)
+        if task is not None and not task.discard:
+            return (f"{theme.glyph('gear')}{STAGE_SHORT.get(task.stage, '')}",
+                    "busy")
+        if ticket.column in model.WORK_COLUMNS:
+            if ticket.retry_after > now:
+                return f"retry {duration(ticket.retry_after - now)}", "paused"
+            # Every new Backlog ticket is still to be designed; say so only
+            # where it is out of the ordinary.
+            if not ticket.design_complete and (
+                    ticket.column != model.BACKLOG or ticket.design):
+                return "to design", "paneldim"
+        if ticket.column == model.REVIEW:
+            return "review", "attention"
+        if ticket.column == model.BLOCKED:
+            return "help", "blocked"
+        return "", "panel"
+
+    def _draw_cards(self, app: "App", win, column: str, cards: List[Ticket],
+                    y: int, x: int, h: int, w: int, active: bool,
+                    now: float) -> None:
+        if h < 1 or w < 3:
+            return
+        text_w = w - 1
+        card_rows = 3 if text_w >= 12 else 2
+        self._card_rows = card_rows
+        per_screen = max(1, h // card_rows)
+        if active:
+            self._body = per_screen
+        index = self.rows[column]
+        top = self.tops[column]
+        top = max(min(top, index), index - per_screen + 1, 0)
+        self.tops[column] = top
+        for slot in range(min(per_screen, len(cards) - top)):
+            i = top + slot
+            ticket = cards[i]
+            selected = active and i == index
+            row_y = y + slot * card_rows
+            base = "cursor" if selected else "panel"
+            mark, mark_role = self._card_marks(app, ticket, now)
+            prio = {"high": "!", "low": theme.glyph("down")}.get(
+                ticket.priority, " ")
+            prio_role = {"high": "cardhigh", "low": "cardlow"}.get(
+                ticket.priority, "panel")
+            head: DocRow = [(ticket.id, "cursorbright" if selected
+                             else "cardid"),
+                            (prio, base if selected else prio_role)]
+            room = text_w - len(ticket.id) - 1
+            if mark and room > 3:
+                shown = truncate(mark, room - 1)
+                head.append((" " * (room - len(shown)), base))
+                head.append((shown, base if selected else mark_role))
+            paint_row(win, row_y, x, text_w, head, base)
+            lines = wrap(ticket.title, text_w)
+            for extra in range(1, card_rows):
+                text = lines[extra - 1] if extra - 1 < len(lines) else ""
+                if extra == card_rows - 1 and len(lines) > card_rows - 1:
+                    text = truncate(text + " " * text_w, text_w - 1) + "~"
+                paint_row(win, row_y + extra, x, text_w,
+                          [(text, base if selected else "panel")], base)
+        if not cards and active and h >= 2:
+            hint = "n: new ticket" if column == model.BACKLOG else "empty"
+            theme.paint(win, y + 1, x + 1, truncate(hint, w - 2), "paneldim")
+        theme.scrollbar(win, y, x + w - 1, h, top, per_screen, len(cards))
+
+    def _status_line(self, app: "App", ticket: Ticket,
+                     now: float) -> Tuple[str, str]:
+        task = app.engine.task_for(self.project, ticket.id)
+        if task is not None and not task.discard:
+            return (f"{model.STAGE_VERBS[task.stage].capitalize()} for "
+                    f"{duration(now - task.started)} with {task.agent} "
+                    f"(run {task.number}).", "busy")
+        if ticket.column == model.REVIEW:
+            return ("Waiting for you to review it: d marks it done, c "
+                    "comments, m moves it back.", "attention")
+        if ticket.column == model.BLOCKED:
+            last = next((c for c in reversed(ticket.comments)
+                         if c.get("author") != model.AUTHOR_HUMAN), None)
+            why = str(last.get("text", "")).strip().split("\n")[0] \
+                if last else ""
+            if why.lower().startswith("blocked:"):
+                why = why[len("blocked:"):].strip()
+            return (f"Blocked: {why or 'needs a person'} (c comments, m "
+                    f"moves it back)", "blocked")
+        if ticket.column == model.DONE:
+            return "Done.", "good"
+        if ticket.retry_after > now:
+            return (f"Retrying in {duration(ticket.retry_after - now)} after "
+                    f"a failure.", "paused")
+        if self.project.state != model.RUNNING:
+            return "Waiting: the project is paused (s starts it).", "paused"
+        stage = model.STAGE_VERBS[app.engine.stage_for(ticket)]
+        return f"Next: {stage}, when an agent is free.", "panel"
+
+    def _draw_detail(self, app: "App", win, ticket: Optional[Ticket], y: int,
+                     x: int, h: int, w: int, now: float) -> None:
+        title = ticket.id if ticket is not None else "No ticket"
+        window(win, y, x, h, w, title, False)
+        inner = w - 4
+        if ticket is None:
+            theme.paint(win, y + 1, x + 2,
+                        truncate("n creates a ticket; P plans tickets from "
+                                 "the requirements.", inner), "paneldim")
+            return
+        rows: List[DocRow] = [[(ticket.title, "heading")]]
+        if ticket.design_complete:
+            design = (f"design complete {theme.glyph('check')}", "good")
+        elif ticket.design:
+            design = (f"design: {plural(len(ticket.design_problems), 'gap')}",
+                      "bad")
+        else:
+            design = ("design not written yet", "paneldim")
+        rows.append([(model.column_title(ticket.column), "panelbright"),
+                     (f"  {theme.glyph('dot')}  {ticket.priority} priority  "
+                      f"{theme.glyph('dot')}  ", "label"), design,
+                     (f"  {theme.glyph('dot')}  attempts {ticket.attempts}/"
+                      f"{app.settings.max_attempts}", "label")])
+        rows.append([self._status_line(app, ticket, now)])
+        if ticket.comments and h >= 7:
+            last = ticket.comments[-1]
+            who = {model.AUTHOR_HUMAN: "You", model.AUTHOR_AGENT: "Agent",
+                   model.AUTHOR_SYSTEM: "dropbuild"}.get(str(last.get("author")),
+                                                         "?")
+            first = str(last.get("text", "")).strip().split("\n")[0]
+            rows.append([(f"{who}, {short_time(last.get('time'))}: ",
+                          "subheading"), (first, "text")])
+        for i, row in enumerate(rows[: h - 2]):
+            paint_row(win, y + 1 + i, x + 2, inner, row)
+
+    def handle_key(self, app: "App", key) -> bool:
+        count = len(model.COLUMNS)
+        if key == curses.KEY_LEFT:
+            self.col = (self.col - 1) % count
+            return True
+        if key == curses.KEY_RIGHT or key == 9:
+            self.col = (self.col + 1) % count
+            return True
+        if key == curses.KEY_BTAB:
+            self.col = (self.col - 1) % count
+            return True
+        cards = self.cards(self.column)
+        if key in KEYS_UP and cards:
+            self.rows[self.column] = (self.rows[self.column] - 1) % len(cards)
+            return True
+        if key in KEYS_DOWN and cards:
+            self.rows[self.column] = (self.rows[self.column] + 1) % len(cards)
+            return True
+        if key == curses.KEY_HOME:
+            self.rows[self.column] = 0
+            return True
+        if key == curses.KEY_END:
+            self.rows[self.column] = max(0, len(cards) - 1)
+            return True
+        if key == curses.KEY_PPAGE:
+            self.rows[self.column] = max(0, self.rows[self.column]
+                                         - self._body)
+            return True
+        if key == curses.KEY_NPAGE:
+            self.rows[self.column] = min(max(0, len(cards) - 1),
+                                         self.rows[self.column] + self._body)
+            return True
+        if key in (10, 13, curses.KEY_ENTER):
+            app.act("open_ticket")
+            return True
+        return False
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", "Reqs"), ("3", "Open"), ("4", "Edit"),
+                ("5", "Start"), ("6", "Pause"), ("7", "New"), ("8", "Move"),
+                ("9", "Done"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return ("n new  c comment  a note  m move  < > shift  d done  "
+                "Enter open  Bksp back  Esc menu")
+
+
+# ---------------------------------------------------------------------------
+# One ticket
+# ---------------------------------------------------------------------------
+
+AUTHOR_NAMES = {model.AUTHOR_HUMAN: "You", model.AUTHOR_AGENT: "Agent",
+                model.AUTHOR_SYSTEM: "dropbuild"}
+
+
+class Document:
+    """Rows of styled text, wrapped to a width, built a section at a time."""
+
+    def __init__(self, width: int) -> None:
+        self.width = max(10, width)
+        self.rows: List[DocRow] = []
+
+    def blank(self) -> None:
+        if self.rows and self.rows[-1]:
+            self.rows.append([])
+
+    def heading(self, text: str, role: str = "heading") -> None:
+        self.blank()
+        self.rows.append([(text, role)])
+        self.rows.append([(theme.glyph("h1") * min(self.width, len(text) + 2),
+                           role)])
+
+    def line(self, *segs: Seg) -> None:
+        self.rows.append(list(segs))
+
+    def para(self, text: str, role: str = "text", indent: int = 0,
+             first: Optional[List[Seg]] = None) -> None:
+        lead = list(first or [])
+        lead_w = sum(len(t) for t, _ in lead)
+        width = self.width - indent - lead_w
+        for i, line in enumerate(wrap(text, max(10, width)) or [""]):
+            if i == 0:
+                self.rows.append([(" " * indent, "panel")] + lead
+                                 + [(line, role)])
+            else:
+                self.rows.append([(" " * (indent + lead_w), "panel"),
+                                  (line, role)])
+
+    def bullets(self, items: List[str], role: str = "text",
+                indent: int = 2) -> None:
+        for item in items:
+            self.para(item, role, indent,
+                      first=[(theme.glyph("bullet") + " ", role)])
+
+
+def ticket_document(app: "App", project: Project, ticket: Ticket,
+                    width: int) -> List[DocRow]:
+    """Everything about a ticket, laid out to read top to bottom."""
+    doc = Document(width)
+    now = time.time()
+    doc.line((f"{ticket.id}  ", "cardid"), (ticket.title, "heading"))
+    doc.line(("Column ", "label"),
+             (model.column_title(ticket.column), "panelbright"),
+             ("   Priority ", "label"), (ticket.priority, "panelbright"),
+             ("   Attempts ", "label"),
+             (f"{ticket.attempts}/{app.settings.max_attempts}", "panelbright"))
+    doc.line(("Created ", "label"), (stamp(ticket.created), "textdim"),
+             ("   Updated ", "label"), (stamp(ticket.updated), "textdim"))
+    task = app.engine.task_for(project, ticket.id)
+    if task is not None and not task.discard:
+        doc.line(("Now ", "label"),
+                 (f"{model.STAGE_VERBS[task.stage]} for "
+                  f"{duration(now - task.started)} with {task.agent} "
+                  f"(run {task.number}) -- o shows its output", "busy"))
+    elif ticket.retry_after > now:
+        doc.line(("Now ", "label"),
+                 (f"waiting {duration(ticket.retry_after - now)} before "
+                  f"trying again", "paused"))
+
+    doc.heading("Description")
+    doc.para(ticket.description or "(none)",
+             "text" if ticket.description else "textdim")
+
+    status = ("complete" if ticket.design_complete else
+              f"{plural(len(ticket.design_problems), 'gap')}" if ticket.design
+              else "not written yet")
+    doc.heading(f"Design document ({status})")
+    if not ticket.design:
+        doc.para("The design stage writes this before the ticket is built: "
+                 "every field below, in detail. f edits a field yourself.",
+                 "textdim")
+    for spec in model.DESIGN_FIELDS:
+        value = ticket.design.get(spec.key)
+        problems = model.field_problems(spec, value)
+        mark = theme.glyph("cross") if problems else theme.glyph("check")
+        doc.blank()
+        doc.line((f"{mark} ", "bad" if problems else "good"),
+                 (spec.title, "subheading"))
+        if spec.kind == "list":
+            items = model.as_items(value)
+            if items:
+                doc.bullets(items)
+            else:
+                doc.para("(empty)", "textdim", 2)
+        else:
+            text = model.as_text(value)
+            doc.para(text or "(empty)", "text" if text else "textdim", 2)
+        for problem in problems:
+            doc.para(problem, "bad", 2)
+
+    doc.heading(f"Notes ({len(ticket.notes)})")
+    if not ticket.notes:
+        doc.para("Notes are instructions the agent reads every time it works "
+                 "on this ticket. a adds one.", "textdim")
+    for note in ticket.notes:
+        doc.para(str(note.get("text", "")), "text", 2,
+                 first=[(f"{stamp(note.get('time'))}  ", "logtime")])
+
+    doc.heading(f"Comments ({len(ticket.comments)})")
+    if not ticket.comments:
+        doc.para("No comments yet. c adds one.", "textdim")
+    for entry in ticket.comments:
+        who = AUTHOR_NAMES.get(str(entry.get("author")),
+                               str(entry.get("author", "?")))
+        stage = entry.get("stage")
+        doc.blank()
+        doc.line((f"{who}", "subheading"),
+                 (f" ({stage})" if stage else "", "label"),
+                 (f"  {stamp(entry.get('time'))}", "logtime"))
+        doc.para(str(entry.get("text", "")), "text", 2)
+
+    doc.heading("History")
+    for event in ticket.history:
+        before = model.column_title(event.get("from", "")) \
+            if event.get("from") else "new"
+        after = model.column_title(event.get("to", ""))
+        why = f" ({event['why']})" if event.get("why") else ""
+        doc.para(f"{before} {theme.glyph('arrow')} {after}  by "
+                 f"{event.get('actor', '?')}{why}", "text", 2,
+                 first=[(f"{stamp(event.get('time'))}  ", "logtime")])
+
+    doc.heading(f"Runs ({len(ticket.runs)})")
+    if not ticket.runs:
+        doc.para("No agent has worked on this ticket yet.", "textdim")
+    for run in reversed(ticket.runs):
+        started = run.get("started") or 0
+        ended = run.get("ended")
+        took = duration((ended or now) - started) if started else "?"
+        outcome = run.get("outcome", "?")
+        role = {"running": "busy", "done": "good", "passed": "good",
+                "complete": "good"}.get(outcome, "textdim")
+        if outcome in ("failed", "failed tests", "blocked", "short",
+                       "could not start"):
+            role = "bad"
+        doc.line((f"  #{run.get('n', '?'):<3}", "cardid"),
+                 (f"{run.get('stage', '?'):<10}", "panelbright"),
+                 (f"{run.get('agent', ''):<8}", "label"),
+                 (f"{stamp(started)}  {took:>7}  ", "textdim"),
+                 (outcome, role))
+    return doc.rows
+
+
+class TicketView(View):
+    """One ticket in full, as a document that scrolls."""
+
+    name = "ticket"
+
+    def __init__(self, project: Project, ticket_id: str) -> None:
+        self.project = project
+        self.ticket_id = ticket_id
+        self.top = 0
+        self._body = 1
+        self._total = 0
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    def current_ticket(self, app: "App") -> Optional[Ticket]:
+        return self.project.tickets.get(self.ticket_id)
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        ticket = self.current_ticket(app)
+        title = f"{self.ticket_id} {theme.glyph('dot')} {self.project.name}"
+        window(win, y, x, h, w, title, True,
+               f"{model.column_title(ticket.column)}" if ticket else "")
+        if ticket is None:
+            theme.paint(win, y + 2, x + 3, "This ticket no longer exists.",
+                        "bad")
+            return
+        body = h - 2
+        rows = ticket_document(app, self.project, ticket, w - 6)
+        self._body = body
+        self._total = len(rows)
+        self.top = max(0, min(self.top, len(rows) - body))
+        for i in range(min(body, len(rows) - self.top)):
+            paint_row(win, y + 1 + i, x + 2, w - 5, rows[self.top + i])
+        theme.scrollbar(win, y + 1, x + w - 1, body, self.top, body,
+                        len(rows))
+
+    def handle_key(self, app: "App", key) -> bool:
+        last = max(0, self._total - self._body)
+        if key in KEYS_UP:
+            self.top = max(0, self.top - 1)
+        elif key in KEYS_DOWN:
+            self.top = min(last, self.top + 1)
+        elif key in (curses.KEY_PPAGE,):
+            self.top = max(0, self.top - max(1, self._body - 1))
+        elif key in (curses.KEY_NPAGE, ord(" ")):
+            self.top = min(last, self.top + max(1, self._body - 1))
+        elif key == curses.KEY_HOME:
+            self.top = 0
+        elif key == curses.KEY_END:
+            self.top = last
+        else:
+            return False
+        return True
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", "Reqs"), ("3", "Output"), ("4", "Edit"),
+                ("5", "Field"), ("6", "Note"), ("7", "Comment"),
+                ("8", "Move"), ("9", "Done"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return ("e edit  f design field  a note  c comment  m move  d done  "
+                "D redesign  o output  Bksp back")
+
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+
+class LogView(View):
+    """A project's running log -- all of it, or one ticket's -- full size."""
+
+    name = "log"
+
+    def __init__(self, project: Project, ticket: str = "") -> None:
+        self.project = project
+        self.pane = LogPane(ticket)
+        self._body = 1
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    def current_ticket(self, app: "App") -> Optional[Ticket]:
+        return self.project.tickets.get(self.pane.ticket) \
+            if self.pane.ticket else None
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        title = f"Activity {theme.glyph('dot')} {self.project.name}"
+        if self.pane.ticket:
+            title += f" {theme.glyph('dot')} {self.pane.ticket}"
+        if app.events_only:
+            title += " (events only)"
+        window(win, y, x, h, w, title, True,
+               "End follows" if self.pane.top is not None else "following")
+        self._body = h - 2
+        self.pane.draw(app, win, self.project, y + 1, x + 1, h - 2, w - 2,
+                       wrap_lines=True)
+
+    def handle_key(self, app: "App", key) -> bool:
+        return self.pane.handle_key(key, self._body)
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", "Reqs"), ("3", "Board"), ("4", "Events"),
+                ("5", "Start"), ("6", "Pause"), ("7", ""), ("8", "Restart"),
+                ("9", "Plan"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return "v events only / everything  End follow  Bksp back  Esc menu"
+
+
+class RunLogView(View):
+    """The full output of one agent run, read from its log file, following
+    it while the run goes on."""
+
+    name = "runlog"
+    MAX_BYTES = 2 * 1024 * 1024
+
+    def __init__(self, project: Project, ticket_id: str, path: str,
+                 title: str) -> None:
+        self.project = project
+        self.ticket_id = ticket_id
+        self.path = path
+        self.title = title
+        self.top: Optional[int] = None
+        self._lines: List[str] = []
+        self._size = -1
+        self._body = 1
+        self._total = 0
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    def current_ticket(self, app: "App") -> Optional[Ticket]:
+        return self.project.tickets.get(self.ticket_id)
+
+    def _read(self) -> None:
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            self._lines = ["(no output yet)"]
+            return
+        if size == self._size:
+            return
+        self._size = size
+        try:
+            with open(self.path, "rb") as handle:
+                handle.seek(max(0, size - self.MAX_BYTES))
+                text = handle.read().decode("utf-8", "replace")
+        except OSError as exc:
+            self._lines = [f"(could not read: {exc})"]
+            return
+        self._lines = text.split("\n")
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        self._read()
+        window(win, y, x, h, w, self.title, True,
+               "End follows" if self.top is not None else "following")
+        width = max(1, w - 3)
+        rows: List[DocRow] = []
+        for line in self._lines:
+            role = "logtime" if line.startswith("# ") else "logagent"
+            for i in range(0, max(1, len(line)), width):
+                rows.append([(line[i:i + width], role)])
+        body = h - 2
+        self._body = body
+        self._total = len(rows)
+        last = max(0, len(rows) - body)
+        top = last if self.top is None else max(0, min(self.top, last))
+        for i in range(min(body, len(rows) - top)):
+            paint_row(win, y + 1 + i, x + 1, width, rows[top + i])
+        theme.scrollbar(win, y + 1, x + w - 1, body, top, body, len(rows))
+
+    def handle_key(self, app: "App", key) -> bool:
+        last = max(0, self._total - self._body)
+        current = last if self.top is None else self.top
+        if key in KEYS_UP:
+            self.top = max(0, current - 1)
+        elif key in KEYS_DOWN:
+            self.top = min(last, current + 1)
+        elif key == curses.KEY_PPAGE:
+            self.top = max(0, current - max(1, self._body - 1))
+        elif key == curses.KEY_NPAGE:
+            self.top = min(last, current + max(1, self._body - 1))
+        elif key == curses.KEY_HOME:
+            self.top = 0
+        elif key == curses.KEY_END:
+            self.top = None
+        else:
+            return False
+        if self.top is not None and self.top >= last:
+            self.top = None
+        return True
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("2", ""), ("3", ""), ("4", ""), ("5", ""),
+                ("6", ""), ("7", ""), ("8", ""), ("9", ""), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        return "Up/Down PgUp/PgDn scroll  End follow  Bksp back"

@@ -1,0 +1,502 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""Projects on disk: one directory each, under one common root.
+
+Everything about a project stays inside its directory::
+
+    <root>/<project>/
+        project.json          name, key, state, settings, next ticket number
+        requirements.md       what the project is for
+        activity.log          the running log: events and the agents' output
+        tickets/TA-001.json   one file per ticket, design document and all
+        runs/TA-001/          each agent run's prompt, output and final message
+        workspace/            the project's code -- where the agent works
+
+The agent is given ``workspace/`` as its working directory, so the tickets
+and logs sit beside the code rather than in it, out of the agent's way.
+
+Files are written whole and renamed into place, so a crash leaves either the
+old file or the new one, never half of one.  Nothing here locks: the
+workspace's ``lock`` is held by whoever changes a project -- the engine's
+threads and the screen alike.
+"""
+
+from __future__ import annotations
+
+import collections
+import errno
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+from datetime import datetime
+from typing import Deque, Dict, List, NamedTuple, Optional
+
+from . import model
+from .model import Ticket
+from .util import now, stamp
+
+#: How many lines of the activity log are kept in memory for the screen.
+LOG_MEMORY = 4000
+#: When the activity log passes this size it is rotated to activity.log.1.
+LOG_ROTATE_BYTES = 8 * 1024 * 1024
+#: Longest line the activity log keeps from an agent's output.
+LOG_LINE_MAX = 600
+
+LOG_EVENT = "event"      # something dropbuild did or decided
+LOG_AGENT = "agent"      # a line of an agent's output
+LOG_ERROR = "error"      # something went wrong
+LOG_OK = "ok"            # something went right: a ticket advanced
+
+REQUIREMENTS_TEMPLATE = """\
+# {name}
+
+## Purpose
+What is this project for, and who is it for?
+
+## Requirements
+-
+
+## Constraints
+Languages, frameworks, platforms, performance, security.
+
+## Out of scope
+"""
+
+
+class LogLine(NamedTuple):
+    when: float
+    ticket: str
+    kind: str
+    text: str
+
+
+def atomic_write(path: str, text: str) -> None:
+    """Write ``text`` to ``path`` so a crash leaves the old or the new file."""
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    tmp = os.path.join(directory, f".{os.path.basename(path)}.{os.getpid()}"
+                                  f".{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def write_json(path: str, data) -> None:
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def read_json(path: str) -> Optional[dict]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_log_line(line: str) -> Optional[LogLine]:
+    parts = line.rstrip("\n").split("\t", 3)
+    if len(parts) != 4:
+        return None
+    try:
+        when = datetime.strptime(parts[0], "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return None
+    return LogLine(when, parts[1], parts[2], parts[3])
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _clean(text: str) -> str:
+    """A line fit for the tab-separated log and the screen: tabs become
+    spaces, and other control characters -- a bell, a stray escape -- go."""
+    return _CONTROL.sub("", text.replace("\t", "    "))
+
+
+class Project:
+    """One project's directory, loaded."""
+
+    def __init__(self, path: str) -> None:
+        self.path = os.path.abspath(path)
+        self.slug = os.path.basename(self.path)
+        self.name = self.slug
+        self.key = "DB"
+        self.state = model.PAUSED
+        self.created = 0.0
+        self.next_number = 1
+        #: The agent profile this project uses; blank for the default.
+        self.agent = ""
+        #: How many runs at once on this project; 0 for the default.
+        self.parallel = 0
+        self.tickets: Dict[str, Ticket] = {}
+        self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
+        #: Bumped for every line logged, so a view can tell something is new.
+        self.log_seq = 0
+        self._log_lock = threading.Lock()
+        self._log_bytes = 0
+
+    # -- paths ---------------------------------------------------------------
+    @property
+    def project_file(self) -> str:
+        return os.path.join(self.path, "project.json")
+
+    @property
+    def requirements_file(self) -> str:
+        return os.path.join(self.path, "requirements.md")
+
+    @property
+    def tickets_dir(self) -> str:
+        return os.path.join(self.path, "tickets")
+
+    @property
+    def runs_dir(self) -> str:
+        return os.path.join(self.path, "runs")
+
+    @property
+    def workspace_dir(self) -> str:
+        return os.path.join(self.path, "workspace")
+
+    @property
+    def log_file(self) -> str:
+        return os.path.join(self.path, "activity.log")
+
+    def ticket_file(self, ticket_id: str) -> str:
+        return os.path.join(self.tickets_dir, f"{ticket_id}.json")
+
+    def run_dir(self, owner: str) -> str:
+        return os.path.join(self.runs_dir, owner)
+
+    # -- loading and saving --------------------------------------------------
+    @classmethod
+    def exists_at(cls, path: str) -> bool:
+        return os.path.isfile(os.path.join(path, "project.json"))
+
+    def load(self) -> "Project":
+        data = read_json(self.project_file) or {}
+        self.name = str(data.get("name") or self.slug)
+        self.key = str(data.get("key") or model.project_key(self.name))
+        state = data.get("state", model.PAUSED)
+        self.state = state if state in (model.RUNNING, model.PAUSED) \
+            else model.PAUSED
+        self.created = float(data.get("created", 0) or 0)
+        self.next_number = max(1, int(data.get("next_number", 1) or 1))
+        self.agent = str(data.get("agent") or "")
+        try:
+            self.parallel = max(0, int(data.get("parallel", 0) or 0))
+        except (TypeError, ValueError):
+            self.parallel = 0
+        self.load_tickets()
+        self._load_log_tail()
+        return self
+
+    def load_tickets(self) -> None:
+        self.tickets = {}
+        try:
+            names = sorted(os.listdir(self.tickets_dir))
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json") or name.startswith("."):
+                continue
+            data = read_json(os.path.join(self.tickets_dir, name))
+            if not data:
+                continue
+            ticket = Ticket.from_dict(data)
+            if not ticket.id:
+                ticket.id = name[:-5]
+            self.tickets[ticket.id] = ticket
+            # A ticket number at or past next_number -- a file copied in by
+            # hand -- must not be handed out again.
+            self.next_number = max(self.next_number, ticket.number + 1)
+
+    def _load_log_tail(self) -> None:
+        # Under the log's own lock: a run's thread may be logging right now.
+        with self._log_lock:
+            self.log_lines.clear()
+            try:
+                size = os.path.getsize(self.log_file)
+                with open(self.log_file, "rb") as handle:
+                    handle.seek(max(0, size - 1024 * 1024))
+                    chunk = handle.read().decode("utf-8", "replace")
+            except OSError:
+                size, chunk = 0, ""
+            self._log_bytes = size
+            lines = chunk.split("\n")
+            if size > 1024 * 1024:
+                lines = lines[1:]             # the first may be cut in half
+            for line in lines[-LOG_MEMORY:]:
+                parsed = _parse_log_line(line)
+                if parsed is not None:
+                    self.log_lines.append(parsed)
+            self.log_seq += 1
+
+    def save(self) -> None:
+        write_json(self.project_file, {
+            "name": self.name,
+            "key": self.key,
+            "state": self.state,
+            "created": self.created,
+            "next_number": self.next_number,
+            "agent": self.agent,
+            "parallel": self.parallel,
+        })
+
+    def save_ticket(self, ticket: Ticket) -> None:
+        ticket.updated = now()
+        write_json(self.ticket_file(ticket.id), ticket.to_dict())
+
+    # -- requirements --------------------------------------------------------
+    @property
+    def requirements(self) -> str:
+        try:
+            with open(self.requirements_file, encoding="utf-8") as handle:
+                return handle.read()
+        except OSError:
+            return ""
+
+    def set_requirements(self, text: str) -> None:
+        atomic_write(self.requirements_file,
+                     text if text.endswith("\n") or not text else text + "\n")
+
+    def requirements_written(self) -> bool:
+        """Whether the requirements say more than the template does."""
+        text = self.requirements.strip()
+        return bool(text) and text != REQUIREMENTS_TEMPLATE.format(
+            name=self.name).strip()
+
+    # -- the activity log ----------------------------------------------------
+    def log(self, ticket: str, kind: str, text: str) -> None:
+        """Add to the running log, on disk and in memory.
+
+        Safe from any thread.  A line of several lines is logged as several.
+        """
+        when = now()
+        rows = [_clean(part)[:LOG_LINE_MAX] for part in text.split("\n")]
+        rows = [row for row in rows if row.strip()] or [""]
+        with self._log_lock:
+            out = "".join(f"{stamp(when)}\t{ticket or '-'}\t{kind}\t{row}\n"
+                          for row in rows)
+            encoded = out.encode("utf-8")
+            try:
+                if self._log_bytes + len(encoded) > LOG_ROTATE_BYTES:
+                    os.replace(self.log_file, self.log_file + ".1")
+                    self._log_bytes = 0
+            except OSError:
+                pass
+            try:
+                with open(self.log_file, "ab") as handle:
+                    handle.write(encoded)
+                self._log_bytes += len(encoded)
+            except OSError:
+                pass
+            for row in rows:
+                self.log_lines.append(LogLine(when, ticket or "-", kind, row))
+            self.log_seq += 1
+
+    def log_snapshot(self) -> List[LogLine]:
+        with self._log_lock:
+            return list(self.log_lines)
+
+    def last_activity(self) -> float:
+        with self._log_lock:
+            return self.log_lines[-1].when if self.log_lines else self.created
+
+    # -- tickets -------------------------------------------------------------
+    def new_ticket(self, title: str, description: str = "",
+                   priority: str = "normal", actor: str = model.AUTHOR_HUMAN
+                   ) -> Ticket:
+        ticket_id = f"{self.key}-{self.next_number:03d}"
+        while ticket_id in self.tickets or os.path.exists(
+                self.ticket_file(ticket_id)):
+            self.next_number += 1
+            ticket_id = f"{self.key}-{self.next_number:03d}"
+        self.next_number += 1
+        when = now()
+        ticket = Ticket(id=ticket_id, title=title.strip(),
+                        description=description.strip(),
+                        priority=priority if priority in model.PRIORITIES
+                        else "normal",
+                        created=when, updated=when)
+        ticket.history.append({"time": when, "actor": actor, "from": "",
+                               "to": model.BACKLOG, "why": "created"})
+        self.tickets[ticket_id] = ticket
+        self.save_ticket(ticket)
+        self.save()
+        self.log(ticket_id, LOG_EVENT, f"Ticket created by {actor}: "
+                                       f"{ticket.title}")
+        return ticket
+
+    def tickets_in(self, column: str) -> List[Ticket]:
+        return sorted((t for t in self.tickets.values() if t.column == column),
+                      key=Ticket.sort_key)
+
+    def counts(self) -> Dict[str, int]:
+        out = dict.fromkeys(model.COLUMN_KEYS, 0)
+        for ticket in self.tickets.values():
+            out[ticket.column] = out.get(ticket.column, 0) + 1
+        return out
+
+    def move(self, ticket: Ticket, column: str, actor: str,
+             why: str = "") -> None:
+        """Put ``ticket`` in ``column``, with a line in its history and the log."""
+        if column == ticket.column:
+            return
+        before = ticket.column
+        ticket.column = column
+        ticket.history.append({"time": now(), "actor": actor, "from": before,
+                               "to": column, "why": why})
+        self.save_ticket(ticket)
+        kind = LOG_OK if column in (model.REVIEW, model.DONE, model.TESTING) \
+            else LOG_ERROR if column == model.BLOCKED else LOG_EVENT
+        text = (f"Moved {model.column_title(before)} -> "
+                f"{model.column_title(column)} by {actor}")
+        self.log(ticket.id, kind, text + (f": {why}" if why else ""))
+
+    def comment(self, ticket: Ticket, author: str, text: str,
+                stage: str = "") -> None:
+        entry = {"time": now(), "author": author, "text": text.strip()}
+        if stage:
+            entry["stage"] = stage
+        ticket.comments.append(entry)
+        self.save_ticket(ticket)
+        if author == model.AUTHOR_HUMAN:
+            self.log(ticket.id, LOG_EVENT, "Comment added")
+
+    def note(self, ticket: Ticket, text: str) -> None:
+        ticket.notes.append({"time": now(), "text": text.strip()})
+        self.save_ticket(ticket)
+        self.log(ticket.id, LOG_EVENT, "Note added")
+
+
+class InstanceLocked(Exception):
+    """Another dropbuild is already working on this root."""
+
+
+class Workspace:
+    """Every project under one root, and the lock that guards them."""
+
+    LOCK_NAME = ".dropbuild.lock"
+
+    def __init__(self, root: str) -> None:
+        self.root = os.path.abspath(os.path.expanduser(root))
+        self.lock = threading.RLock()
+        self.projects: Dict[str, Project] = {}
+        self._lock_fd: Optional[int] = None
+
+    def acquire(self) -> None:
+        """Claim the root for this process, or raise :class:`InstanceLocked`.
+
+        Two dropbuilds on one root would both run the same tickets.  The
+        claim is an ``flock`` on a file in the root, so it ends with the
+        process however that ends.
+        """
+        import fcntl
+
+        os.makedirs(self.root, exist_ok=True)
+        fd = os.open(os.path.join(self.root, self.LOCK_NAME),
+                     os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise InstanceLocked(self.root) from exc
+            raise
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        self._lock_fd = fd
+
+    def release(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    def load(self) -> "Workspace":
+        os.makedirs(self.root, exist_ok=True)
+        found: Dict[str, Project] = {}
+        for name in sorted(os.listdir(self.root)):
+            path = os.path.join(self.root, name)
+            if name.startswith(".") or not Project.exists_at(path):
+                continue
+            found[name] = Project(path).load()
+        self.projects = found
+        return self
+
+    def sorted_projects(self) -> List[Project]:
+        return sorted(self.projects.values(), key=lambda p: p.name.lower())
+
+    def create_project(self, name: str, key: str = "", requirements: str = "",
+                       git: bool = True) -> Project:
+        """Make a new, empty project directory and return it, loaded."""
+        name = name.strip()
+        slug = model.slugify(name)
+        path = os.path.join(self.root, slug)
+        suffix = 2
+        while os.path.exists(path):
+            path = os.path.join(self.root, f"{slug}-{suffix}")
+            suffix += 1
+        project = Project(path)
+        project.name = name
+        project.key = (key.strip().upper() or model.project_key(name))[:6]
+        project.created = now()
+        project.state = model.PAUSED
+        for directory in (project.tickets_dir, project.runs_dir,
+                          project.workspace_dir):
+            os.makedirs(directory, exist_ok=True)
+        project.set_requirements(requirements or
+                                 REQUIREMENTS_TEMPLATE.format(name=name))
+        project.save()
+        if git:
+            init_git(project.workspace_dir)
+        project.log("", LOG_EVENT, f"Project created in {project.path}")
+        self.projects[project.slug] = project
+        return project
+
+
+def init_git(directory: str) -> bool:
+    """Make ``directory`` a git repository, if git is here; whether it is."""
+    if not shutil.which("git"):
+        return False
+    if os.path.isdir(os.path.join(directory, ".git")):
+        return True
+    try:
+        result = subprocess.run(["git", "init", "-q"], cwd=directory,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def git_commit(directory: str, message: str) -> str:
+    """Commit everything in ``directory``; a short note of what happened."""
+    if not shutil.which("git") or not os.path.isdir(
+            os.path.join(directory, ".git")):
+        return ""
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=directory,
+                              capture_output=True, text=True, timeout=60)
+
+    try:
+        git("add", "-A")
+        if not git("status", "--porcelain").stdout.strip():
+            return "nothing to commit"
+        identity: List[str] = []
+        if not git("config", "user.email").stdout.strip():
+            identity = ["-c", "user.name=dropbuild",
+                        "-c", "user.email=dropbuild@localhost"]
+        result = subprocess.run(["git", *identity, "commit", "-q", "-m",
+                                 message], cwd=directory, capture_output=True,
+                                text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git failed: {exc}"
+    if result.returncode != 0:
+        return "git commit failed: " + (result.stderr.strip()
+                                        or result.stdout.strip())[:200]
+    head = git("rev-parse", "--short", "HEAD").stdout.strip()
+    return f"committed {head}" if head else "committed"

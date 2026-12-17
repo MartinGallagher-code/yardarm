@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""dropbuild's configuration file.
+
+Everything lives in one INI file, created with commented defaults on first
+use::
+
+    ~/.config/dropbuild/config.ini      ($XDG_CONFIG_HOME honoured)
+
+It says where the projects live, which agent does the work and how it is
+run, how many runs go at once, and how the screen looks.  Each project can
+override the agent and its own parallelism in its ``project.json``.
+"""
+
+from __future__ import annotations
+
+import configparser
+import os
+import shlex
+from dataclasses import dataclass, field
+from typing import Dict
+
+DEFAULT_ROOT = "~/dropbuild-projects"
+
+#: The agents dropbuild knows how to run without being told.  A section
+#: ``[agent:<name>]`` in the file overrides one of these or adds another.
+#:
+#: ``command`` is split like a shell line; ``{mode_args}`` there becomes the
+#: read-only or the read-write arguments, whichever the stage needs, and
+#: ``{last_message}``, ``{workspace}``, ``{project}``, ``{ticket}`` and
+#: ``{stage}`` become what they say.  The prompt goes in on standard input.
+BUILTIN_PROFILES: Dict[str, Dict[str, str]] = {
+    "codex": {
+        "command": "codex exec --skip-git-repo-check {mode_args} "
+                   "-o {last_message} -",
+        "read_args": "--sandbox read-only",
+        "write_args": "--sandbox workspace-write",
+        "output": "text",
+    },
+    "claude": {
+        "command": 'claude -p "Carry out the task described on standard '
+                   'input." --output-format stream-json --verbose {mode_args}',
+        "read_args": "--tools Read,Glob,Grep --permission-mode dontAsk",
+        "write_args": "--permission-mode acceptEdits "
+                      "--allowedTools Bash,Read,Edit,Write,Glob,Grep",
+        "output": "claude-stream-json",
+    },
+}
+
+#: The agent used when nothing says otherwise.
+DEFAULT_AGENT = "codex"
+
+#: How an agent's output is read: plain text, or Claude Code's JSON events.
+OUTPUT_KINDS = ("text", "claude-stream-json")
+
+DEFAULT_CONFIG = """\
+; dropbuild configuration.
+
+[workspace]
+; Where the projects live: one directory per project, and everything about a
+; project -- its requirements, tickets, logs and code -- inside it.
+root = ~/dropbuild-projects
+; Commit the project's code with git each time a ticket passes its tests.
+git = yes
+
+[agent]
+; Which agent does the work: codex (the default) or claude, or the name of an
+; [agent:<name>] section of your own.  A project can choose its own.
+use = codex
+; How many agent runs may go at once, across every project.
+max_parallel = 4
+; How many of those may work on one project at once.  They share the
+; project's directory, so more than one at a time can step on each other.
+project_parallel = 2
+; How many times a ticket may fail to build or fail its tests before it is
+; moved to Blocked for a person to look at.
+max_attempts = 3
+; How many tries the design stage gets to fill in every field of a ticket's
+; design document well before the ticket is blocked.
+design_attempts = 3
+; A run that takes longer than this many minutes is stopped and counted as
+; a failure.
+timeout_minutes = 60
+
+; Each agent: the command (split like a shell line), the arguments for
+; stages that only read (design, planning) and for stages that change the
+; code (implementing, testing), and how to read its output.  In the command,
+; {mode_args} becomes one of those argument lists, {last_message} a file the
+; agent writes its final message to, and {workspace}, {project}, {ticket}
+; and {stage} what they say.  The prompt is sent on standard input.
+
+[agent:codex]
+command = codex exec --skip-git-repo-check {mode_args} -o {last_message} -
+read_args = --sandbox read-only
+write_args = --sandbox workspace-write
+output = text
+
+[agent:claude]
+command = claude -p "Carry out the task described on standard input." --output-format stream-json --verbose {mode_args}
+read_args = --tools Read,Glob,Grep --permission-mode dontAsk
+write_args = --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write,Glob,Grep
+output = claude-stream-json
+
+[ui]
+; Colour scheme: turbo (Borland blue), midnight (black ground), mono.
+scheme = turbo
+; Editor for requirements and long text: blank for the built-in one, or a
+; command line such as "vim" or "nano", or "$EDITOR".
+editor =
+"""
+
+
+@dataclass
+class AgentProfile:
+    """How to run one kind of agent."""
+
+    name: str
+    command: str
+    read_args: str = ""
+    write_args: str = ""
+    output: str = "text"
+
+    def argv(self, writes: bool, values: Dict[str, str]) -> list:
+        """The command line for one run.
+
+        ``{mode_args}`` standing alone is replaced by however many arguments
+        the mode's string splits into; every other placeholder is replaced in
+        place, inside whatever argument it appears in.
+        """
+        mode = shlex.split(self.write_args if writes else self.read_args)
+        out: list = []
+        for arg in shlex.split(self.command):
+            if arg == "{mode_args}":
+                out.extend(mode)
+                continue
+            for key, value in values.items():
+                arg = arg.replace("{" + key + "}", value)
+            out.append(arg)
+        return out
+
+
+@dataclass
+class Settings:
+    """Everything the file says, with the defaults filled in."""
+
+    root: str = DEFAULT_ROOT
+    git: bool = True
+    agent: str = DEFAULT_AGENT
+    max_parallel: int = 4
+    project_parallel: int = 2
+    max_attempts: int = 3
+    design_attempts: int = 3
+    timeout_minutes: float = 60.0
+    scheme: str = "turbo"
+    editor: str = ""
+    profiles: Dict[str, AgentProfile] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name, spec in BUILTIN_PROFILES.items():
+            self.profiles.setdefault(name, AgentProfile(name, **spec))
+
+    @property
+    def root_path(self) -> str:
+        return os.path.abspath(os.path.expanduser(self.root))
+
+    def profile(self, name: str | None = None) -> AgentProfile:
+        """The profile called ``name``, or the default one."""
+        return (self.profiles.get(name or "")
+                or self.profiles.get(self.agent)
+                or self.profiles[DEFAULT_AGENT])
+
+
+def config_dir() -> str:
+    base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    return os.path.join(base, "dropbuild")
+
+
+def config_path() -> str:
+    return os.path.join(config_dir(), "config.ini")
+
+
+def ensure_config() -> str:
+    """Create the config file with commented defaults if missing; its path."""
+    path = config_path()
+    if not os.path.exists(path):
+        os.makedirs(config_dir(), mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(DEFAULT_CONFIG)
+    return path
+
+
+def _parser() -> configparser.ConfigParser:
+    # Interpolation off: a command line with a % in it is an ordinary value.
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(config_path(), encoding="utf-8")
+    except (OSError, configparser.Error):
+        pass
+    return parser
+
+
+def _int(parser, section: str, key: str, default: int, low: int = 1) -> int:
+    try:
+        return max(low, parser.getint(section, key, fallback=default))
+    except ValueError:
+        return default
+
+
+def load() -> Settings:
+    """The settings, from the file where it says something and defaults
+    everywhere else.  A broken value falls back rather than failing."""
+    parser = _parser()
+    settings = Settings()
+    settings.root = parser.get("workspace", "root", fallback=DEFAULT_ROOT) \
+        .strip() or DEFAULT_ROOT
+    try:
+        settings.git = parser.getboolean("workspace", "git", fallback=True)
+    except ValueError:
+        settings.git = True
+    settings.agent = parser.get("agent", "use", fallback=DEFAULT_AGENT) \
+        .strip() or DEFAULT_AGENT
+    settings.max_parallel = _int(parser, "agent", "max_parallel", 4)
+    settings.project_parallel = _int(parser, "agent", "project_parallel", 2)
+    settings.max_attempts = _int(parser, "agent", "max_attempts", 3)
+    settings.design_attempts = _int(parser, "agent", "design_attempts", 3)
+    try:
+        settings.timeout_minutes = max(
+            1.0, parser.getfloat("agent", "timeout_minutes", fallback=60.0))
+    except ValueError:
+        settings.timeout_minutes = 60.0
+    settings.scheme = parser.get("ui", "scheme", fallback="turbo").strip() \
+        or "turbo"
+    settings.editor = parser.get("ui", "editor", fallback="").strip()
+    for section in parser.sections():
+        if not section.startswith("agent:"):
+            continue
+        name = section.split(":", 1)[1].strip()
+        if not name:
+            continue
+        base = BUILTIN_PROFILES.get(name, {})
+        command = parser.get(section, "command",
+                             fallback=base.get("command", "")).strip()
+        if not command:
+            continue
+        output = parser.get(section, "output",
+                            fallback=base.get("output", "text")).strip()
+        settings.profiles[name] = AgentProfile(
+            name=name, command=command,
+            read_args=parser.get(section, "read_args",
+                                 fallback=base.get("read_args", "")).strip(),
+            write_args=parser.get(section, "write_args",
+                                  fallback=base.get("write_args", "")).strip(),
+            output=output if output in OUTPUT_KINDS else "text")
+    return settings
+
+
+def save_value(section: str, key: str, value: str) -> bool:
+    """Write one setting back, keeping the rest of the file as it is.
+
+    Rewrites only the line that sets ``key`` within ``section`` (or adds one
+    under the section's header), so the comments in the file survive.
+    """
+    path = ensure_config()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except OSError:
+        return False
+    header = f"[{section}]"
+    current = None
+    insert_at = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if current == header and insert_at is None:
+                insert_at = i
+            current = stripped
+            continue
+        if current == header and "=" in stripped \
+                and not stripped.startswith((";", "#")) \
+                and stripped.split("=", 1)[0].strip() == key:
+            lines[i] = f"{key} = {value}"
+            break
+    else:
+        if current == header and insert_at is None:
+            insert_at = len(lines)
+        if insert_at is None:
+            lines += ["", header, f"{key} = {value}"]
+        else:
+            # Before any blank lines that end the section.
+            while insert_at > 0 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            lines.insert(insert_at, f"{key} = {value}")
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines))
+    except OSError:
+        return False
+    return True

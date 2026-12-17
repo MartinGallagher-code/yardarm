@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The help screen's text: how dropbuild works, and every key."""
+
+from __future__ import annotations
+
+from .dialogs import HelpSection
+
+INTRO = (
+    "dropbuild runs a coding agent (codex by default, or Claude Code) in the "
+    "background against your projects. Each project is a directory with its "
+    "requirements, its tickets and its code. While dropbuild is open, every "
+    "running project's tickets in Backlog, In Process and Testing are worked "
+    "on, several at once: each ticket is first written up as a full design "
+    "document, then built, then tested. Passing tickets wait in Review for "
+    "you; only you move a ticket from Review to Done. A ticket the agent "
+    "cannot finish goes to Blocked with a comment saying why."
+)
+
+SECTIONS = (
+    HelpSection("Everywhere", (
+        ("Esc", "The menu bar (also Alt+letter)."),
+        ("F1  ?", "This help."),
+        ("F10  Ctrl-C", "Quit. Running work stops and is picked up again "
+                        "next time."),
+        ("Bksp  q", "Back to the previous screen."),
+        ("r  F2", "Edit the project's requirements."),
+        ("s  F5", "Start processing the project."),
+        ("p  F6", "Pause processing: stop running work now, or let it "
+                  "finish."),
+        ("R", "Restart from the current state: stop, re-read the project "
+              "from disk, clear retry counts, start again."),
+        ("P", "Plan tickets from the requirements (added to the Backlog)."),
+        ("l", "The project's activity log, full size."),
+        ("v", "Activity: events only, or everything the agents say."),
+    )),
+    HelpSection("Projects", (
+        ("Up/Down", "Choose a project."),
+        ("Enter  F3", "Open its board."),
+        ("n  F7", "New project: a directory under the workspace root."),
+        ("Tab", "Switch between the list and the activity log."),
+        ("F4", "The activity log, full size."),
+        ("F8", "Restart from the current state."),
+        ("F9", "Plan tickets from the requirements."),
+    )),
+    HelpSection("Board", (
+        ("Left/Right Tab", "Move between columns."),
+        ("Up/Down", "Move between tickets."),
+        ("Enter  F3", "Open the ticket."),
+        ("n  F7", "New ticket. Its design document is written for you."),
+        ("e  F4", "Edit the ticket's title, description and priority."),
+        ("c", "Add a comment. In Review or Blocked, you can send it back "
+              "to work in the same step."),
+        ("a", "Add a note: an instruction the agent reads every time."),
+        ("m  F8", "Move the ticket to any column."),
+        ("<  >", "Move the ticket one column left or right."),
+        ("d  F9", "Mark a ticket in Review as Done."),
+        ("+  -", "Raise or lower its priority."),
+        ("D", "Send it back through the design stage."),
+        ("o", "The output of its agent runs."),
+    )),
+    HelpSection("Ticket", (
+        ("Up/Down PgUp/PgDn", "Scroll the ticket."),
+        ("f  F5", "Edit one field of the design document."),
+        ("a  F6", "Add a note."),
+        ("c  F7", "Add a comment."),
+        ("o  F3", "The output of its agent runs, live while one runs."),
+        ("e m d D", "Edit, move, mark done, redesign -- as on the board."),
+    )),
+    HelpSection("Editing text", (
+        ("F2  Ctrl-S", "Save."),
+        ("Esc", "Cancel (asks first if you typed anything)."),
+        ("Ctrl-K", "Cut the whole line."),
+        ("Home/End", "Start or end of the row (also Ctrl-A, Ctrl-E)."),
+    )),
+    HelpSection("The columns", (
+        ("Backlog", "Waiting. The design document is written here first."),
+        ("In Process", "Being built by the agent."),
+        ("Testing", "Being checked against its acceptance criteria. A "
+                    "failure sends it back to In Process."),
+        ("Review", "Passed testing; waiting for you."),
+        ("Blocked", "The agent needs you: read the latest comment."),
+        ("Done", "Finished. Only you put tickets here."),
+    )),
+)
