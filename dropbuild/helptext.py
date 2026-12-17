@@ -32,6 +32,8 @@ SECTIONS = (
               "from disk, clear retry counts, start again."),
         ("P", "Plan tickets from the requirements (added to the Backlog)."),
         ("l", "The project's activity log, full size."),
+        ("W", "Open a file -- a built manual, a PDF, a picture -- in its "
+              "own application ([ui] opener in the settings)."),
         ("v", "Activity: events only, or everything the agents say."),
     )),
     HelpSection("Projects", (

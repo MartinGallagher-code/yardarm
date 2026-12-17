@@ -25,8 +25,9 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 from . import model, theme
 from .model import Ticket
 from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
+from .agent import Usage
 from .util import ago, duration, ljust, plural, rjust, short_time, stamp, \
-    truncate, wrap
+    tokens, truncate, wrap
 
 if TYPE_CHECKING:                                     # pragma: no cover
     from .app import App
@@ -260,13 +261,13 @@ class ProjectsView(View):
         if h < 1:
             return
         counts_w = len(COUNT_COLUMNS) * 5
-        fixed = 10 + counts_w + 9 + 10
+        fixed = 10 + counts_w + 9 + 8 + 10
         name_w = max(8, w - fixed - 1)
         show_last = w - 1 >= name_w + fixed
         head = (ljust(" Project", name_w) + ljust(" State", 10)
                 + "".join(rjust(label, 5) for _, label in COUNT_COLUMNS)
-                + rjust("Agents", 9) + (rjust("Active", 10) if show_last
-                                        else ""))
+                + rjust("Agents", 9) + rjust("Tokens", 8)
+                + (rjust("Active", 10) if show_last else ""))
         theme.paint(win, y, x, head, "panelhead", w - 1)
         body = h - 1
         self._list_h = body
@@ -306,6 +307,9 @@ class ProjectsView(View):
             segs.append((rjust(agents, 9),
                          base if selected else ("busy" if running
                                                 else "paneldim")))
+            used = project.usage().tokens
+            segs.append((rjust(tokens(used) if used else "-", 8),
+                         base if selected else "paneldim"))
             if show_last:
                 segs.append((rjust(ago(project.last_activity()), 10),
                              base if selected else "paneldim"))
@@ -556,7 +560,9 @@ class BoardView(View):
                      (f"  {theme.glyph('dot')}  {ticket.priority} priority  "
                       f"{theme.glyph('dot')}  ", "label"), design,
                      (f"  {theme.glyph('dot')}  attempts {ticket.attempts}/"
-                      f"{app.settings.max_attempts}", "label")])
+                      f"{app.settings.max_attempts}", "label"),
+                     (f"  {theme.glyph('dot')}  "
+                      f"{usage_text(app.settings, ticket)}", "label")])
         rows.append([self._status_line(app, ticket, now)])
         if ticket.comments and h >= 7:
             last = ticket.comments[-1]
@@ -664,6 +670,20 @@ class Document:
                       first=[(theme.glyph("bullet") + " ", role)])
 
 
+def usage_text(settings, ticket: Ticket) -> str:
+    """A ticket's tokens for a line: "1.2M tokens, $3.10", with its cap."""
+    used = ticket.usage
+    text = f"{tokens(used.tokens)} tokens"
+    cap = settings.ticket_tokens
+    if cap:
+        text += f" ({tokens(max(0, used.tokens - ticket.budget_from))} of " \
+                f"{tokens(cap)} cap)"
+    price = settings.price(used)
+    if price:
+        text += f", ${price:.2f}"
+    return text
+
+
 def ticket_document(app: "App", project: Project, ticket: Ticket,
                     width: int) -> List[DocRow]:
     """Everything about a ticket, laid out to read top to bottom."""
@@ -757,7 +777,8 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  f"{event.get('actor', '?')}{why}", "text", 2,
                  first=[(f"{stamp(event.get('time'))}  ", "logtime")])
 
-    doc.heading(f"Runs ({len(ticket.runs)})")
+    doc.heading(f"Runs ({len(ticket.runs)}; "
+                f"{usage_text(app.settings, ticket)})")
     if not ticket.runs:
         doc.para("No agent has worked on this ticket yet.", "textdim")
     for run in reversed(ticket.runs):
@@ -770,10 +791,13 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         if outcome in ("failed", "failed tests", "blocked", "short",
                        "could not start"):
             role = "bad"
+        used = Usage.from_dict(run.get("usage"))
         doc.line((f"  #{run.get('n', '?'):<3}", "cardid"),
                  (f"{run.get('stage', '?'):<10}", "panelbright"),
                  (f"{run.get('agent', ''):<8}", "label"),
                  (f"{stamp(started)}  {took:>7}  ", "textdim"),
+                 (f"{tokens(used.tokens) if used.reported else '-':>6} tok  ",
+                  "textdim"),
                  (outcome, role))
     return doc.rows
 

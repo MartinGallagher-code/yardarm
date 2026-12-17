@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import threading
 from datetime import datetime
-from typing import Deque, Dict, List, NamedTuple, Optional
+from typing import Any, Deque, Dict, List, NamedTuple, Optional
 
 from . import model
 from .model import Ticket
@@ -132,6 +132,8 @@ class Project:
         self.agent = ""
         #: How many runs at once on this project; 0 for the default.
         self.parallel = 0
+        #: Tokens used by runs that belong to no ticket: planning, motifs.
+        self.other_usage: Dict[str, Any] = {}
         self.tickets: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
@@ -210,6 +212,8 @@ class Project:
         self.agent = str(data.get("agent") or "")
         try:
             self.parallel = max(0, int(data.get("parallel", 0) or 0))
+            usage = data.get("other_usage")
+            self.other_usage = usage if isinstance(usage, dict) else {}
         except (TypeError, ValueError):
             self.parallel = 0
         self.load_tickets()
@@ -266,6 +270,7 @@ class Project:
             "next_number": self.next_number,
             "agent": self.agent,
             "parallel": self.parallel,
+            "other_usage": self.other_usage,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:
@@ -356,6 +361,21 @@ class Project:
         self.log(ticket_id, LOG_EVENT, f"Ticket created by {actor}: "
                                        f"{ticket.title}")
         return ticket
+
+    def add_usage(self, usage) -> None:
+        """Count a run that belongs to no ticket."""
+        from .agent import Usage
+        total = Usage.from_dict(self.other_usage) + usage
+        self.other_usage = total.to_dict()
+        self.save()
+
+    def usage(self):
+        """Every token the project's runs used."""
+        from .agent import Usage
+        total = Usage.from_dict(self.other_usage)
+        for ticket in self.tickets.values():
+            total = total + ticket.usage
+        return total
 
     def tickets_in(self, column: str) -> List[Ticket]:
         return sorted((t for t in self.tickets.values() if t.column == column),

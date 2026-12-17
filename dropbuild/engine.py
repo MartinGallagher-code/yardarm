@@ -58,7 +58,7 @@ from .config import Settings
 from .model import Ticket
 from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
                     Workspace, git_commit)
-from .util import plural
+from .util import plural, tokens
 
 #: How often the scheduler looks for work when nothing wakes it sooner.
 TICK_SECONDS = 2.0
@@ -453,6 +453,8 @@ class Engine:
                 ) -> Optional[Callable[[], None]]:
         project = task.project
         if not task.ticket_id:
+            if result.usage.reported:
+                project.add_usage(result.usage)
             if task.stage == model.STAGE_MOTIF:
                 return self._finish_motif(task, result)
             return self._finish_plan(task, result)
@@ -460,6 +462,50 @@ class Engine:
         if ticket is None:
             return None
         ticket.active = None
+        self._record_usage(project, ticket, task, result)
+        after = self._settle(project, ticket, task, result)
+        self._hold_to_cap(project, ticket)
+        return after
+
+    def _record_usage(self, project: Project, ticket: Ticket, task: Task,
+                      result: RunResult) -> None:
+        if not result.usage.reported:
+            return
+        for run in reversed(ticket.runs):
+            if run.get("n") == task.number:
+                run["usage"] = result.usage.to_dict()
+                break
+        price = self.settings.price(result.usage)
+        project.log(ticket.id, LOG_EVENT,
+                    f"Run {task.number} used {tokens(result.usage.tokens)} "
+                    f"tokens" + (f" ({tokens(result.usage.cached)} cached)"
+                                 if result.usage.cached else "")
+                    + (f", ${price:.2f}" if price else "")
+                    + f"; the ticket so far {tokens(ticket.usage.tokens)}")
+
+    def _hold_to_cap(self, project: Project, ticket: Ticket) -> None:
+        """Block a ticket that has used up its tokens: no more runs on it
+        until a person moves it on."""
+        cap = self.settings.ticket_tokens
+        if not cap or ticket.column not in model.WORK_COLUMNS:
+            return
+        spent = ticket.usage.tokens - ticket.budget_from
+        if spent < cap:
+            return
+        ticket.land_on_pass = False
+        project.comment(ticket, model.AUTHOR_SYSTEM,
+                        f"This ticket has used {tokens(spent)} tokens, over "
+                        f"its cap of {tokens(cap)} (ticket_tokens in the "
+                        f"settings). It is held in Blocked so it uses no "
+                        f"more: look at its runs, add a note if it needs "
+                        f"steering, and move it back to carry on with a "
+                        f"fresh allowance.")
+        project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                     f"over its token cap ({tokens(spent)} of {tokens(cap)})")
+
+    def _settle(self, project: Project, ticket: Ticket, task: Task,
+                result: RunResult) -> Optional[Callable[[], None]]:
+        """Act on a ticket's run: move it on, send it back, or retry."""
         if task.discard or result.cancelled:
             self._close_run(ticket, task.number, "stopped")
             project.save_ticket(ticket)
@@ -992,6 +1038,7 @@ class Engine:
             ticket.design_attempts = 0
             ticket.retry_after = 0.0
             ticket.land_on_pass = False
+            ticket.budget_from = ticket.usage.tokens
             why = ""
             if column == model.DONE and ticket.column != model.DONE:
                 column, why = self._land(project, ticket)

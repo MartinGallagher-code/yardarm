@@ -81,6 +81,15 @@ design_attempts = 3
 ; A run that takes longer than this many minutes is stopped and counted as
 ; a failure.
 timeout_minutes = 60
+; The most tokens (read and written, not counting cached reads) one ticket
+; may use before it is moved to Blocked for a person to look at; 0 for no
+; cap.  Moving the ticket on again gives it the same allowance afresh.
+ticket_tokens = 0
+; Dollars per million tokens, to show a price beside the tokens for agents
+; that do not give one (Claude Code gives its own).  0 shows none.  On a
+; subscription the tokens are what count.
+usd_per_million_input = 0
+usd_per_million_output = 0
 
 ; Each agent: the command (split like a shell line), the arguments for
 ; stages that only read (design, planning) and for stages that change the
@@ -107,6 +116,10 @@ scheme = turbo
 ; Editor for requirements and long text: blank for the built-in one, or a
 ; command line such as "vim" or "nano", or "$EDITOR".
 editor =
+; How W opens a file -- a built manual, a PDF, a picture -- in its own
+; application: blank for the system's default (xdg-open, or open on a Mac),
+; or a command line such as "zathura"; the file's path is added at the end.
+opener =
 """
 
 
@@ -151,8 +164,12 @@ class Settings:
     max_attempts: int = 3
     design_attempts: int = 3
     timeout_minutes: float = 60.0
+    ticket_tokens: int = 0
+    usd_per_million_input: float = 0.0
+    usd_per_million_output: float = 0.0
     scheme: str = "turbo"
     editor: str = ""
+    opener: str = ""
     profiles: Dict[str, AgentProfile] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -162,6 +179,14 @@ class Settings:
     @property
     def root_path(self) -> str:
         return os.path.abspath(os.path.expanduser(self.root))
+
+    def price(self, usage) -> float:
+        """What a run's tokens cost: the agent's own price if it gave one,
+        else the configured rates; 0 when neither is known."""
+        if usage.usd:
+            return float(usage.usd)
+        return (usage.input * self.usd_per_million_input
+                + usage.output * self.usd_per_million_output) / 1_000_000
 
     def profile(self, name: str | None = None) -> AgentProfile:
         """The profile called ``name``, or the default one."""
@@ -228,9 +253,17 @@ def load() -> Settings:
             1.0, parser.getfloat("agent", "timeout_minutes", fallback=60.0))
     except ValueError:
         settings.timeout_minutes = 60.0
+    settings.ticket_tokens = _int(parser, "agent", "ticket_tokens", 0, low=0)
+    for key in ("usd_per_million_input", "usd_per_million_output"):
+        try:
+            setattr(settings, key, max(0.0, parser.getfloat(
+                "agent", key, fallback=0.0)))
+        except ValueError:
+            setattr(settings, key, 0.0)
     settings.scheme = parser.get("ui", "scheme", fallback="turbo").strip() \
         or "turbo"
     settings.editor = parser.get("ui", "editor", fallback="").strip()
+    settings.opener = parser.get("ui", "opener", fallback="").strip()
     for section in parser.sections():
         if not section.startswith("agent:"):
             continue

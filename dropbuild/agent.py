@@ -14,6 +14,11 @@ the file named by ``-o`` (``{last_message}`` in the command); Claude Code's
 ``stream-json`` output ends with a ``result`` event that carries it; for any
 other agent it is the tail of the output.
 
+**Tokens** are read from whatever the agent reports (:class:`UsageMeter`):
+Claude Code's ``result`` event, codex's ``turn.completed`` events when it
+writes JSON, or its closing "tokens used" line when it writes text.  An
+agent that reports nothing costs nothing as far as dropbuild can tell.
+
 **Stopping** sends ``SIGTERM`` to the run's whole process group -- the agent
 is started in a session of its own, so the shells and test runners it starts
 go with it -- and ``SIGKILL`` to whatever is left after a short grace.
@@ -29,7 +34,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Deque, List, Optional
 
 #: How long a stopped run has to end before its group is killed outright.
@@ -42,6 +47,133 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]"
 
 def strip_ansi(text: str) -> str:
     return _ANSI.sub("", text)
+
+
+@dataclass
+class Usage:
+    """The tokens one run used, as the agent reported them.
+
+    ``input`` counts the prompt tokens the model read fresh (with what it
+    wrote to a cache), ``cached`` the ones it read back from a cache --
+    many, and far cheaper -- and ``output`` what it wrote.  ``tokens``, the
+    figure caps are held to, is input and output: what each run really
+    adds.  ``usd`` is the agent's own price for the run, when it gives one.
+    """
+
+    input: int = 0
+    output: int = 0
+    cached: int = 0
+    usd: float = 0.0
+    #: The agent gave only a total (codex's text output): it is here.
+    total_only: int = 0
+
+    @property
+    def tokens(self) -> int:
+        return self.input + self.output + self.total_only
+
+    @property
+    def reported(self) -> bool:
+        return bool(self.tokens or self.cached or self.usd)
+
+    def to_dict(self) -> dict:
+        out: dict = {"in": self.input, "out": self.output,
+                     "cached": self.cached, "total": self.tokens}
+        if self.usd:
+            out["usd"] = round(self.usd, 4)
+        return out
+
+    @classmethod
+    def from_dict(cls, data) -> "Usage":
+        if not isinstance(data, dict):
+            return cls()
+
+        def num(key: str) -> int:
+            try:
+                return max(0, int(data.get(key) or 0))
+            except (TypeError, ValueError):
+                return 0
+        usage = cls(input=num("in"), output=num("out"), cached=num("cached"))
+        total = num("total")
+        if total > usage.input + usage.output:
+            usage.total_only = total - usage.input - usage.output
+        try:
+            usage.usd = max(0.0, float(data.get("usd") or 0))
+        except (TypeError, ValueError):
+            usage.usd = 0.0
+        return usage
+
+    def __add__(self, other: "Usage") -> "Usage":
+        return Usage(self.input + other.input, self.output + other.output,
+                     self.cached + other.cached, self.usd + other.usd,
+                     self.total_only + other.total_only)
+
+
+_TOKENS_USED = re.compile(r"^\s*tokens used\b[:\s]*([\d,]*)\s*$", re.I)
+_NUMBER = re.compile(r"^\s*([\d,]+)\s*$")
+
+
+class UsageMeter:
+    """Reads the tokens a run used from its output, line by line."""
+
+    def __init__(self) -> None:
+        self.usage = Usage()
+        self._turns = Usage()
+        self._result: Optional[Usage] = None
+        self._text_total = 0
+        self._expect_number = False
+
+    @staticmethod
+    def _from_counts(counts: dict) -> Usage:
+        def num(*keys: str) -> int:
+            total = 0
+            for key in keys:
+                value = counts.get(key)
+                if isinstance(value, (int, float)) and value > 0:
+                    total += int(value)
+            return total
+        cached = num("cache_read_input_tokens", "cached_input_tokens")
+        fresh = num("input_tokens", "cache_creation_input_tokens")
+        if "cached_input_tokens" in counts:      # codex counts them in input
+            fresh = max(0, fresh - cached)
+        return Usage(input=fresh, output=num("output_tokens"), cached=cached)
+
+    def feed(self, raw: str) -> None:
+        text = raw.strip()
+        if text.startswith("{"):
+            try:
+                event = json.loads(text)
+            except ValueError:
+                event = None
+            if isinstance(event, dict):
+                kind = event.get("type")
+                counts = event.get("usage")
+                if kind == "result" and isinstance(counts, dict):
+                    self._result = self._from_counts(counts)
+                    cost = event.get("total_cost_usd")
+                    if isinstance(cost, (int, float)):
+                        self._result.usd = float(cost)
+                elif kind == "turn.completed" and isinstance(counts, dict):
+                    self._turns = self._turns + self._from_counts(counts)
+                return
+        if self._expect_number:
+            self._expect_number = False
+            number = _NUMBER.match(text)
+            if number:
+                self._text_total = int(number.group(1).replace(",", ""))
+                return
+        match = _TOKENS_USED.match(text)
+        if match:
+            if match.group(1):
+                self._text_total = int(match.group(1).replace(",", ""))
+            else:
+                self._expect_number = True
+
+    def result(self) -> Usage:
+        if self._result is not None:
+            return self._result
+        if self._turns.reported:
+            return self._turns
+        return Usage(total_only=self._text_total)
 
 
 @dataclass
@@ -58,6 +190,8 @@ class RunResult:
     error: str = ""
     #: The agent reported a failure of its own (Claude Code's ``is_error``).
     agent_error: bool = False
+    #: The tokens it used, as far as it said.
+    usage: Usage = field(default_factory=Usage)
 
     @property
     def ok(self) -> bool:
@@ -260,6 +394,7 @@ class AgentRun:
             timer.start()
             stream = ClaudeStream() if self.output == "claude-stream-json" \
                 else None
+            meter = UsageMeter()
             try:
                 assert proc.stdout is not None
                 for raw in iter(proc.stdout.readline, b""):
@@ -267,6 +402,7 @@ class AgentRun:
                         .rstrip("\r\n")
                     log.write(text + "\n")
                     log.flush()
+                    meter.feed(text)
                     shown = stream.lines(text) if stream else [text]
                     for line in shown:
                         line = line.rstrip()
@@ -281,7 +417,8 @@ class AgentRun:
         tail = "\n".join(self._tail)
         result = RunResult(exit_code=code, tail=tail,
                            cancelled=self._cancelled and not self._timed_out,
-                           timed_out=self._timed_out)
+                           timed_out=self._timed_out,
+                           usage=meter.result())
         if stream is not None and stream.got_result:
             result.final = stream.final
             result.agent_error = stream.is_error

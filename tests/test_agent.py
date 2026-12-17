@@ -162,3 +162,33 @@ def test_run_result_wording():
 
 def test_strip_ansi():
     assert strip_ansi("\x1b[31mred\x1b[0m \x1b]0;title\x07x") == "red x"
+
+
+def test_tokens_are_read_from_what_each_agent_reports():
+    from dropbuild.agent import Usage, UsageMeter
+    # Claude Code: its result event, with the cache counted apart.
+    meter = UsageMeter()
+    meter.feed('{"type": "assistant", "message": {"usage": '
+               '{"input_tokens": 99999}}}')
+    meter.feed('{"type": "result", "usage": {"input_tokens": 10, '
+               '"cache_creation_input_tokens": 100, '
+               '"cache_read_input_tokens": 5000, "output_tokens": 50}, '
+               '"total_cost_usd": 0.12}')
+    usage = meter.result()
+    assert (usage.input, usage.output, usage.cached, usage.tokens) == \
+        (110, 50, 5000, 160)
+    assert usage.usd == 0.12
+    # codex --json: every turn, its cached input taken out of the input.
+    meter = UsageMeter()
+    for _ in range(2):
+        meter.feed('{"type": "turn.completed", "usage": {"input_tokens": '
+                   '1000, "cached_input_tokens": 800, "output_tokens": 20}}')
+    assert meter.result() == Usage(input=400, output=40, cached=1600)
+    # codex's text: "tokens used", the number on its own line after.
+    meter = UsageMeter()
+    for line in ("All done.", "tokens used", "12,345"):
+        meter.feed(line)
+    assert meter.result().tokens == 12345
+    # Nothing said, nothing counted; and the record round-trips.
+    assert not UsageMeter().result().reported
+    assert Usage.from_dict(usage.to_dict()) == usage

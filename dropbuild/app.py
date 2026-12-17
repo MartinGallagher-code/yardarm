@@ -76,6 +76,8 @@ MENUS: List[dict] = [
         {"label": "Open ~b~oard", "name": "board", "key": "Enter"},
         {"label": "~R~equirements...", "name": "requirements", "key": "F2"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"label": "~O~pen a file in its app...", "name": "open_file",
+         "key": "W"},
         {"sep": True},
         {"label": "~S~tart processing", "name": "start", "key": "F5"},
         {"label": "~P~ause processing...", "name": "pause", "key": "F6"},
@@ -137,7 +139,7 @@ MENUS: List[dict] = [
 NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
-                 "manual_check", "manual_refresh"}
+                 "manual_check", "manual_refresh", "open_file"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -167,7 +169,7 @@ LETTERS: Dict[str, str] = {
     "<": "left", ",": "left", ">": "right", ".": "right", "d": "done",
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
-    "b": "board",
+    "b": "board", "W": "open_file",
 }
 
 
@@ -180,6 +182,35 @@ def menu_layout() -> List[tuple]:
         spans.append((col, width))
         col += width
     return spans
+
+
+#: What W offers to open: documents, pages and pictures, newest first.
+OPENABLE = (".pdf", ".html", ".htm", ".epub", ".svg", ".png", ".jpg",
+            ".jpeg", ".gif", ".webp", ".md", ".txt", ".csv", ".docx",
+            ".xlsx", ".pptx", ".odt")
+#: Folders W never looks in.
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
+             ".tox", ".mypy_cache", ".pytest_cache", "worktrees"}
+#: The most files W lists.
+OPEN_LIMIT = 200
+
+
+def openable_files(root: str) -> List[str]:
+    """The documents, pages and pictures under ``root``, newest first."""
+    out = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS
+                   and not d.startswith(".")]
+        for name in files:
+            if name.lower().endswith(OPENABLE):
+                path = os.path.join(folder, name)
+                try:
+                    out.append((os.path.getmtime(path), path))
+                except OSError:
+                    continue
+        if len(out) > OPEN_LIMIT * 5:
+            break
+    return [path for _, path in sorted(out, reverse=True)]
 
 
 class App:
@@ -434,6 +465,7 @@ class App:
             "manual_build": self.a_manual_build,
             "manual_check": self.a_manual_check,
             "manual_refresh": self.a_manual_refresh,
+            "open_file": self.a_open_file,
         }
 
     def act(self, name: str) -> None:
@@ -571,6 +603,66 @@ class App:
         return text if text is not None and text != before else None
 
     # -- the system menu -----------------------------------------------------------
+    # -- opening files in their own applications ------------------------------
+    def opener(self) -> List[str]:
+        """The command that opens a file in its application."""
+        configured = self.settings.opener or os.environ.get(
+            "DROPBUILD_OPENER", "")
+        if configured:
+            return shlex.split(os.path.expandvars(configured))
+        return ["open"] if sys.platform == "darwin" else ["xdg-open"]
+
+    def open_path(self, path: str) -> bool:
+        """Open ``path`` with its application, in the background; whether it
+        could be started."""
+        argv = self.opener() + [path]
+        try:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True, close_fds=True)
+        except OSError as exc:
+            dialogs.message(self.stdscr, "Open a file",
+                            f"Could not run {argv[0]}: {exc.strerror or exc}"
+                            f"\n\nSet [ui] opener in the settings file to "
+                            f"the program that should open files.",
+                            error=True)
+            return False
+        self.say(f"Opening {os.path.basename(path)} with "
+                 f"{os.path.basename(argv[0])}.")
+        return True
+
+    def a_open_file(self) -> None:
+        project = self.project()
+        assert project is not None
+        ticket = self.ticket()
+        places = []
+        if ticket is not None and os.path.isdir(
+                project.worktree_dir(ticket.id)):
+            places.append((f"{ticket.id}: ", project.worktree_dir(ticket.id)))
+        places += [("build: ", project.builds_dir),
+                   ("", project.workspace_dir)]
+        found: List[tuple] = []
+        seen = set()
+        for prefix, root in places:
+            for path in openable_files(root):
+                real = os.path.realpath(path)
+                if real in seen:
+                    continue
+                seen.add(real)
+                found.append((prefix + os.path.relpath(path, root), path))
+        if not found:
+            self.say("No documents, pictures or pages in this project yet "
+                     "(Manual > Build the book makes one).")
+            return
+        found = found[:OPEN_LIMIT]
+        choice = dialogs.menu(
+            self.stdscr, "Open a file in its app",
+            [truncate(label, 70) for label, _ in found],
+            text=f"Opened with {' '.join(self.opener())}; newest first.")
+        if choice is not None:
+            self.open_path(found[choice][1])
+
     def a_about(self) -> None:
         dialogs.message(self.stdscr, "About dropbuild", "\n".join([
             f"dropbuild {__version__}",
@@ -853,13 +945,15 @@ class App:
             return
         out = os.path.join(project.builds_dir, f"{project.slug}-manual.html")
         path, problems = manual.build_html(project.manual_dir, out)
-        text = (f"The book is built:\n{path}\n\nOpen it in a browser; "
-                f"print it to PDF for a paper copy.")
+        text = (f"The book is built:\n{path}\n\nPrint it from the browser "
+                f"for a PDF.")
         if problems:
             text += (f"\n\nThe check finds "
                      f"{plural(len(problems), 'problem')}; "
                      f"Manual > Check lists them.")
-        dialogs.message(self.stdscr, "Build the book", text)
+        if dialogs.confirm(self.stdscr, "Build the book",
+                           text + "\n\nOpen it now?", default_yes=True):
+            self.open_path(path)
 
     def a_manual_check(self) -> None:
         project = self.project()

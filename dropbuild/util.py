@@ -45,6 +45,17 @@ def typed_char(key: int | str) -> str | None:
     return None
 
 
+def tokens(count: int) -> str:
+    """A token count short enough for a card: 950, 12k, 1.4M."""
+    if count < 1000:
+        return str(count)
+    if count < 100_000:
+        return f"{count / 1000:.1f}k".replace(".0k", "k")
+    if count < 1_000_000:
+        return f"{count // 1000}k"
+    return f"{count / 1_000_000:.1f}M".replace(".0M", "M")
+
+
 def truncate(text: str, width: int) -> str:
     """Truncate ``text`` to ``width`` columns, marking a cut with ``~``."""
     if width <= 0:

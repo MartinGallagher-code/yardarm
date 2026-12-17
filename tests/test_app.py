@@ -673,13 +673,17 @@ def test_a_manual_is_started_checked_and_built(app, monkeypatch):
     assert manual.load_motif(project.manual_dir).key == "rack-room"
     assert manual.load_book(project.manual_dir)["author"] == "Martin"
     assert any(t.is_docs for t in project.tickets.values())
-    scripted = ScriptedDialogs(monkeypatch)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[True])
     app.act("manual_check")
     assert "no chapters" in scripted.seen[-1][2]
+    opened = []
+    monkeypatch.setattr(app, "open_path", opened.append)
     app.act("manual_build")
     built = os.path.join(project.builds_dir, f"{project.slug}-manual.html")
     assert os.path.exists(built)
-    assert built in scripted.seen[-1][2]
+    assert built in scripted.seen[-1][2] and "Open it now?" in \
+        scripted.seen[-1][2]
+    assert opened == [built]
 
 
 def test_describing_a_motif_asks_an_agent(app, monkeypatch):
@@ -692,3 +696,39 @@ def test_describing_a_motif_asks_an_agent(app, monkeypatch):
     app.act("manual_start")
     assert calls == ["old maps"]
     assert not app.engine.has_manual(project)
+
+
+def test_w_opens_a_file_with_its_app(app, monkeypatch, tmp_path):
+    project = project_with_board(app)
+    docs = os.path.join(project.workspace_dir, "docs")
+    os.makedirs(docs)
+    for name in ("guide.pdf", "notes.txt", "code.py"):
+        open(os.path.join(docs, name), "w").close()
+    os.makedirs(os.path.join(project.workspace_dir, ".git", "x"))
+    open(os.path.join(project.workspace_dir, ".git", "x", "hidden.pdf"),
+         "w").close()
+    launched = []
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            launched.append((argv, kwargs.get("start_new_session")))
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", FakePopen)
+    app.settings.opener = "my-viewer --new"
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    app.handle_key(ord("W"))
+    menu = scripted.seen[0]
+    assert sorted(menu[2]) == ["docs/guide.pdf", "docs/notes.txt"]
+    assert "my-viewer --new" in menu[3]
+    argv, detached = launched[0]
+    assert argv[:2] == ["my-viewer", "--new"] and detached
+    assert argv[2].endswith(menu[2][0])
+
+
+def test_the_opener_defaults_to_the_system_one(app, monkeypatch):
+    monkeypatch.delenv("DROPBUILD_OPENER", raising=False)
+    app.settings.opener = ""
+    monkeypatch.setattr(app_module.sys, "platform", "linux")
+    assert app.opener() == ["xdg-open"]
+    monkeypatch.setattr(app_module.sys, "platform", "darwin")
+    assert app.opener() == ["open"]

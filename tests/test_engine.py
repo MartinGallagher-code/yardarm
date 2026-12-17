@@ -832,3 +832,39 @@ def test_start_up_tidies_what_a_crash_left(ws, settings, script):
     assert gone.id in heads                       # unmerged: kept
     assert f"kept dropbuild/{gone.id}" in text
     assert "stale lock" in text
+
+
+def test_a_ticket_over_its_token_cap_is_held(ws, engine, script, settings):
+    settings.ticket_tokens = 25000
+    settings.usd_per_million_input = 1.0
+    settings.usd_per_million_output = 10.0
+    script.add("design", {"final": json.dumps(good_design()),
+                          "lines": ["thinking", "tokens used", "20,000"]})
+    script.add("implement", {"final": "DROPBUILD-RESULT: DONE",
+                             "lines": ["tokens used: 9,000"]})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    assert ticket.usage.tokens == 29000
+    assert "over its cap" in ticket.comments[-1]["text"]
+    assert [r.get("usage", {}).get("total") for r in ticket.runs] == \
+        [20000, 9000]
+    assert project.usage().tokens == 29000
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "used 20k tokens" in log
+    # A person moving it on gives it a fresh allowance.
+    engine.move_ticket(project, ticket, model.TESTING)
+    assert ticket.budget_from == 29000
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+
+def test_planning_tokens_count_for_the_project(ws, engine, script):
+    script.add("plan", {"final": json.dumps({"tickets": [
+        {"title": "One", "description": "x"}]}),
+        "lines": ["tokens used", "1,500"]})
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert project.usage().tokens == 1500
+    assert Project(project.path).load().usage().tokens == 1500

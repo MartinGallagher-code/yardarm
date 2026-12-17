@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Tokens: every run's, read from what Claude Code and codex report, in the
+  log, on the ticket and per project; an optional cap per ticket
+  (`ticket_tokens`) that holds a ticket in Blocked once it is spent, and an
+  optional price beside the tokens.
+- W opens a project's documents, pages and pictures in their own
+  applications (`[ui] opener`, else the system's default); building the
+  manual offers to open the book.
 - A ticket is only merged as it was tested: if the workspace moved on since
   it passed, Done brings its branch up to date and tests it again first,
   merging it the moment it passes and nothing if it fails.

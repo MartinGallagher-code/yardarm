@@ -234,6 +234,38 @@ python -m dropbuild.manual build ~/dropbuild-projects/todo-app/workspace/manual 
 The text is CC BY-SA 4.0 unless `book.json`'s `licence` says otherwise
 (CC BY 4.0, CC BY-NC-SA 4.0 or CC0 1.0).
 
+## Tokens
+
+Every run's tokens are counted from what its agent reports: Claude Code's
+closing `result` event, codex's `turn.completed` events when it writes
+JSON, or the "tokens used" line it ends its text with. A run's tokens are
+what it read fresh and what it wrote; what it read back from a cache is
+counted apart, since it is many and cheap. The activity log gives each
+run's, the board's ticket panel and the ticket's page give the ticket's,
+and the projects screen has a Tokens column for each project, planning and
+motif runs included.
+
+`ticket_tokens` in `[agent]` caps the tokens one ticket may use. A ticket
+that goes over it after a run is moved to Blocked with a comment saying
+so, and starts no more runs; moving it on gives it the same allowance
+again, counted from there. A run is never stopped partway, so a ticket can
+end a little over its cap.
+
+Tokens are what an agent reports on any plan. A price is shown beside them
+when there is one: Claude Code's own, or `usd_per_million_input` and
+`usd_per_million_output` in `[agent]` for agents that give none.
+
+## Opening files
+
+**W** (Project → Open a file in its app) lists the project's documents,
+pages and pictures -- PDFs, HTML, EPUB, SVG and other images, Markdown,
+text, office files -- newest first: the selected ticket's worktree first,
+then the built manual, then the workspace. The one chosen opens in its own
+application, in the background: the system's default (`xdg-open`, or
+`open` on a Mac) unless `[ui] opener` in the settings names another, with
+the file's path added at the end. Building the manual offers to open the
+book the same way.
+
 ## Agents
 
 Each run gets a prompt on standard input. Design and planning runs are
@@ -279,6 +311,9 @@ project_parallel = 2
 max_attempts = 3
 design_attempts = 3
 timeout_minutes = 60
+ticket_tokens = 0
+usd_per_million_input = 0
+usd_per_million_output = 0
 
 [agent:codex]
 command = codex exec --skip-git-repo-check {mode_args} -o {last_message} -
@@ -288,6 +323,7 @@ write_args = --sandbox workspace-write
 [ui]
 scheme = turbo
 editor =
+opener =
 ```
 
 - `use`: the default agent. A project can choose its own.
@@ -298,9 +334,14 @@ editor =
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
+- `ticket_tokens`: the most tokens one ticket may use before it is held in
+  Blocked; 0 for no cap (below, "Tokens").
+- `usd_per_million_input`, `usd_per_million_output`: a price to show
+  beside the tokens of agents that give none; 0 shows none.
 - `scheme`: `turbo`, `midnight` or `mono`.
 - `editor`: blank for the built-in editor, or a command such as `vim`,
   `nano` or `$EDITOR`.
+- `opener`: what W opens files with; blank for the system's default.
 
 Any `[agent:NAME]` section adds an agent. `{mode_args}` becomes
 `read_args` or `write_args`. `{last_message}`, `{workspace}` (the

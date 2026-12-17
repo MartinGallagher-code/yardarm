@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from .agent import Usage
 
 # ---------------------------------------------------------------------------
 # The board's columns
@@ -300,6 +303,18 @@ class Ticket:
     #: moved on since it was tested: it is being re-tested on top of the
     #: workspace, and is merged and put in Done the moment it passes.
     land_on_pass: bool = False
+    #: The ticket's tokens when a person last moved it: the cap on tokens
+    #: per ticket counts from here, so moving it back gives it a fresh go.
+    budget_from: int = 0
+
+    @property
+    def usage(self) -> "Usage":
+        """Every token its runs used, as the agents reported them."""
+        from .agent import Usage
+        total = Usage()
+        for run in self.runs:
+            total = total + Usage.from_dict(run.get("usage"))
+        return total
 
     @property
     def is_docs(self) -> bool:
@@ -340,6 +355,7 @@ class Ticket:
             "active": self.active,
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
+            "budget_from": self.budget_from,
         }
 
     @classmethod
@@ -371,6 +387,10 @@ class Ticket:
         kind = data.get("kind", KIND_CODE)
         ticket.kind = kind if kind in KINDS else KIND_CODE
         ticket.land_on_pass = bool(data.get("land_on_pass", False))
+        try:
+            ticket.budget_from = max(0, int(data.get("budget_from", 0) or 0))
+        except (TypeError, ValueError):
+            ticket.budget_from = 0
         return ticket
 
 
