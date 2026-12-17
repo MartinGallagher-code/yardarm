@@ -1,0 +1,504 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The engine, end to end: real runs of a stub agent, real files on disk."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+
+import pytest
+
+from dropbuild import model
+from dropbuild.engine import Engine, backoff
+from dropbuild.store import LOG_ERROR, Project, Workspace
+
+from support import good_design, stub_profile, wait_for
+
+
+def settle(engine: Engine, timeout: float = 20.0) -> None:
+    """Wait until no run is going."""
+    wait_for(lambda: not engine.tasks, timeout, "the runs to finish")
+
+
+def drive(engine: Engine, until, steps: int = 30) -> None:
+    """Tick and settle until ``until()`` holds, clearing back-offs."""
+    for _ in range(steps):
+        if until():
+            return
+        with engine.lock:
+            for project in engine.ws.projects.values():
+                for ticket in project.tickets.values():
+                    ticket.retry_after = 0.0
+            engine.problem_until = 0.0
+        engine.tick()
+        settle(engine)
+    assert until(), "the board never reached the state wanted"
+
+
+def make(ws: Workspace, name: str = "Todo app",
+         requirements: str = "A todo app with lists and due dates.\n"
+         ) -> Project:
+    with ws.lock:
+        return ws.create_project(name, requirements=requirements, git=False)
+
+
+def started(engine: Engine, project: Project) -> Project:
+    engine.start_project(project)
+    return project
+
+
+# ---------------------------------------------------------------------------
+# The happy path
+# ---------------------------------------------------------------------------
+
+def test_a_ticket_goes_from_backlog_to_review(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates", "Each todo gets a date.")
+    started(engine, project)
+
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+    assert ticket.design_complete
+    assert ticket.design_problems == []
+    assert not model.design_problems(ticket.design)
+    stages = [run["stage"] for run in ticket.runs]
+    assert stages == ["design", "implement", "test"]
+    assert [run["outcome"] for run in ticket.runs] == \
+        ["complete", "done", "passed"]
+    assert ticket.active is None
+    # The implement run worked in the project's workspace.
+    assert os.path.exists(os.path.join(project.workspace_dir, "built.txt"))
+    # The design ran read-only, the build and the test could write.
+    calls = script.calls()
+    assert [c["stage"] for c in calls] == stages
+    assert calls[0]["argv"] == ["--read-only"]
+    assert calls[1]["argv"] == ["--write"]
+    assert calls[2]["argv"] == ["--write"]
+    assert all(c["cwd"] == project.workspace_dir for c in calls)
+    # The implement prompt carried the design and the requirements.
+    assert "A todo app with lists and due dates." in calls[1]["prompt"]
+    assert "DROPBUILD-RESULT" in calls[1]["prompt"]
+    # Everything about the run stayed inside the project's directory.
+    run_dir = project.run_dir(ticket.id)
+    names = sorted(os.listdir(run_dir))
+    assert "01-design.prompt.md" in names
+    assert "02-implement.log" in names
+    assert "03-test.result.md" in names
+    # The agents' summaries became comments.
+    authors = [c["author"] for c in ticket.comments]
+    assert model.AUTHOR_AGENT in authors
+    # And the history says how it travelled.
+    columns = [h.get("to") for h in ticket.history if h.get("to")]
+    assert columns[-3:] == [model.IN_PROCESS, model.TESTING, model.REVIEW]
+
+
+def test_review_waits_for_a_person(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    runs = len(ticket.runs)
+    for _ in range(3):
+        engine.tick()
+        settle(engine)
+    assert ticket.column == model.REVIEW
+    assert len(ticket.runs) == runs
+    engine.move_ticket(project, ticket, model.DONE)
+    assert ticket.column == model.DONE
+    assert ticket.history[-1]["actor"] == model.AUTHOR_HUMAN
+
+
+def test_tickets_are_saved_and_read_back(ws, engine, script, settings):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates", "Each todo gets a date.")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    again = Project(project.path).load()
+    copy = again.tickets[ticket.id]
+    assert copy.to_dict() == ticket.to_dict()
+    assert again.state == model.RUNNING
+    assert again.requirements.startswith("A todo app")
+
+
+def test_a_paused_project_starts_nothing(ws, engine, script):
+    project = make(ws)
+    project.new_ticket("Add due dates")
+    engine.tick()
+    settle(engine)
+    assert script.calls() == []
+
+
+def test_parallel_limits(ws, engine, script, settings):
+    settings.project_parallel = 2
+    project = make(ws)
+    for n in range(4):
+        project.new_ticket(f"Ticket {n}")
+    script.add("design", *[{"final": json.dumps(good_design()), "sleep": 1}
+                           for _ in range(4)])
+    started(engine, project)
+    engine.tick()
+    assert len(engine.tasks_for(project)) == 2
+    project.parallel = 3
+    engine.tick()
+    assert len(engine.tasks_for(project)) == 3
+    settings.max_parallel = 3
+    other = make(ws, "Other")
+    other.new_ticket("Something")
+    started(engine, other)
+    engine.tick()
+    assert engine.tasks_for(other) == []
+    assert engine.status() == "Agents 3/3"
+    settle(engine)
+
+
+def test_high_priority_goes_first(ws, engine, script, settings):
+    settings.project_parallel = 1
+    project = make(ws)
+    low = project.new_ticket("Low one", priority="low")
+    high = project.new_ticket("High one", priority="high")
+    started(engine, project)
+    engine.tick()
+    assert engine.task_for(project, high.id) is not None
+    assert engine.task_for(project, low.id) is None
+    settle(engine)
+
+
+# ---------------------------------------------------------------------------
+# The design document
+# ---------------------------------------------------------------------------
+
+def test_a_thin_design_is_sent_back_then_blocked(ws, engine, script,
+                                                 settings):
+    settings.design_attempts = 2
+    thin = {"summary": "Too short.", "goals": ["one"]}
+    script.add("design", json.dumps(thin), json.dumps(thin))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+
+    engine.tick()
+    settle(engine)
+    assert ticket.design_status == model.DESIGN_PENDING
+    assert ticket.design_attempts == 1
+    assert ticket.design_problems
+    assert ticket.column == model.BACKLOG
+    assert ticket.runs[-1]["outcome"] == "short"
+
+    engine.tick()
+    settle(engine)
+    # The second try was told what fell short.
+    prompt = script.calls()[1]["prompt"]
+    assert "What still falls short" in prompt
+    assert "Too short." in prompt
+    assert ticket.column == model.BLOCKED
+    assert "still incomplete" in ticket.comments[-1]["text"]
+
+
+def test_design_fields_are_merged_over_attempts(ws, engine, script):
+    first = good_design()
+    first["risks"] = []
+    second = {"risks": good_design()["risks"]}
+    script.add("design", json.dumps(first), json.dumps(second))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_complete)
+    assert ticket.design["summary"] == first["summary"]
+    assert ticket.design["risks"] == second["risks"]
+    assert ticket.column == model.BACKLOG
+
+
+def test_a_design_question_blocks_the_ticket(ws, engine, script):
+    answer = dict(good_design(), blocking_question="SQLite or Postgres?")
+    script.add("design", json.dumps(answer))
+    project = make(ws)
+    ticket = project.new_ticket("Add storage")
+    started(engine, project)
+    engine.tick()
+    settle(engine)
+    assert ticket.column == model.BLOCKED
+    assert "SQLite or Postgres?" in ticket.comments[-1]["text"]
+
+
+def test_a_design_with_no_json_counts_as_short(ws, engine, script):
+    script.add("design", "I could not decide.")
+    project = make(ws)
+    ticket = project.new_ticket("Add storage")
+    started(engine, project)
+    engine.tick()
+    settle(engine)
+    assert ticket.design_attempts == 1
+    assert ticket.runs[-1]["outcome"] == "failed"
+
+
+def test_redesign_and_editing_a_field(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_complete)
+    engine.pause_project(project, stop_running=True)
+    problems = engine.set_design_field(project, ticket, "goals", "- one")
+    assert problems and not ticket.design_complete
+    assert ticket.design["goals"] == ["one"]
+    problems = engine.set_design_field(
+        project, ticket, "goals", "\n".join(good_design()["goals"]))
+    assert problems == [] and ticket.design_complete
+    engine.redesign(project, ticket)
+    assert not ticket.design_complete
+    assert ticket.design_problems
+
+
+# ---------------------------------------------------------------------------
+# Building and testing
+# ---------------------------------------------------------------------------
+
+def test_an_agent_that_needs_help_blocks(ws, engine, script):
+    script.add("implement", "Looked around.\nDROPBUILD-RESULT: BLOCKED: "
+                            "which payment provider?")
+    project = make(ws)
+    ticket = project.new_ticket("Take payments")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    # The reason leads, so the board can show it in one line.
+    assert ticket.comments[-1]["text"].startswith(
+        "Blocked: which payment provider?")
+    assert "Looked around." in ticket.comments[-1]["text"]
+    assert ticket.runs[-1]["outcome"] == "blocked"
+
+
+def test_a_failed_test_goes_back_to_in_process(ws, engine, script):
+    script.add("test", "Checked.\nDROPBUILD-RESULT: FAIL: the date is wrong")
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert "the date is wrong" in ticket.comments[-1]["text"]
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [run["stage"] for run in ticket.runs]
+    assert stages == ["design", "implement", "test", "implement", "test"]
+    # The second build was told why the first failed.
+    implement_prompts = [c["prompt"] for c in script.calls()
+                         if c["stage"] == "implement"]
+    assert "the date is wrong" in implement_prompts[1]
+
+
+def test_failing_runs_back_off_then_block(ws, engine, script, settings):
+    settings.max_attempts = 2
+    crash = {"final": "boom", "exit": 3, "no_file": True}
+    script.add("implement", crash, crash)
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.retry_after > time.time()
+    # Backing off: the next tick leaves it alone.
+    engine.tick()
+    assert engine.task_for(project, ticket.id) is None
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    assert ticket.attempts == 2
+    assert "exit" in ticket.comments[-1]["text"].lower() or \
+        "boom" in ticket.comments[-1]["text"]
+
+
+def test_a_clean_exit_without_a_verdict_counts_as_done(ws, engine, script):
+    script.add("implement", "Did it, forgot the line.")
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.TESTING)
+
+
+def test_backoff_grows_and_stops_growing():
+    assert backoff(1) == 30
+    assert backoff(2) == 60
+    assert backoff(10) == 600
+
+
+def test_a_missing_agent_holds_everything(ws, engine, script, settings):
+    from dropbuild.config import AgentProfile
+    settings.profiles["ghost"] = AgentProfile(
+        "ghost", "dropbuild-no-such-agent-here {mode_args}")
+    settings.agent = "ghost"
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    settle(engine)
+    assert "ghost could not start" in engine.status()
+    assert ticket.column == model.BACKLOG
+    assert ticket.attempts == 0
+    assert ticket.runs[-1]["outcome"] == "could not start"
+    assert any(line.kind == LOG_ERROR for line in project.log_snapshot())
+    engine.tick()
+    assert engine.tasks == {}
+
+
+def test_a_project_can_use_its_own_agent(ws, engine, script, settings):
+    settings.profiles["other"] = stub_profile("other")
+    settings.agent = "codex"
+    project = make(ws)
+    project.agent = "other"
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    assert engine.task_for(project, ticket.id).agent == "other"
+    settle(engine)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_a_passing_ticket_is_committed(ws, engine, script, settings):
+    settings.git = True
+    with ws.lock:
+        project = ws.create_project("Todo", git=True)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    wait_for(lambda: any("git:" in line.text
+                         for line in project.log_snapshot()),
+             what="the commit")
+    import subprocess
+    log = subprocess.run(["git", "log", "--format=%s"],
+                         cwd=project.workspace_dir, capture_output=True,
+                         text=True).stdout
+    assert f"{ticket.id}: Add due dates" in log
+
+
+# ---------------------------------------------------------------------------
+# What a person does
+# ---------------------------------------------------------------------------
+
+def test_pause_can_stop_the_running_work(ws, engine, script):
+    script.add("design", {"final": json.dumps(good_design()), "sleep": 30})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    wait_for(lambda: os.path.exists(script.path + ".calls"),
+             what="the run to start")
+    stopped = engine.pause_project(project, stop_running=True)
+    assert stopped == 1
+    settle(engine)
+    assert ticket.runs[-1]["outcome"] == "stopped"
+    assert ticket.active is None
+    assert ticket.column == model.BACKLOG
+    assert project.state == model.PAUSED
+    engine.tick()
+    assert engine.tasks == {}
+
+
+def test_pause_can_let_the_work_finish(ws, engine, script):
+    script.add("design", {"final": json.dumps(good_design()), "sleep": 1})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    assert engine.pause_project(project, stop_running=False) == 0
+    settle(engine)
+    assert ticket.design_complete
+    engine.tick()
+    assert engine.tasks == {}
+
+
+def test_moving_a_ticket_stops_its_run(ws, engine, script):
+    script.add("design", {"final": json.dumps(good_design()), "sleep": 30})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    engine.pause_project(project, stop_running=False)
+    engine.move_ticket(project, ticket, model.BLOCKED)
+    settle(engine)
+    assert ticket.column == model.BLOCKED
+    assert ticket.runs[-1]["outcome"] == "stopped"
+
+
+def test_restart_clears_counts_and_starts(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    ticket.attempts = 2
+    ticket.retry_after = time.time() + 999
+    ticket.active = {"stage": "design", "run": 1}
+    ticket.runs.append({"n": 1, "stage": "design", "ended": None,
+                        "outcome": "running"})
+    project.save_ticket(ticket)
+    engine.restart_project(project)
+    fresh = project.tickets[ticket.id]
+    assert fresh.attempts == 0
+    assert fresh.retry_after == 0.0
+    assert fresh.active is None
+    assert fresh.runs[-1]["outcome"] == "stopped"
+    assert project.state == model.RUNNING
+    engine.tick()
+    assert engine.task_for(project, ticket.id) is not None
+    settle(engine)
+
+
+def test_recover_clears_runs_a_crash_left(ws, settings, script):
+    with ws.lock:
+        project = ws.create_project("Todo", git=False)
+    ticket = project.new_ticket("Add due dates")
+    ticket.active = {"stage": "implement", "run": 1}
+    ticket.runs.append({"n": 1, "stage": "implement", "ended": None,
+                        "outcome": "running"})
+    project.save_ticket(ticket)
+    eng = Engine(ws, settings)
+    eng.recover()
+    assert ticket.active is None
+    assert ticket.runs[-1]["outcome"] == "interrupted"
+
+
+def test_plan_adds_tickets_once(ws, engine, script):
+    project = make(ws)
+    project.new_ticket("Write the first feature")
+    assert engine.plan(project)
+    assert engine.planning(project)
+    assert not engine.plan(project)
+    settle(engine)
+    titles = sorted(t.title for t in project.tickets.values())
+    assert titles == ["Set up the project skeleton",
+                      "Write the first feature"]
+    planned = [t for t in project.tickets.values()
+               if t.title == "Set up the project skeleton"][0]
+    assert planned.priority == "high"
+    assert planned.column == model.BACKLOG
+    assert script.calls()[0]["argv"] == ["--read-only"]
+
+
+def test_plan_that_says_nothing(ws, engine, script):
+    script.add("plan", "No idea.")
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert project.tickets == {}
+    assert "produced nothing" in project.log_snapshot()[-1].text
+
+
+def test_shutdown_stops_runs(ws, settings, script):
+    script.add("design", {"final": "x", "sleep": 30})
+    eng = Engine(ws, settings)
+    with ws.lock:
+        project = ws.create_project("Todo", git=False)
+    ticket = project.new_ticket("Add due dates")
+    eng.start()
+    eng.start_project(project)
+    wait_for(lambda: eng.tasks, what="a run")
+    eng.shutdown(grace=10)
+    assert eng.tasks == {}
+    assert ticket.runs[-1]["outcome"] == "stopped"
+
+
+def test_edit_and_priority(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    engine.edit_ticket(project, ticket, " New title ", "New words", "high")
+    assert (ticket.title, ticket.description, ticket.priority) == \
+        ("New title", "New words", "high")
+    engine.set_priority(project, ticket, "low")
+    assert ticket.priority == "low"
+    engine.set_priority(project, ticket, "nonsense")
+    assert ticket.priority == "low"

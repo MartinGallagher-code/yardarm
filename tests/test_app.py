@@ -1,0 +1,662 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""The application: what the keys and the menus do, and what the screen
+shows.  Only the dialogs and the terminal are stand-ins."""
+
+from __future__ import annotations
+
+import curses
+import os
+import shlex
+import sys
+
+import pytest
+
+from dropbuild import app as app_module
+from dropbuild import config, model, theme
+from dropbuild.app import App, FKEYS, LETTERS, MENUS, main
+from dropbuild.views import (BoardView, LogView, ProjectsView, RunLogView,
+                             TicketView)
+
+from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
+                     with_curses_screen)
+
+
+@pytest.fixture
+def app(ws, engine, settings):
+    return App(StubScreen(), ws, engine, settings)
+
+
+def project_with_board(app, name="Todo app"):
+    with app.ws.lock:
+        project = app.ws.create_project(name, requirements="A todo app.\n",
+                                        git=False)
+    app.views[0].select(app, project)
+    app.views.append(BoardView(project))
+    return project
+
+
+def ticket_in(project, column, title="A ticket", **fields):
+    ticket = project.new_ticket(title)
+    for key, value in fields.items():
+        setattr(ticket, key, value)
+    if column != model.BACKLOG:
+        project.move(ticket, column, model.AUTHOR_SYSTEM)
+    project.save_ticket(ticket)
+    return ticket
+
+
+def key(app, *keys):
+    for k in keys:
+        app.handle_key(ord(k) if isinstance(k, str) else k)
+
+
+# ---------------------------------------------------------------------------
+# The wiring
+# ---------------------------------------------------------------------------
+
+def test_every_named_action_exists(app):
+    actions = app.actions()
+    for entry in MENUS:
+        for item in entry["items"]:
+            if "name" in item:
+                assert item["name"] in actions, item
+    for keys in FKEYS.values():
+        for name in keys.values():
+            assert name in actions, name
+    for name in LETTERS.values():
+        assert name in actions, name
+
+
+def test_menu_hotkeys_are_unique_within_a_menu():
+    from dropbuild import theme as th
+    bar = [th.hotkey_letter(entry["label"]) for entry in MENUS]
+    assert len([b for b in bar if b]) == len({b for b in bar if b})
+    for entry in MENUS:
+        letters = [th.hotkey_letter(item["label"])
+                   for item in entry["items"] if not item.get("sep")]
+        assert all(letters), entry["name"]
+        assert len(letters) == len(set(letters)), entry["name"]
+
+
+def test_fkeys_match_each_views_keybar(app, ws):
+    with ws.lock:
+        project = ws.create_project("P", git=False)
+    ticket = project.new_ticket("T")
+    for view in (ProjectsView(), BoardView(project),
+                 TicketView(project, ticket.id), LogView(project)):
+        labels = dict(view.keybar(app))
+        for number, action in FKEYS[view.name].items():
+            assert labels.get(str(number)), (view.name, number, action)
+
+
+# ---------------------------------------------------------------------------
+# Projects
+# ---------------------------------------------------------------------------
+
+def test_new_project(app, monkeypatch, ws):
+    script = ScriptedDialogs(monkeypatch, prompt=["Todo app", ...],
+                             menu=[0], edit=["# Todo\nLists and dates.\n"])
+    key(app, "n")
+    project = ws.sorted_projects()[0]
+    assert project.name == "Todo app"
+    assert project.key == "TA"
+    assert os.path.isdir(project.path)
+    assert project.requirements == "# Todo\nLists and dates.\n"
+    assert isinstance(app.view, BoardView) and app.view.project is project
+    assert "created" in app.message
+    assert script.kinds() == ["prompt", "prompt", "menu", "edit"]
+
+
+def test_new_project_with_another_agent_and_key(app, monkeypatch, ws,
+                                                settings):
+    settings.profiles["zzz"] = settings.profiles["stub"]
+    # The default first, then the rest by name: stub, claude, codex, zzz.
+    ScriptedDialogs(monkeypatch, prompt=["Billing", "b-1!"], menu=[3],
+                    edit=[None])
+    app.act("new_project")
+    project = ws.sorted_projects()[0]
+    assert project.key == "B1"
+    assert project.agent == "zzz"
+    assert not project.requirements_written()
+
+
+@pytest.mark.parametrize("answers", [[None], ["  "], ["Name", None]])
+def test_new_project_given_up(app, monkeypatch, ws, answers):
+    ScriptedDialogs(monkeypatch, prompt=answers)
+    app.act("new_project")
+    assert ws.projects == {}
+
+
+def test_actions_need_something_to_act_on(app, monkeypatch):
+    ScriptedDialogs(monkeypatch)
+    key(app, "s")
+    assert "Choose a project first" in app.message
+    project_with_board(app)
+    key(app, "c")
+    assert "No ticket here" in app.message
+
+
+def test_start_pause_restart(app, monkeypatch, script):
+    project = project_with_board(app)
+    key(app, "s")
+    assert project.state == model.RUNNING
+    key(app, "s")
+    assert "already running" in app.message
+    ScriptedDialogs(monkeypatch, confirm=[True])
+    key(app, "p")
+    assert project.state == model.PAUSED
+    key(app, "p")
+    assert "already paused" in app.message
+    key(app, "R")
+    assert project.state == model.RUNNING
+
+
+def test_pause_asks_about_running_work(app, monkeypatch, engine, script):
+    script.add("design", {"final": "x", "sleep": 30})
+    project = project_with_board(app)
+    project.new_ticket("Slow one")
+    engine.start_project(project)
+    engine.tick()
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    app.act("pause")
+    assert "1 run stopped" in app.message
+    assert "Pause Todo app" in scripted.seen[0][1]
+    engine.shutdown(grace=5)
+
+
+def test_restart_can_be_refused(app, monkeypatch):
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch, confirm=[False])
+    app.act("restart")
+    assert project.state == model.PAUSED
+
+
+def test_plan(app, monkeypatch, engine, script):
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch)
+    key(app, "P")
+    assert engine.planning(project)
+    key(app, "P")
+    assert "already going" in app.message
+    engine.shutdown(grace=10)
+
+
+def test_plan_warns_about_empty_requirements(app, monkeypatch, ws, engine):
+    with ws.lock:
+        project = ws.create_project("Empty", git=False)
+    app.views[0].select(app, project)
+    ScriptedDialogs(monkeypatch, confirm=[False])
+    app.act("plan")
+    assert not engine.planning(project)
+
+
+def test_requirements_in_the_built_in_editor(app, monkeypatch):
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch, edit=["New requirements.\n"])
+    key(app, "r")
+    assert project.requirements == "New requirements.\n"
+    ScriptedDialogs(monkeypatch, edit=[None])
+    key(app, "r")
+    assert project.requirements == "New requirements.\n"
+
+
+def test_requirements_in_an_outside_editor(app, monkeypatch, settings):
+    project = project_with_board(app)
+    for name in ("def_prog_mode", "endwin", "reset_prog_mode", "curs_set"):
+        monkeypatch.setattr(curses, name, lambda *a: None)
+    settings.editor = shlex.join(
+        [sys.executable, "-c",
+         "import sys; open(sys.argv[1], 'a').write('More.\\n')"])
+    app.act("requirements")
+    assert project.requirements == "A todo app.\nMore.\n"
+    assert "saved" in app.message
+    settings.editor = "dropbuild-no-such-editor"
+    scripted = ScriptedDialogs(monkeypatch)
+    app.act("requirements")
+    assert scripted.messages()[0][1] == "Editor"
+
+
+def test_agent_and_parallel(app, monkeypatch, settings):
+    settings.profiles["zzz"] = settings.profiles["stub"]
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch, menu=[3], prompt=["3"])
+    app.act("agent")
+    assert project.agent == "zzz"
+    app.act("parallel")
+    assert project.parallel == 3
+    ScriptedDialogs(monkeypatch, menu=[0], prompt=["many"])
+    app.act("agent")
+    assert project.agent == ""
+    app.act("parallel")
+    assert "not a number" in app.message
+    assert project.parallel == 3
+
+
+def test_projects_list_moves_and_opens(app, ws):
+    with ws.lock:
+        ws.create_project("Alpha", git=False)
+        ws.create_project("Beta", git=False)
+    view = app.view
+    assert view.current_project(app).name == "Alpha"
+    key(app, curses.KEY_DOWN)
+    assert view.current_project(app).name == "Beta"
+    key(app, curses.KEY_DOWN)
+    assert view.current_project(app).name == "Alpha"
+    key(app, 10)
+    assert isinstance(app.view, BoardView)
+    assert app.view.project.name == "Alpha"
+    key(app, curses.KEY_BACKSPACE)
+    assert isinstance(app.view, ProjectsView)
+    key(app, "l")
+    assert isinstance(app.view, LogView)
+    key(app, "q")
+    key(app, 9)
+    assert view.focus == "log"
+
+
+# ---------------------------------------------------------------------------
+# Tickets
+# ---------------------------------------------------------------------------
+
+def test_new_ticket(app, monkeypatch):
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch, prompt=["Add due dates"],
+                    edit=["Each todo gets a date."], menu=[1])
+    key(app, "n")
+    ticket = project.tickets["TA-001"]
+    assert ticket.title == "Add due dates"
+    assert ticket.description == "Each todo gets a date."
+    assert ticket.priority == "high"
+    assert ticket.column == model.BACKLOG
+    assert app.ticket() is ticket
+    assert "once you start the project" in app.message
+
+
+def test_new_ticket_without_a_description(app, monkeypatch):
+    project = project_with_board(app)
+    ScriptedDialogs(monkeypatch, prompt=["One"], edit=[None],
+                    confirm=[True], menu=[None])
+    app.act("new_ticket")
+    assert project.tickets["TA-001"].description == ""
+    assert project.tickets["TA-001"].priority == "normal"
+    ScriptedDialogs(monkeypatch, prompt=["Two"], edit=[None],
+                    confirm=[False])
+    app.act("new_ticket")
+    assert len(project.tickets) == 1
+
+
+def test_edit_ticket(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG, "Old")
+    ScriptedDialogs(monkeypatch, prompt=["New"], edit=[None], menu=[0])
+    key(app, "e")
+    assert ticket.title == "New"
+    assert ticket.priority == "high"
+
+
+def test_notes_and_comments(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    ScriptedDialogs(monkeypatch, edit=["Use SQLite.", "Looks good.", "  "])
+    key(app, "a", "c", "c")
+    assert [n["text"] for n in ticket.notes] == ["Use SQLite."]
+    assert [c["text"] for c in ticket.comments] == ["Looks good."]
+    assert ticket.comments[0]["author"] == model.AUTHOR_HUMAN
+
+
+def test_a_comment_on_review_can_send_it_back(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW)
+    app.view.select(ticket.id)
+    scripted = ScriptedDialogs(monkeypatch, edit=["The date format is off."],
+                               menu=[1])
+    app.act("comment")
+    assert ticket.column == model.IN_PROCESS
+    assert "Review" in scripted.seen[-1][3]
+    assert app.ticket() is ticket
+
+
+def test_move_shift_and_done(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.TESTING)
+    app.view.select(ticket.id)
+    ScriptedDialogs(monkeypatch, menu=[3, None])
+    key(app, "m")
+    assert ticket.column == model.REVIEW
+    assert app.ticket() is ticket
+    key(app, "m")
+    assert ticket.column == model.REVIEW
+    key(app, "d")
+    assert ticket.column == model.DONE
+    key(app, "d")
+    assert "Only a ticket in Review" in app.message
+    key(app, ">")
+    assert ticket.column == model.DONE
+    key(app, "<", ",")
+    assert ticket.column == model.REVIEW
+    app.handle_key(curses.KEY_SLEFT)
+    assert ticket.column == model.TESTING
+    app.handle_key(curses.KEY_SRIGHT)
+    assert ticket.column == model.REVIEW
+    assert ticket.history[-1]["actor"] == model.AUTHOR_HUMAN
+
+
+def test_moving_a_running_ticket_asks(app, monkeypatch, engine, script):
+    script.add("design", {"final": "x", "sleep": 30})
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    engine.start_project(project)
+    engine.tick()
+    app.view.select(ticket.id)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    key(app, ">")
+    assert ticket.column == model.BACKLOG
+    assert "designing" in scripted.seen[0][2]
+    key(app, ">")
+    assert ticket.column == model.IN_PROCESS
+    engine.pause_project(project, stop_running=True)
+    engine.shutdown(grace=5)
+
+
+def test_priority(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    key(app, "+")
+    assert ticket.priority == "high"
+    key(app, "+")
+    assert ticket.priority == "high"
+    key(app, "-", "-")
+    assert ticket.priority == "low"
+    ScriptedDialogs(monkeypatch, menu=[1])
+    app.act("priority")
+    assert ticket.priority == "normal"
+
+
+def test_design_field(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    goals = [spec.key for spec in model.DESIGN_FIELDS].index("goals")
+    scripted = ScriptedDialogs(monkeypatch, menu=[goals],
+                               edit=["- one\n- two"])
+    key(app, "f")
+    assert ticket.design["goals"] == ["one", "two"]
+    assert "gap" in app.message
+    # Fill everything in by hand, the list fields as lines of "- ".
+    design = good_design()
+    for index, spec in enumerate(model.DESIGN_FIELDS):
+        value = design[spec.key]
+        text = "\n".join(f"- {v}" for v in value) \
+            if isinstance(value, list) else value
+        scripted = ScriptedDialogs(monkeypatch, menu=[index], edit=[text])
+        app.act("design_field")
+    assert ticket.design_complete
+    assert "complete" in app.message
+    # The menu marks each field done or not.
+    scripted = ScriptedDialogs(monkeypatch, menu=[None])
+    app.act("design_field")
+    assert all(label.startswith(theme.glyph("check"))
+               for label in scripted.seen[0][2])
+
+
+def test_redesign(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, design=good_design(),
+                       design_status=model.DESIGN_COMPLETE)
+    app.view.select(ticket.id)
+    ScriptedDialogs(monkeypatch, confirm=[False, True])
+    key(app, "D")
+    assert ticket.design_complete
+    key(app, "D")
+    assert not ticket.design_complete
+    assert "back in the Backlog" in app.message
+
+
+def test_ticket_view_and_output(app, monkeypatch, engine, script):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    ScriptedDialogs(monkeypatch)
+    key(app, "o")
+    assert "No agent has worked" in app.message
+    engine.start_project(project)
+    engine.tick()
+    engine.shutdown(grace=10)
+    key(app, 10)
+    assert isinstance(app.view, TicketView)
+    key(app, 10)
+    assert isinstance(app.view, TicketView)
+    key(app, "o")
+    assert isinstance(app.view, RunLogView)
+    assert app.view.path.endswith("01-design.log")
+    key(app, curses.KEY_BACKSPACE, curses.KEY_BACKSPACE)
+    assert isinstance(app.view, BoardView)
+    assert app.ticket() is ticket
+
+
+def test_choosing_among_runs(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    ticket.runs = [{"n": 1, "stage": "design", "log": "runs/a.log"},
+                   {"n": 2, "stage": "implement", "log": "runs/b.log"}]
+    ScriptedDialogs(monkeypatch, menu=[1, None])
+    app.act("output")
+    assert app.view.path.endswith("a.log")
+    app.act("back")
+    app.act("output")
+    assert isinstance(app.view, BoardView)
+
+
+def test_views_and_navigation(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    key(app, "v")
+    assert app.events_only
+    key(app, "v")
+    assert not app.events_only
+    app.act("ticket_log")
+    assert isinstance(app.view, LogView) and app.ticket() is ticket
+    app.act("log")
+    assert isinstance(app.view, LogView)
+    app.act("board")
+    assert isinstance(app.view, BoardView) and len(app.views) == 2
+    app.act("projects")
+    assert len(app.views) == 1
+    app.act("back")
+    assert len(app.views) == 1
+    app.act("board")
+    app.act("board")
+    assert len(app.views) == 2
+
+
+def test_fkeys_and_quit(app, monkeypatch, engine, script):
+    scripted = ScriptedDialogs(monkeypatch)
+    app.handle_key(curses.KEY_F1)
+    assert scripted.seen[-1][0] == "help"
+    app.handle_key(curses.KEY_F10)
+    assert not app.running
+    app.running = True
+    app.handle_key(3)
+    assert not app.running
+
+
+def test_quitting_with_runs_going_asks(app, monkeypatch, engine, script):
+    script.add("design", {"final": "x", "sleep": 30})
+    project = project_with_board(app)
+    project.new_ticket("Slow")
+    engine.start_project(project)
+    engine.tick()
+    ScriptedDialogs(monkeypatch, confirm=[False, True])
+    app.act("quit")
+    assert app.running
+    app.act("quit")
+    assert not app.running
+    engine.shutdown(grace=5)
+
+
+def test_colours_and_settings(app, monkeypatch, settings):
+    config.ensure_config()
+    scripted = ScriptedDialogs(monkeypatch,
+                               menu=[theme.names().index("midnight")])
+    app.act("colours")
+    assert settings.scheme == "midnight"
+    assert config.load().scheme == "midnight"
+    path = config.config_path()
+    text = open(path, encoding="utf-8").read().replace(
+        "max_parallel = 4", "max_parallel = 7")
+    root = settings.root
+    scripted = ScriptedDialogs(monkeypatch, edit=[text])
+    app.act("settings")
+    assert settings.max_parallel == 7
+    assert settings.root == root
+    assert "reloaded" in app.message
+    assert scripted.kinds() == ["edit"]
+    app.act("about")
+
+
+def test_the_menu_bar(app, monkeypatch):
+    project_with_board(app)
+    monkeypatch.setattr(app, "draw", lambda: None)
+    scripted = ScriptedDialogs(monkeypatch, dropdown=[
+        app_module.dialogs.NEXT_MENU, app_module.dialogs.PREVIOUS_MENU,
+        "events_only"])
+    app.stdscr.keys = []
+    app.handle_key(27)
+    assert app.events_only
+    first, second, third = (entry[1] for entry in scripted.seen)
+    # On a board with no ticket, the Ticket menu's ticket actions are off.
+    assert any(item.get("name") == "comment" and item.get("disabled")
+               for item in second)
+    assert app._open_menu is None
+    # Esc then a letter opens that menu.
+    scripted = ScriptedDialogs(monkeypatch, dropdown=[None])
+    app.stdscr.keys = [ord("v")]
+    app.handle_key(27)
+    assert scripted.seen[0][2] == app_module.menu_layout()[3][0]
+
+
+# ---------------------------------------------------------------------------
+# On a real screen
+# ---------------------------------------------------------------------------
+
+def draw(app, view=None, keys=()):
+    """The screen, drawn once, then again after ``keys``."""
+    def run(stdscr):
+        app.stdscr = stdscr
+        if view is not None:
+            app.views.append(view)
+        app.draw()
+        for k in keys:
+            app.handle_key(k)
+        app.draw()
+        return screen_text(stdscr)
+    return with_curses_screen(36, 120, run)
+
+
+def test_the_screen_with_no_projects(app):
+    text = draw(app)
+    lines = text.split("\n")
+    assert "Project" in lines[0] and "Ticket" in lines[0]
+    assert "Projects (0)" in text
+    assert "1Help" in lines[-1] and "10Quit" in lines[-1]
+    assert "Agents 0/4" in lines[-2]
+
+
+def test_the_screen_with_a_board(app, ws, engine, script):
+    project = project_with_board(app)
+    a = ticket_in(project, model.REVIEW, "Ready to look at")
+    ticket_in(project, model.BLOCKED, "Stuck on something", priority="high")
+    ticket_in(project, model.DONE, "Finished work")
+    app.views[-1] = BoardView(project)
+    text = draw(app)
+    for words in ("Backlog", "In Process", "Testing", "Review 1",
+                  "Blocked 1", "Done 1", "Ready to look at", "help",
+                  a.id):
+        assert words in text, words
+    # The board opens on the first column with cards in it.
+    assert app.ticket() is a
+    app.views.pop()
+    text = draw(app)
+    assert "Todo app" in text and "Paused" in text
+
+
+def test_the_screen_of_a_ticket(app, ws):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG, "Add due dates",
+                       description="Each todo gets a date.")
+    project.comment(ticket, model.AUTHOR_HUMAN, "Keep it simple.")
+    project.note(ticket, "Use ISO dates.")
+    text = draw(app, TicketView(project, ticket.id))
+    for words in ("Add due dates", "Each todo gets a date.",
+                  "Design document", "Summary is empty"):
+        assert words in text, words
+    app.views.pop()
+    text = draw(app, TicketView(project, ticket.id), keys=[curses.KEY_END])
+    for words in ("Keep it simple.", "Use ISO dates.", "History"):
+        assert words in text, words
+
+
+def test_the_screen_of_the_logs(app, ws, tmp_path):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG)
+    log = tmp_path / "run.log"
+    log.write_text("# started\nhello from the agent\n")
+    text = draw(app, LogView(project))
+    assert "Ticket created by you" in text
+    text = draw(app, RunLogView(project, ticket.id, str(log), "the run"))
+    assert "hello from the agent" in text
+    assert "the run" in text
+
+
+def test_a_terminal_too_small(app):
+    def run(stdscr):
+        app.stdscr = stdscr
+        app.draw()
+        return screen_text(stdscr)
+    assert "too small" in with_curses_screen(8, 30, run)
+
+
+def test_the_loop_runs_until_quit(app, monkeypatch):
+    def run(stdscr):
+        app.stdscr = stdscr
+        script = ScriptedDialogs(monkeypatch)
+        keys = iter([-1, curses.KEY_RESIZE, curses.KEY_F10])
+        monkeypatch.setattr(app_module, "read_key", lambda win: next(keys))
+        app.run()
+        return script
+    with_curses_screen(30, 100, run)
+    assert not app.running
+
+
+# ---------------------------------------------------------------------------
+# Starting up
+# ---------------------------------------------------------------------------
+
+def test_main_version(capsys):
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    assert "dropbuild" in capsys.readouterr().out
+
+
+def test_main_refuses_a_second_copy(ws, capsys):
+    assert main(["--root", ws.root]) == 1
+    assert "already running" in capsys.readouterr().err
+
+
+def test_main_refuses_an_unknown_agent(tmp_path):
+    with pytest.raises(SystemExit):
+        main(["--root", str(tmp_path), "--agent", "nobody"])
+
+
+def test_main_starts_and_stops(tmp_path, monkeypatch):
+    seen = {}
+
+    def wrapper(fn, workspace, engine, settings):
+        seen["root"] = workspace.root
+        seen["agent"] = settings.agent
+
+    monkeypatch.setattr(curses, "wrapper", wrapper)
+    root = tmp_path / "projects"
+    assert main(["--root", str(root), "--agent", "claude"]) == 0
+    assert seen == {"root": str(root), "agent": "claude"}
+    # The lock was given back.
+    assert main(["--root", str(root)]) == 0

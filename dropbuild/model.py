@@ -1,0 +1,368 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Martin J. Gallagher
+"""What a project and a ticket are, and what a ticket's design document needs.
+
+Nothing here touches the disk or a terminal: :mod:`dropbuild.store` saves
+these, :mod:`dropbuild.engine` moves them along, :mod:`dropbuild.app` shows
+them.
+
+**The board.**  A ticket is always in one of six columns.  The system moves
+tickets Backlog -> In Process -> Testing -> Review, or to Blocked when it
+needs a person; only a person moves a ticket from Review to Done, and a
+person may move any ticket anywhere.
+
+**The design document.**  Every ticket is written up as a design document
+before anyone builds it: the fields in :data:`DESIGN_FIELDS`, each with a
+bar it has to clear (:func:`design_problems`).  The design stage has the
+agent fill them in, and keeps sending it back to the fields that fall short
+until every one of them clears its bar.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+# ---------------------------------------------------------------------------
+# The board's columns
+# ---------------------------------------------------------------------------
+
+BACKLOG = "backlog"
+IN_PROCESS = "in_process"
+TESTING = "testing"
+REVIEW = "review"
+BLOCKED = "blocked"
+DONE = "done"
+
+#: The columns, left to right, with their titles.
+COLUMNS: List[Tuple[str, str]] = [
+    (BACKLOG, "Backlog"),
+    (IN_PROCESS, "In Process"),
+    (TESTING, "Testing"),
+    (REVIEW, "Review"),
+    (BLOCKED, "Blocked"),
+    (DONE, "Done"),
+]
+COLUMN_KEYS = [key for key, _ in COLUMNS]
+COLUMN_TITLES = dict(COLUMNS)
+
+#: The columns the system works on by itself: a ticket in one of these, in a
+#: project that is running, gets worked on.
+WORK_COLUMNS = (BACKLOG, IN_PROCESS, TESTING)
+
+#: The columns that wait for a person.
+HUMAN_COLUMNS = (REVIEW, BLOCKED)
+
+PRIORITIES = ("high", "normal", "low")
+PRIORITY_ORDER = {name: index for index, name in enumerate(PRIORITIES)}
+
+# Project states.
+RUNNING = "running"
+PAUSED = "paused"
+
+# Design states.
+DESIGN_PENDING = "pending"        # not written yet, or sent back for more
+DESIGN_COMPLETE = "complete"      # every field clears its bar
+
+# The stages of work an agent run can be.
+STAGE_DESIGN = "design"
+STAGE_IMPLEMENT = "implement"
+STAGE_TEST = "test"
+STAGE_PLAN = "plan"
+
+STAGE_VERBS = {
+    STAGE_DESIGN: "designing",
+    STAGE_IMPLEMENT: "implementing",
+    STAGE_TEST: "testing",
+    STAGE_PLAN: "planning",
+}
+
+# Who wrote a comment.
+AUTHOR_HUMAN = "you"
+AUTHOR_AGENT = "agent"
+AUTHOR_SYSTEM = "dropbuild"
+
+
+def column_title(key: str) -> str:
+    return COLUMN_TITLES.get(key, key)
+
+
+# ---------------------------------------------------------------------------
+# The design document
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """One field of a ticket's design document and the bar it must clear.
+
+    ``kind`` is ``text`` (prose) or ``list`` (separate items).  A text field
+    needs ``min_chars``; a list needs ``min_items`` items of ``item_chars``
+    each.  ``none_ok`` lets a list say "None" -- dependencies may truly be
+    none -- and ``required`` False leaves a field optional.
+    """
+
+    key: str
+    title: str
+    kind: str
+    guidance: str
+    min_chars: int = 0
+    min_items: int = 0
+    item_chars: int = 0
+    none_ok: bool = False
+    required: bool = True
+
+
+DESIGN_FIELDS: Tuple[FieldSpec, ...] = (
+    FieldSpec("summary", "Summary", "text",
+              "What this ticket delivers and why it matters, in one solid "
+              "paragraph a newcomer could act on.", min_chars=150),
+    FieldSpec("background", "Background and context", "text",
+              "Which of the project's requirements this serves (quote or "
+              "name them), what exists in the code today, and why the work "
+              "is needed now.", min_chars=250),
+    FieldSpec("goals", "Goals", "list",
+              "The outcomes this ticket must achieve, one per item, each "
+              "specific and observable.", min_items=3, item_chars=30),
+    FieldSpec("non_goals", "Non-goals", "list",
+              "What is deliberately out of scope, so the work stays bounded.",
+              min_items=2, item_chars=20),
+    FieldSpec("design", "Technical design", "text",
+              "The approach in detail: the files and modules to create or "
+              "change, data structures and formats, interfaces and function "
+              "signatures, control flow, error handling and edge cases.",
+              min_chars=900),
+    FieldSpec("user_experience", "User experience", "text",
+              "How a user or caller meets this change: commands, screens, "
+              "API calls, messages and errors, with an example.",
+              min_chars=200),
+    FieldSpec("acceptance_criteria", "Acceptance criteria", "list",
+              "Testable pass/fail statements; when all hold, the ticket is "
+              "done.", min_items=5, item_chars=40),
+    FieldSpec("test_plan", "Test plan", "list",
+              "The tests to write or run -- unit, integration, manual -- "
+              "with what each one checks.", min_items=4, item_chars=40),
+    FieldSpec("dependencies", "Dependencies", "list",
+              "Other tickets, libraries, services, data or decisions this "
+              "needs; say \"None\" if there are none.",
+              min_items=1, item_chars=4, none_ok=True),
+    FieldSpec("risks", "Risks and mitigations", "list",
+              "What could go wrong and how the design guards against it.",
+              min_items=2, item_chars=40),
+    FieldSpec("open_questions", "Open questions", "list",
+              "Anything still undecided; say \"None\" if nothing is.",
+              min_items=0, item_chars=0, none_ok=True, required=False),
+    FieldSpec("estimate", "Estimate", "text",
+              "S, M, L or XL, then a sentence on why.", min_chars=20),
+)
+
+FIELD_BY_KEY = {spec.key: spec for spec in DESIGN_FIELDS}
+DESIGN_KEYS = [spec.key for spec in DESIGN_FIELDS]
+
+#: Text that means a field has not really been filled in.
+PLACEHOLDER = re.compile(
+    r"^\s*(tbd|tbc|todo|n/?a|none yet|\?+|\.\.\.|-+|lorem ipsum.*|"
+    r"to be (determined|decided|written|confirmed))\s*\.?\s*$",
+    re.IGNORECASE)
+NONE_TEXT = re.compile(r"^\s*(none|no dependencies|nothing)\b",
+                       re.IGNORECASE)
+ESTIMATE = re.compile(r"^\s*(XS|S|M|L|XL)\b")
+
+
+def as_items(value: Any) -> List[str]:
+    """A list field's value as a list of strings, however it arrived.
+
+    An agent may answer with a list, or with one string of bullets; a person
+    edits a list as lines of text.  All three come out as items.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        items = [str(item).strip() for item in value]
+    else:
+        items = []
+        for line in str(value).split("\n"):
+            line = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", "", line).strip()
+            if line:
+                items.append(line)
+    return [item for item in items if item]
+
+
+def as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "\n".join(f"- {item}" for item in as_items(value))
+    return str(value).strip()
+
+
+def normalise_design(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Only the known fields, each in the shape its kind calls for."""
+    out: Dict[str, Any] = {}
+    for spec in DESIGN_FIELDS:
+        if spec.key not in raw:
+            continue
+        value = raw[spec.key]
+        out[spec.key] = as_items(value) if spec.kind == "list" \
+            else as_text(value)
+    return out
+
+
+def field_problems(spec: FieldSpec, value: Any) -> List[str]:
+    """What is wrong with one field's value; empty when it clears its bar."""
+    if spec.kind == "text":
+        text = as_text(value)
+        if not text or PLACEHOLDER.match(text):
+            return ([f"{spec.title} is empty."] if spec.required else [])
+        problems = []
+        if len(text) < spec.min_chars:
+            problems.append(f"{spec.title} is too thin: {len(text)} "
+                            f"characters, needs at least {spec.min_chars}.")
+        if spec.key == "estimate" and not ESTIMATE.match(text):
+            problems.append("Estimate must start with S, M, L or XL.")
+        return problems
+    items = as_items(value)
+    if spec.none_ok and len(items) == 1 and NONE_TEXT.match(items[0]):
+        return []
+    real = [item for item in items if not PLACEHOLDER.match(item)]
+    if not real:
+        if not spec.required or spec.min_items == 0:
+            return []
+        return [f"{spec.title} is empty."]
+    problems = []
+    if len(real) < spec.min_items:
+        problems.append(f"{spec.title} has {len(real)} item"
+                        f"{'' if len(real) == 1 else 's'}, needs at least "
+                        f"{spec.min_items}.")
+    short = [i + 1 for i, item in enumerate(real)
+             if len(item) < spec.item_chars]
+    if short:
+        listed = ", ".join(str(n) for n in short[:5])
+        problems.append(f"{spec.title}: item{'s' if len(short) > 1 else ''} "
+                        f"{listed} too short to be useful (under "
+                        f"{spec.item_chars} characters).")
+    return problems
+
+
+def design_problems(design: Dict[str, Any]) -> List[str]:
+    """Every shortfall in a design document; empty when it is complete."""
+    problems: List[str] = []
+    for spec in DESIGN_FIELDS:
+        problems.extend(field_problems(spec, design.get(spec.key)))
+    return problems
+
+
+def weak_fields(design: Dict[str, Any]) -> List[str]:
+    """The keys of the fields that do not clear their bar."""
+    return [spec.key for spec in DESIGN_FIELDS
+            if field_problems(spec, design.get(spec.key))]
+
+
+# ---------------------------------------------------------------------------
+# Tickets
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Ticket:
+    """One ticket: what it asks for, its design, where it is, what happened."""
+
+    id: str
+    title: str
+    description: str = ""
+    priority: str = "normal"
+    column: str = BACKLOG
+    created: float = 0.0
+    updated: float = 0.0
+    design: Dict[str, Any] = field(default_factory=dict)
+    design_status: str = DESIGN_PENDING
+    design_problems: List[str] = field(default_factory=list)
+    design_attempts: int = 0
+    attempts: int = 0
+    retry_after: float = 0.0
+    notes: List[Dict[str, Any]] = field(default_factory=list)
+    comments: List[Dict[str, Any]] = field(default_factory=list)
+    history: List[Dict[str, Any]] = field(default_factory=list)
+    runs: List[Dict[str, Any]] = field(default_factory=list)
+    #: The run going on right now -- {stage, started, run} -- or None.  Kept
+    #: on disk so a crash shows what was interrupted; cleared on load.
+    active: Optional[Dict[str, Any]] = None
+
+    @property
+    def number(self) -> int:
+        match = re.search(r"(\d+)$", self.id)
+        return int(match.group(1)) if match else 0
+
+    @property
+    def design_complete(self) -> bool:
+        return self.design_status == DESIGN_COMPLETE
+
+    def sort_key(self) -> Tuple[int, int]:
+        return (PRIORITY_ORDER.get(self.priority, 1), self.number)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "description": self.description,
+            "priority": self.priority,
+            "column": self.column,
+            "created": self.created,
+            "updated": self.updated,
+            "design_status": self.design_status,
+            "design_problems": list(self.design_problems),
+            "design_attempts": self.design_attempts,
+            "design": {key: self.design[key] for key in DESIGN_KEYS
+                       if key in self.design},
+            "attempts": self.attempts,
+            "retry_after": self.retry_after,
+            "notes": list(self.notes),
+            "comments": list(self.comments),
+            "history": list(self.history),
+            "runs": list(self.runs),
+            "active": self.active,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Ticket":
+        ticket = cls(id=str(data.get("id", "")),
+                     title=str(data.get("title", "")))
+        ticket.description = str(data.get("description", "") or "")
+        priority = data.get("priority", "normal")
+        ticket.priority = priority if priority in PRIORITIES else "normal"
+        column = data.get("column", BACKLOG)
+        ticket.column = column if column in COLUMN_KEYS else BACKLOG
+        ticket.created = float(data.get("created", 0) or 0)
+        ticket.updated = float(data.get("updated", 0) or 0)
+        ticket.design = normalise_design(data.get("design") or {})
+        status = data.get("design_status", DESIGN_PENDING)
+        ticket.design_status = status if status in (
+            DESIGN_PENDING, DESIGN_COMPLETE) else DESIGN_PENDING
+        ticket.design_problems = [str(p) for p in
+                                  data.get("design_problems") or []]
+        ticket.design_attempts = int(data.get("design_attempts", 0) or 0)
+        ticket.attempts = int(data.get("attempts", 0) or 0)
+        ticket.retry_after = float(data.get("retry_after", 0) or 0)
+        ticket.notes = list(data.get("notes") or [])
+        ticket.comments = list(data.get("comments") or [])
+        ticket.history = list(data.get("history") or [])
+        ticket.runs = list(data.get("runs") or [])
+        active = data.get("active")
+        ticket.active = active if isinstance(active, dict) else None
+        return ticket
+
+
+def project_key(name: str) -> str:
+    """A short upper-case key for ticket numbers: "Todo app" -> "TA"."""
+    words = re.findall(r"[A-Za-z0-9]+", name)
+    if not words:
+        return "DB"
+    if len(words) == 1:
+        letters = re.sub(r"[^A-Za-z]", "", words[0])[:3]
+        return (letters or "DB").upper()
+    return "".join(word[0] for word in words[:4]).upper()
+
+
+def slugify(name: str) -> str:
+    """A directory name for a project: "Todo App!" -> "todo-app"."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return slug[:60].strip("-") or "project"
