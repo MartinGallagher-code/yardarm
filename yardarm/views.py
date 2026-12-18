@@ -679,7 +679,7 @@ class BoardView(View):
 
     def hint(self, app: "App") -> str:
         keys = ("n new  c comment  a note  m move  < > shift  d done  "
-                "h hold  X cancel  Enter open  x run  ! shell  Bksp back  "
+                "Enter open  x run  ! shell  h hold  X cancel  Bksp back  "
                 "Esc menu")
         if self.project.auto_approve:
             return "Auto-approve on  " + keys
@@ -965,7 +965,7 @@ class TicketView(View):
 
     def hint(self, app: "App") -> str:
         return ("e edit  f design field  a note  c comment  m move  d done  "
-                "h hold  X cancel  D redesign  o output  Bksp back")
+                "D redesign  o output  h hold  X cancel  Bksp back")
 
 
 # ---------------------------------------------------------------------------
