@@ -1512,7 +1512,23 @@ class App:
                               start=order.index(ticket.priority))
         priority = ticket.priority if choice is None else order[choice]
         self.engine.edit_ticket(project, ticket, title, description, priority)
-        self.say(f"{ticket.id} saved.")
+        needs = dialogs.prompt(
+            self.stdscr, f"{ticket.id} depends on",
+            "Tickets that must be Done before it can start:",
+            default=" ".join(ticket.depends_on),
+            notes=["Their ids, such as " + f"{project.key}-001; blank for "
+                   "none.",
+                   "Until they are Done it waits in Blocked, and comes back "
+                   "by itself."])
+        if needs is None:
+            self.say(f"{ticket.id} saved.")
+            return
+        left_out = self.engine.set_dependencies(
+            project, ticket, re.split(r"[\s,;]+", needs))
+        if left_out:
+            self.say(f"{ticket.id} saved; left out: {'; '.join(left_out)}.")
+        else:
+            self.say(f"{ticket.id} saved.")
 
     def a_design_field(self) -> None:
         project, ticket = self.project(), self.ticket()

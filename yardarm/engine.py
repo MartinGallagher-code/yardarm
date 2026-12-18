@@ -55,7 +55,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import branches, manual, model, procs, prompts
 from .agent import AgentRun, RunResult
@@ -356,7 +356,8 @@ class Engine:
         ticket a person holds is left out."""
         out: List[Ticket] = []
         for column in (model.TESTING, model.IN_PROCESS, model.BACKLOG):
-            out.extend(t for t in project.tickets_in(column) if not t.held)
+            out.extend(t for t in project.tickets_in(column)
+                       if not t.held and not project.unfinished(t))
         return out
 
     @staticmethod
@@ -371,6 +372,7 @@ class Engine:
         return model.STAGE_IMPLEMENT
 
     def _schedule(self, project: Project, now: float) -> None:
+        self._wait_for_dependencies(project)
         if project.auto_approve:
             self._auto_approve(project)
         free = self.settings.max_parallel - len(self.tasks)
@@ -385,6 +387,72 @@ class Engine:
                 continue
             self._begin(project, ticket, self.stage_for(ticket))
             slots -= 1
+
+    def _wait_for_dependencies(self, project: Project) -> None:
+        """Park the tickets that cannot start yet, and bring back those that
+        now can.
+
+        A ticket to be worked on whose dependencies are not all finished
+        waits in Blocked, marked as waiting; once every one of them is Done
+        (or cancelled) it goes back to the column it came from by itself.
+        A held ticket, or one with a run going, is left where it is.  The
+        caller holds the lock.
+        """
+        for ticket in sorted(project.tickets.values(),
+                             key=lambda t: t.number):
+            if ticket.waiting:
+                if ticket.column != model.BLOCKED:
+                    ticket.waiting, ticket.wait_from = False, ""
+                    project.save_ticket(ticket)
+                    continue
+                if project.unfinished(ticket):
+                    continue
+                back = ticket.wait_from or model.BACKLOG
+                ticket.waiting, ticket.wait_from = False, ""
+                finished = ", ".join(
+                    f"{d} {model.column_title(project.tickets[d].column)}"
+                    for d in ticket.depends_on if d in project.tickets)
+                project.move(ticket, back, model.AUTHOR_SYSTEM,
+                             f"what it waited for is finished ({finished})")
+                continue
+            if ticket.column not in model.WORK_COLUMNS or ticket.held \
+                    or (project.slug, ticket.id) in self.tasks:
+                continue
+            waits = project.unfinished(ticket)
+            if waits:
+                ticket.waiting, ticket.wait_from = True, ticket.column
+                project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                             f"waiting for {', '.join(waits)} to be Done")
+
+    def set_dependencies(self, project: Project, ticket: Ticket,
+                         wanted: List[str]) -> List[str]:
+        """A person says which tickets this one depends on; what was left
+        out, and why.  One that is not a ticket of the project, the ticket
+        itself, or one that already waits on this ticket (which would leave
+        both waiting for ever) is not kept."""
+        notes: List[str] = []
+        kept: List[str] = []
+        with self.lock:
+            for other in wanted:
+                other = other.strip().upper()
+                if not other or other in kept:
+                    continue
+                if other == ticket.id:
+                    notes.append(f"{other} is this ticket")
+                elif other not in project.tickets:
+                    notes.append(f"{other} is not a ticket of "
+                                 f"{project.name}")
+                elif ticket.id in project.needs(other):
+                    notes.append(f"{other} already waits for {ticket.id}")
+                else:
+                    kept.append(other)
+            if kept != ticket.depends_on:
+                ticket.depends_on = kept
+                project.save_ticket(ticket)
+                project.log(ticket.id, LOG_EVENT,
+                            "Depends on " + (", ".join(kept) or "nothing"))
+        self.wake()
+        return notes
 
     def _auto_approve(self, project: Project) -> None:
         """Land every ticket in Review of a project that approves its own:
@@ -886,17 +954,42 @@ class Engine:
                 "the answer held no tickets"
             project.log("plan", LOG_ERROR, f"Planning produced nothing: {why}")
             return None
-        known = {t.title.strip().lower() for t in project.tickets.values()}
-        added = 0
-        for item in proposals:
-            if item["title"].strip().lower() in known:
+        known = {t.title.strip().lower(): t.id
+                 for t in project.tickets.values()}
+        made: List[str] = []         # the ticket each proposal is, in order
+        added: List[Tuple[Ticket, Dict[str, Any], int]] = []
+        for number, item in enumerate(proposals, 1):
+            title = item["title"].strip().lower()
+            if title in known:
+                made.append(known[title])
                 continue
-            project.new_ticket(item["title"], item["description"],
-                               item["priority"], actor="planner")
-            known.add(item["title"].strip().lower())
-            added += 1
+            ticket = project.new_ticket(item["title"], item["description"],
+                                        item["priority"], actor="planner")
+            known[title] = ticket.id
+            made.append(ticket.id)
+            added.append((ticket, item, number))
+        waiting = 0
+        for ticket, item, number in added:
+            # Only earlier proposals, or tickets already there: what a new
+            # ticket waits on can never wait on it in turn.
+            needs: List[str] = []
+            for ref in item["depends_on"]:
+                if isinstance(ref, int):
+                    if 1 <= ref < number:
+                        needs.append(made[ref - 1])
+                elif ref in project.tickets and ref not in \
+                        {t.id for t, _, _ in added}:
+                    needs.append(ref)
+            needs = [d for d in dict.fromkeys(needs) if d != ticket.id]
+            if needs:
+                ticket.depends_on = needs
+                project.save_ticket(ticket)
+                waiting += 1
         project.log("plan", LOG_OK,
-                    f"Planning added {plural(added, 'ticket')} to the Backlog"
+                    f"Planning added {plural(len(added), 'ticket')} to the "
+                    f"Backlog"
+                    + (f", {waiting} of them waiting for others"
+                       if waiting else "")
                     + ("" if project.state == model.RUNNING else
                        "; start the project to work on them"))
         return None
@@ -1229,6 +1322,7 @@ class Engine:
             ticket.land_on_pass = False
             ticket.budget_from = ticket.usage.tokens
             ticket.held = False
+            ticket.waiting, ticket.wait_from = False, ""
             why = ""
             if column == model.DONE and ticket.column != model.DONE:
                 column, why = self._land(project, ticket)

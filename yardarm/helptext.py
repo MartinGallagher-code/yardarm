@@ -70,7 +70,8 @@ SECTIONS = (
         ("Up/Down", "Move between tickets."),
         ("Enter  F3", "Open the ticket."),
         ("n  F7", "New ticket. Its design document is written for you."),
-        ("e  F4", "Edit the ticket's title, description and priority."),
+        ("e  F4", "Edit the ticket's title, description, priority and the "
+                  "tickets it depends on."),
         ("c", "Add a comment. In Review or Blocked, you can send it back "
               "to work in the same step."),
         ("a", "Add a note: an instruction the agent reads every time."),
@@ -116,7 +117,9 @@ SECTIONS = (
         ("Testing", "Being checked against its acceptance criteria. A "
                     "failure sends it back to In Process."),
         ("Review", "Passed testing; waiting for you."),
-        ("Blocked", "The agent needs you: read the latest comment."),
+        ("Blocked", "The agent needs you: read the latest comment. Or it "
+                    "waits for the tickets it depends on, and goes back by "
+                    "itself once they are Done."),
         ("Done", "Finished. Only you put tickets here, or the project "
                  "itself with auto-approve on. Its branch is merged now -- "
                  "or, if other work was merged since it was tested, it is "

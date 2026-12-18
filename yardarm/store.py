@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import threading
 from datetime import datetime
-from typing import Any, Deque, Dict, List, NamedTuple, Optional
+from typing import Any, Deque, Dict, List, NamedTuple, Optional, Set
 
 from . import model
 from .model import Ticket
@@ -418,6 +418,30 @@ class Project:
         for ticket in self.tickets.values():
             total = total + ticket.usage
         return total
+
+    def unfinished(self, ticket: Ticket) -> List[str]:
+        """The tickets ``ticket`` depends on that are not finished yet: not
+        Done, and not cancelled (whose work will never come).  A ticket that
+        no longer exists holds nothing up."""
+        out = []
+        for other_id in ticket.depends_on:
+            other = self.tickets.get(other_id)
+            if other is not None and other.column not in \
+                    model.FINISHED_COLUMNS:
+                out.append(other_id)
+        return out
+
+    def needs(self, ticket_id: str) -> Set[str]:
+        """Every ticket ``ticket_id`` waits on, directly or through others."""
+        seen: Set[str] = set()
+        todo = [ticket_id]
+        while todo:
+            ticket = self.tickets.get(todo.pop())
+            for other in ticket.depends_on if ticket else []:
+                if other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return seen
 
     def tickets_in(self, column: str) -> List[Ticket]:
         return sorted((t for t in self.tickets.values() if t.column == column),

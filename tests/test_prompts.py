@@ -87,6 +87,7 @@ def test_the_plan_prompt():
     text = prompts.plan_prompt("Todo", "Lists.", [ticket()])
     assert '"tickets"' in text
     assert "Add due dates" in text
+    assert '"depends_on": []' in text and "earlier tickets" in text
 
 
 def test_parse_result():
@@ -127,10 +128,20 @@ def test_parse_plan():
         {"title": "Second", "priority": "urgent"},
     ]})
     assert prompts.parse_plan(answer) == [
-        {"title": "First", "description": "d", "priority": "high"},
-        {"title": "Second", "description": "", "priority": "normal"},
+        {"title": "First", "description": "d", "priority": "high",
+         "depends_on": []},
+        {"title": "Second", "description": "", "priority": "normal",
+         "depends_on": []},
     ]
     assert prompts.parse_plan("no") == []
+    # What each needs: earlier tickets by number, existing ones by id.
+    answer = json.dumps({"tickets": [
+        {"title": "Base"},
+        {"title": "On top", "depends_on": [1, "2", "ta-007", True, ""]},
+        {"title": "Odd", "depends_on": 1},
+    ]})
+    assert [t["depends_on"] for t in prompts.parse_plan(answer)] == [
+        [], [1, 2, "TA-007"], [1]]
 
 
 def test_render_design():

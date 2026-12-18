@@ -311,10 +311,38 @@ def test_new_ticket_without_a_description(app, monkeypatch):
 def test_edit_ticket(app, monkeypatch):
     project = project_with_board(app)
     ticket = ticket_in(project, model.BACKLOG, "Old")
-    ScriptedDialogs(monkeypatch, prompt=["New"], edit=[None], menu=[0])
+    ScriptedDialogs(monkeypatch, prompt=["New", None], edit=[None], menu=[0])
     key(app, "e")
     assert ticket.title == "New"
     assert ticket.priority == "high"
+    assert ticket.depends_on == []
+    assert app.message == f"{ticket.id} saved."
+
+
+def test_edit_says_what_a_ticket_waits_for(app, monkeypatch):
+    project = project_with_board(app)
+    first = ticket_in(project, model.REVIEW, "Foundations")
+    ticket = ticket_in(project, model.BACKLOG, "On top")
+    app.view.select(ticket.id)
+    scripted = ScriptedDialogs(
+        monkeypatch, prompt=[..., f"{first.id.lower()}, ZZ-001"],
+        edit=[None], menu=[None])
+    key(app, "e")
+    assert ticket.depends_on == [first.id]
+    assert "left out: ZZ-001 is not a ticket" in app.message
+    assert scripted.seen[-1][1] == f"{ticket.id} depends on"
+    # The board and the ticket say what it waits for.
+    text = draw(app)
+    assert "waits" in text and f"{ticket.id}◄" in text
+    assert f"Waits for {first.id} (Review) to be Done" in text
+    app.views.pop()
+    text = draw(app, TicketView(project, ticket.id))
+    assert f"Depends on {first.id} Review" in text
+    # Waiting in Blocked, it says where it goes back to.
+    ticket.waiting, ticket.wait_from = True, model.BACKLOG
+    project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM)
+    text = draw(app, TicketView(project, ticket.id))
+    assert "goes back to Backlog by itself" in text
 
 
 def test_notes_and_comments(app, monkeypatch):

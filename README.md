@@ -99,8 +99,9 @@ Only one yardarm runs on a given root at a time.
 - **Board.** One project's kanban board: Backlog, In Process, Testing,
   Review, Blocked, Done, with cancelled tickets at the foot of Done. A card
   shows what is happening to it: the stage an agent is running, a retry
-  back-off, review, help needed, held (‖), cancelled (×). The strip along
-  the bottom shows the selected ticket and what comes next for it.
+  back-off, review, help needed, waiting for another ticket (◄), held (‖),
+  cancelled (×). The strip along the bottom shows the selected ticket and
+  what comes next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
   gaps), notes, comments, its history and every agent run.
@@ -147,8 +148,22 @@ branch and worktree are kept, so `m` moves it back to any column, Cancelled
 being one of them, and nothing is lost. A ticket file in Cancelled read by
 yardarm older than 0.9.0 lands in the Backlog.
 
+**Tickets that wait for others.** Planning says, for each ticket it
+proposes, which of the others must be finished before it can start, and
+`e` (after the title, description and priority) sets the same by hand:
+the ids of the tickets it depends on, blank for none. A ticket that would
+make two tickets wait for each other is left out, and said so. In a
+running project, a ticket whose dependencies are not all Done is moved to
+**Blocked**, marked ◄ and "waits", and goes back to the column it came from by
+itself once they are, to be worked on from there; a cancelled dependency
+counts as finished, so nothing waits for ever. The board, the strip and
+the ticket's page say what it waits for and where each of those is. In a
+paused project nothing is moved, but a ticket that would wait is marked
+"waits" all the same.
+
 Everything else the system does itself. A person moving a ticket stops any
-run on it, clears a hold and resets its retry counts.
+run on it, clears a hold and a wait (a ticket that still cannot start
+waits again) and resets its retry counts.
 
 Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
 menu the arrow keys move through every item, the greyed-out ones too: those

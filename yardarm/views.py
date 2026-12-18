@@ -467,6 +467,11 @@ class BoardView(View):
             return "cancelled", "paneldim"
         if ticket.held:
             return "held", "paused"
+        if ticket.waiting:
+            return "waits", "paused"
+        if ticket.column in model.WORK_COLUMNS \
+                and self.project.unfinished(ticket):
+            return "waits", "paneldim"
         if ticket.column in model.WORK_COLUMNS:
             if ticket.retry_after > now:
                 return f"retry {duration(ticket.retry_after - now)}", "paused"
@@ -515,6 +520,9 @@ class BoardView(View):
                 prio, prio_role = theme.glyph("cross"), "paneldim"
             elif ticket.held:
                 prio, prio_role = theme.glyph("pause"), "paused"
+            elif ticket.waiting or (ticket.column in model.WORK_COLUMNS
+                                    and self.project.unfinished(ticket)):
+                prio, prio_role = theme.glyph("wait"), "paused"
             head: DocRow = [(ticket.id, "cursorbright" if selected
                              else "cardid"),
                             (prio, base if selected else prio_role)]
@@ -552,6 +560,14 @@ class BoardView(View):
         if ticket.held:
             return ("Held by you: no run starts on it until h releases it.",
                     "paused")
+        waits = self.project.unfinished(ticket)
+        if ticket.waiting:
+            back = model.column_title(ticket.wait_from or model.BACKLOG)
+            return (f"Waiting for {waiting_for(self.project, waits)} to be "
+                    f"Done; then back to {back} by itself.", "paused")
+        if waits and ticket.column in model.WORK_COLUMNS:
+            return (f"Waits for {waiting_for(self.project, waits)} to be "
+                    f"Done before it can start.", "paused")
         if ticket.column == model.REVIEW:
             if self.project.auto_approve:
                 if self.project.state != model.RUNNING:
@@ -734,6 +750,13 @@ def usage_text(settings, ticket: Ticket) -> str:
     return text
 
 
+def waiting_for(project: Project, ids: List[str]) -> str:
+    """Tickets named with where each is: "TA-001 (In Process)"."""
+    return ", ".join(
+        f"{i} ({model.column_title(project.tickets[i].column)})"
+        if i in project.tickets else i for i in ids)
+
+
 def ticket_document(app: "App", project: Project, ticket: Ticket,
                     width: int) -> List[DocRow]:
     """Everything about a ticket, laid out to read top to bottom."""
@@ -747,12 +770,32 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
              (f"{ticket.attempts}/{app.settings.max_attempts}", "panelbright"))
     doc.line(("Created ", "label"), (stamp(ticket.created), "textdim"),
              ("   Updated ", "label"), (stamp(ticket.updated), "textdim"))
+    if ticket.depends_on:
+        parts: DocRow = [("Depends on ", "label")]
+        for n, other_id in enumerate(ticket.depends_on):
+            other = project.tickets.get(other_id)
+            where = model.column_title(other.column) if other else "gone"
+            finished = other is None or other.column in \
+                model.FINISHED_COLUMNS
+            parts.append((("" if n == 0 else ",  ") + other_id, "panelbright"))
+            parts.append((f" {where}"
+                          + (f" {theme.glyph('check')}" if finished else ""),
+                          "good" if finished else "textdim"))
+        parts.append(("   e changes it", "label"))
+        doc.line(*parts)
     task = app.engine.task_for(project, ticket.id)
     if task is not None and not task.discard:
         doc.line(("Now ", "label"),
                  (f"{model.STAGE_VERBS[task.stage]} for "
                   f"{duration(now - task.started)} with {task.agent} "
                   f"(run {task.number}) -- o shows its output", "busy"))
+    elif ticket.waiting:
+        doc.line(("Now ", "label"),
+                 (f"waiting in Blocked for "
+                  f"{waiting_for(project, project.unfinished(ticket))}; it "
+                  f"goes back to "
+                  f"{model.column_title(ticket.wait_from or model.BACKLOG)}"
+                  f" by itself once they are Done", "paused"))
     elif ticket.column == model.CANCELLED:
         doc.line(("Now ", "label"),
                  ("cancelled: never worked on, nothing of it merged -- m "

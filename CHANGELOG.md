@@ -2,6 +2,16 @@
 
 ## 0.9.0 — 2026-12-18
 
+- Tickets wait for the tickets they depend on. Planning now says, for each
+  ticket, which earlier ones (or tickets already there) must be finished
+  first, kept as the ticket's `depends_on`, and `e` sets it by hand. In a
+  running project a ticket whose dependencies are not all Done waits in
+  Blocked, marked ◄ and "waits", and goes back to the column it came from by
+  itself once they are; a cancelled dependency counts as finished, and a
+  dependency that would make two tickets wait for each other is refused.
+  The board, the strip and the ticket's page say what it waits for. Before,
+  planned tickets carried no order, and a ticket could be built before the
+  one it needed.
 - Hold one ticket (`h`, Ticket → Hold or release): any run on it stops, it
   stays where it is, marked ‖, and no run starts on it (nor does
   auto-approve land it) until `h` releases it, while the rest of the

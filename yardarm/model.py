@@ -327,6 +327,12 @@ class Ticket:
     #: Held by a person: no run starts on it, and auto-approve leaves it,
     #: until it is released; the rest of the project carries on.
     held: bool = False
+    #: The ids of the tickets that must be Done before this one can start.
+    depends_on: List[str] = field(default_factory=list)
+    #: In Blocked only to wait for ``depends_on``: it goes back to
+    #: ``wait_from`` by itself once they are all finished.
+    waiting: bool = False
+    wait_from: str = ""
 
     @property
     def usage(self) -> "Usage":
@@ -378,6 +384,9 @@ class Ticket:
             "land_on_pass": self.land_on_pass,
             "budget_from": self.budget_from,
             "held": self.held,
+            "depends_on": list(self.depends_on),
+            "waiting": self.waiting,
+            "wait_from": self.wait_from,
         }
 
     @classmethod
@@ -414,6 +423,11 @@ class Ticket:
         except (TypeError, ValueError):
             ticket.budget_from = 0
         ticket.held = bool(data.get("held", False))
+        ticket.depends_on = [str(d) for d in data.get("depends_on") or []
+                             if str(d).strip()]
+        ticket.waiting = bool(data.get("waiting", False))
+        wait_from = data.get("wait_from", "")
+        ticket.wait_from = wait_from if wait_from in WORK_COLUMNS else ""
         return ticket
 
 
