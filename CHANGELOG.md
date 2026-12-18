@@ -19,6 +19,10 @@
 - The README says that a settings file from an older yardarm has no line
   for a setting added since, and that such a setting has its default.
 - The package's links name the yardarm repository.
+- Two process tests no longer hang on timing: the wrapper test counts
+  the user's threads once, and the freezing test waits for one more
+  process than it asserts, since its count can include a `sleep` that
+  is gone by the freeze.
 
 ## 0.7.1 — 2026-12-18
 

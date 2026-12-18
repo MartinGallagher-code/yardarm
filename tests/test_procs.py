@@ -298,7 +298,10 @@ def test_freezing_beats_a_process_that_keeps_starting_more(tmp_path,
     # Starts a new sleeper every few milliseconds, for ever.
     leftovers.append(spawn_marked(
         mark, "while :; do sleep 30 & sleep 0.01; done"))
-    wait_for(lambda: len(procs.find(mark)) > 10, what="it to multiply")
+    # One more than the 10 asserted below: the count can include the
+    # foreground "sleep 0.01", gone by the time of the freeze, so only
+    # more than 11 promises the shell and at least ten sleepers.
+    wait_for(lambda: len(procs.find(mark)) > 11, what="it to multiply")
     record = str(tmp_path / "snap.txt")
     assert procs.stop(mark, freeze=True, record=record) > 10
     time.sleep(0.3)
