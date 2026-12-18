@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 — 2026-12-18
+
+- Readable colours. On a 256-colour terminal the schemes are drawn in exact
+  colours, not whatever the terminal profile calls yellow or grey, and no
+  text is drawn dark grey on a dark ground any more: every part with words
+  in it clears a 3:1 contrast ratio in every scheme. `exact_colours = no`
+  keeps the terminal's palette.
+- Two new schemes: `contrast` (bright on black, yellow selection) and
+  `paper` (dark on light).
+- View → Colours shows each scheme behind the list as you move through it;
+  Esc puts back the one you had.
+- Any part of the screen can be recoloured in the settings, in `[colours]`
+  or `[colours:<scheme>]` (`text = white on blue`); mistakes are reported
+  on the hint line.
+
 ## 0.6.0 — 2026-12-18
 
 - Agent runs can no longer take the machine over. They run at low priority

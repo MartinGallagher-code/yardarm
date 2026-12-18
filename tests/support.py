@@ -242,9 +242,17 @@ class ScriptedDialogs:
             raise AssertionError(f"unexpected {kind}: {title!r}")
         return queue.pop(0)
 
-    def _menu(self, stdscr, title, options, keys=None, text="", start=0):
+    def _menu(self, stdscr, title, options, keys=None, text="", start=0,
+              on_move=None):
         self.seen.append(("menu", title, list(options), text))
-        return self._take(self.menus, "menu", title)
+        answer = self._take(self.menus, "menu", title)
+        if on_move is not None:
+            # The cursor visits every option on the way to the answer.
+            for index in range(len(options)):
+                on_move(index)
+                if index == answer:
+                    break
+        return answer
 
     def _prompt(self, stdscr, title, label, default="", notes=None):
         self.seen.append(("prompt", title, label, default))

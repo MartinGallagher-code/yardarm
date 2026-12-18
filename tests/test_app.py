@@ -495,6 +495,45 @@ def test_quitting_with_runs_going_asks(app, monkeypatch, engine, script):
     engine.shutdown(grace=5)
 
 
+def test_choosing_colours_previews_and_esc_goes_back(app, monkeypatch,
+                                                   settings):
+    config.ensure_config()
+    shown = []
+    monkeypatch.setattr(app, "draw", lambda: shown.append(theme.current))
+    paper = theme.names().index("paper")
+    scripted = ScriptedDialogs(monkeypatch, menu=[paper])
+    app.act("colours")
+    assert shown == theme.names()[:paper + 1]      # each one, on the way
+    assert "dark text on a light ground" in scripted.seen[0][2][paper]
+    assert settings.scheme == theme.current == "paper"
+    assert config.load().scheme == "paper"
+    # Esc: back to the scheme it had, nothing saved.
+    original = ScriptedDialogs.__dict__["_menu"]
+
+    def wander_then_escape(self, stdscr, title, options, keys=None, text="",
+                           start=0, on_move=None):
+        on_move(0)
+        on_move(2)
+        return None
+    monkeypatch.setattr(ScriptedDialogs, "_menu", wander_then_escape)
+    ScriptedDialogs(monkeypatch)
+    app.act("colours")
+    assert settings.scheme == theme.current == "paper"
+    assert config.load().scheme == "paper"
+    monkeypatch.setattr(ScriptedDialogs, "_menu", original)
+    theme.init()
+
+
+def test_bad_recolourings_are_said(app, monkeypatch, settings):
+    settings.colours = {"": {"text": "grean"}}
+    ScriptedDialogs(monkeypatch, menu=[0])
+    app.act("colours")
+    assert "[colours] in the settings: text: no colour called 'grean'" in \
+        app.message
+    settings.colours = {}
+    theme.init()
+
+
 def test_colours_and_settings(app, monkeypatch, settings):
     config.ensure_config()
     scripted = ScriptedDialogs(monkeypatch,
@@ -862,3 +901,4 @@ def test_the_owners_run_command(app, monkeypatch, no_screen):
     ScriptedDialogs(monkeypatch, prompt=[None])
     app.act("run_command")
     assert project.run_override == ""
+

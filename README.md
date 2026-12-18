@@ -39,7 +39,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.6.0   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.7.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -384,6 +384,7 @@ write_args = --sandbox workspace-write
 
 [ui]
 scheme = turbo
+exact_colours = yes
 editor =
 opener =
 ```
@@ -406,7 +407,10 @@ opener =
   Blocked; 0 for no cap (below, "Tokens").
 - `usd_per_million_input`, `usd_per_million_output`: a price to show
   beside the tokens of agents that give none; 0 shows none.
-- `scheme`: `turbo`, `midnight` or `mono`.
+- `scheme`: `turbo`, `midnight`, `contrast`, `paper` or `mono` (below,
+  "Colours").
+- `exact_colours`: draw exact colours on a 256-colour terminal; `no` uses
+  the terminal's own palette.
 - `editor`: blank for the built-in editor, or a command such as `vim`,
   `nano` or `$EDITOR`.
 - `opener`: what W opens files with; blank for the system's default.
@@ -422,6 +426,62 @@ With git on, several runs on one project work on separate branches, so
 meet as a merge conflict when the second goes to Done. With `git = no` they
 share the workspace and can touch the same files at once; set
 `project_parallel` to 1 for such a project (Project → Parallel work).
+
+## Colours
+
+View → Colours (or ≡ → Colours) lists the schemes and shows each one
+behind the list as you move through it; Enter keeps it, Esc goes back.
+
+| Scheme | |
+|---|---|
+| `turbo` | Borland blue, the classic |
+| `midnight` | the same on black |
+| `contrast` | high contrast: white and bright colours on black, white menus, a yellow bar for what is selected |
+| `paper` | dark text on a light ground |
+| `mono` | no colour at all |
+
+On a terminal with 256 colours -- nearly all of them, macOS Terminal and
+iTerm included -- each scheme is drawn in exact colours, so a terminal
+profile cannot wash it out: its "yellow" or "light grey" is not used.
+Every part with words in it, in every scheme, clears a contrast ratio of
+3:1 against its background (the tests check). `exact_colours = no` in the
+settings goes back to the terminal's own palette.
+
+Anything still hard to see can be recoloured in the settings (≡ →
+Settings file), for every scheme in `[colours]` or for one in
+`[colours:<scheme>]`:
+
+```ini
+[colours]
+text = white on blue
+paneldim = lightgray
+menu = black on white bold
+
+[colours:paper]
+text = black
+```
+
+A part is given a colour, `on` and a background, or only one of them, and
+`bold` if wanted. The colours are black, blue, green, cyan, red, magenta,
+brown, lightgray, darkgray, lightblue, lightgreen, lightcyan, lightred,
+lightmagenta, yellow and white ("grey", "light grey" and "purple" work
+too). The parts most worth knowing:
+
+| Part | What it colours |
+|---|---|
+| `panel`, `panelbright`, `paneldim` | lists: the projects, cards; their bright and quiet text |
+| `text`, `textdim`, `label`, `heading` | the ticket and other documents |
+| `cardid`, `cardhigh`, `cardlow` | ticket ids, high- and low-priority cards |
+| `logtime`, `logagent`, `logevent` | the activity log: times, agents' output, events |
+| `hint`, `hintkey` | the hint line above the key bar |
+| `menu`, `menuhot`, `menusel` | the menu bar, its hot letters, the open item |
+| `keybar`, `keybarkey` | the F-key bar |
+| `dialog`, `dialogdim`, `input` | dialogs, their notes, the text you type |
+| `cursor`, `sel` | the line under the cursor, in lists and in menus |
+| `title`, `frame`, `framenc` | window titles and frames, active and not |
+
+Every part is named in `ROLES` in `yardarm/theme.py`. A part or colour
+yardarm does not know is reported on the hint line and left as it was.
 
 ## Keeping the machine yours
 

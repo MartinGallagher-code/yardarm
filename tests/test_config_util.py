@@ -4,11 +4,16 @@
 
 from __future__ import annotations
 
+import curses
 import os
 import time
 
+import pytest
+
 from yardarm import config, theme, util
 from yardarm.config import AgentProfile
+
+from support import with_curses_screen
 
 
 def test_the_settings_file_is_made_with_the_defaults():
@@ -80,12 +85,107 @@ def test_profile_placeholders_inside_arguments():
 
 
 def test_schemes():
-    assert theme.names() == ["midnight", "mono", "turbo"]
+    assert theme.names() == ["turbo", "midnight", "contrast", "paper", "mono"]
+    assert set(theme.DESCRIPTIONS) == set(theme.names())
     assert theme.init("nonsense") == theme.DEFAULT_SCHEME
     for name in theme.names():
         assert theme.init(name) == name
         assert isinstance(theme.attr("cursor"), int)
     theme.init()
+
+
+@pytest.mark.parametrize("name", [n for n in theme.names() if n != "mono"])
+def test_every_scheme_can_be_read(name):
+    """Nothing with words in it is drawn too close to its background: the
+    WCAG ratio of 3:1, in the exact colours.  Dark grey on blue, the old
+    dim text, was 1.8."""
+    for role, (fg, bg, _extra, _mono) in theme.scheme_roles(name).items():
+        if role in theme.DECORATIVE:
+            continue
+        ratio = theme.contrast(fg, bg)
+        assert ratio >= 3.0, f"{name}: {role} is {fg} on {bg} ({ratio:.1f})"
+
+
+def test_contrast_ratios():
+    assert theme.contrast("black", "white") == pytest.approx(21.0)
+    assert theme.contrast("white", "white") == pytest.approx(1.0)
+    assert theme.contrast("darkgray", "blue") < 3.0
+    assert theme.contrast("yellow", "blue") > 7.0
+
+
+@pytest.mark.parametrize("spec, expected", [
+    ("white on blue", ("white", "blue")),
+    ("Light Grey", ("lightgray", "black")),
+    ("on white", ("yellow", "white")),
+    ("dark-gray on light_grey", ("darkgray", "lightgray")),
+    ("purple", ("magenta", "black")),
+])
+def test_recolouring_a_part(spec, expected):
+    base = ("yellow", "black", 0, 0)
+    fg, bg, extra, _mono = theme.parse_spec(spec, base)
+    assert (fg, bg) == expected and extra == 0
+    assert theme.parse_spec("bold", base)[2] & curses.A_BOLD
+
+
+@pytest.mark.parametrize("spec, why", [
+    ("grean", "no colour called 'grean'"),
+    ("white on", "no colour after it"),
+    ("", "no colour given"),
+    ("red on sky", "no colour called 'sky'"),
+])
+def test_recolouring_that_makes_no_sense(spec, why):
+    with pytest.raises(ValueError, match=why):
+        theme.parse_spec(spec, ("white", "blue", 0, 0))
+
+
+def test_recolourings_laid_over_a_scheme():
+    table, problems = theme.apply_overrides(
+        theme.SCHEMES["paper"], {"Text": "white on blue", "nope": "red",
+                                 "label": "grean"})
+    assert table["text"][:2] == ("white", "blue")
+    assert problems == ["nope: no part of the screen is called that",
+                        "label: no colour called 'grean'"]
+    theme.init("turbo", overrides={"hint": "white bold", "x": "y"})
+    assert theme.current == "turbo"
+    assert len(theme.problems) == 1
+    theme.init()
+    assert theme.problems == []
+
+
+def test_exact_colours_on_a_256_colour_terminal():
+    def run(stdscr):
+        if curses.COLORS < 256:
+            pytest.skip("this terminal has fewer than 256 colours")
+        theme.init("turbo", exact=True)
+        exact = theme.exact()
+        number, _ = theme._foreground("yellow")
+        theme.init("turbo", exact=False)
+        plain = theme.exact()
+        palette, _ = theme._foreground("yellow")
+        theme.init()
+        return exact, number, plain, palette
+    exact, number, plain, palette = with_curses_screen(10, 40, run)
+    assert exact and number == theme.EXACT["yellow"][0]
+    assert not plain and palette == 11
+
+
+def test_colour_settings(tmp_path):
+    path = config.ensure_config()
+    text = open(path, encoding="utf-8").read()
+    assert "exact_colours = yes" in text and "[colours]" in text
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write("text = white on blue\npaneldim = lightgray\n"
+                     "[colours:paper]\ntext = black\n")
+    text = open(path, encoding="utf-8").read().replace(
+        "exact_colours = yes", "exact_colours = no")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    settings = config.load()
+    assert settings.exact_colours is False
+    assert settings.colours_for("turbo") == {"text": "white on blue",
+                                             "paneldim": "lightgray"}
+    assert settings.colours_for("paper") == {"text": "black",
+                                             "paneldim": "lightgray"}
 
 
 def test_ascii_glyphs(monkeypatch):

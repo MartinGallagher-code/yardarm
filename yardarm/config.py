@@ -126,8 +126,13 @@ write_args = --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write,G
 output = claude-stream-json
 
 [ui]
-; Colour scheme: turbo (Borland blue), midnight (black ground), mono.
+; Colour scheme: turbo (Borland blue), midnight (black ground), contrast
+; (bright on black), paper (dark on light), mono.  View > Colours previews
+; them.
 scheme = turbo
+; Draw exact colours on a terminal that has 256 of them, so a scheme looks
+; the same whatever the terminal's own palette is; no uses that palette.
+exact_colours = yes
 ; Editor for requirements and long text: blank for the built-in one, or a
 ; command line such as "vim" or "nano", or "$EDITOR".
 editor =
@@ -135,6 +140,17 @@ editor =
 ; application: blank for the system's default (xdg-open, or open on a Mac),
 ; or a command line such as "zathura"; the file's path is added at the end.
 opener =
+
+[colours]
+; Recolour any part of the screen, in every scheme: the part, then a colour,
+; "on" and a background colour, and "bold" if wanted.  For example:
+;   text = white on blue
+;   paneldim = lightgray
+;   menu = black on white bold
+; A [colours:paper] section does the same for one scheme only.  The parts
+; are listed in the README ("Colours"); the colours are black, blue, green,
+; cyan, red, magenta, brown, lightgray, darkgray, lightblue, lightgreen,
+; lightcyan, lightred, lightmagenta, yellow and white.
 """
 
 
@@ -186,6 +202,10 @@ class Settings:
     usd_per_million_input: float = 0.0
     usd_per_million_output: float = 0.0
     scheme: str = "turbo"
+    exact_colours: bool = True
+    #: Recolourings from the settings: scheme name ("" for every scheme) ->
+    #: role -> what it should be ("white on blue").
+    colours: Dict[str, Dict[str, str]] = field(default_factory=dict)
     editor: str = ""
     opener: str = ""
     profiles: Dict[str, AgentProfile] = field(default_factory=dict)
@@ -205,6 +225,13 @@ class Settings:
             return float(usage.usd)
         return (usage.input * self.usd_per_million_input
                 + usage.output * self.usd_per_million_output) / 1_000_000
+
+    def colours_for(self, scheme: str) -> Dict[str, str]:
+        """The recolourings that apply to ``scheme``: every scheme's, then
+        its own on top."""
+        out = dict(self.colours.get("", {}))
+        out.update(self.colours.get(scheme, {}))
+        return out
 
     def profile(self, name: str | None = None) -> AgentProfile:
         """The profile called ``name``, or the default one."""
@@ -296,6 +323,18 @@ def load() -> Settings:
             setattr(settings, key, 0.0)
     settings.scheme = parser.get("ui", "scheme", fallback="turbo").strip() \
         or "turbo"
+    try:
+        settings.exact_colours = parser.getboolean("ui", "exact_colours",
+                                                   fallback=True)
+    except ValueError:
+        settings.exact_colours = True
+    for section in parser.sections():
+        if section == "colours" or section.startswith("colours:"):
+            scheme = section.split(":", 1)[1].strip() if ":" in section \
+                else ""
+            settings.colours[scheme] = {
+                key: value.strip() for key, value in parser.items(section)
+                if value.strip()}
     settings.editor = parser.get("ui", "editor", fallback="").strip()
     settings.opener = parser.get("ui", "opener", fallback="").strip()
     for section in parser.sections():

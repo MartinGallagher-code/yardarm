@@ -20,6 +20,9 @@ INTRO = (
 SECTIONS = (
     HelpSection("Everywhere", (
         ("Esc", "The menu bar (also Alt+letter)."),
+        ("View > Colours", "Choose a colour scheme, seeing each as you "
+                           "go; any part can be recoloured in the settings' "
+                           "[colours]."),
         ("F1  ?", "This help."),
         ("F10  Ctrl-C", "Quit. Running work stops and is picked up again "
                         "next time."),
