@@ -28,6 +28,18 @@
   will not merge goes back to be fixed and, after `max_attempts`, to
   Blocked. Turning it on asks first. It is kept in `project.json`, and the
   projects list and the board show it.
+- The tester passes what the program does only on seeing it done. A
+  criterion about a file it makes, what it prints or how it answers passes
+  only if the tester ran the program and saw the result, never on reading
+  the code or on a test that mocks the thing the criterion is about; a
+  program that cannot run, for a missing library say, fails and names the
+  command that installs it; a criterion it could not check is a FAIL. A
+  ticket that should have made a PNG passed with Pillow not installed. The
+  builder now writes down what the project needs and installs it in the
+  project's own directory (`.venv` for Python, kept out of git), and says
+  what it could not install. With auto-approve the tester's PASS is the
+  only check, so this matters more. The README says codex's sandbox has no
+  network by default and how to allow it.
 - F10, Ctrl-C and Project → Exit always ask before yardarm closes, not
   only while agents are running. No is the default; Y quits.
 - The README says that a settings file from an older yardarm has no line

@@ -15,9 +15,15 @@ every running project's tickets are worked on, several at once:
    estimate. Every field has a minimum bar (length, number of items, no
    placeholders). A design that falls short goes back to the agent with the
    list of gaps, until it clears every bar or needs a person.
-2. **Build.** The agent implements the ticket in the project's workspace.
+2. **Build.** The agent implements the ticket in the project's workspace,
+   writes down the libraries it needs and installs them in the project's
+   own directory where it can (a `.venv` for Python).
 3. **Test.** The agent checks the work against the ticket's acceptance
-   criteria and test plan. A failure sends it back to be built again.
+   criteria and test plan. A criterion about what the program does or makes
+   passes only if the tester ran it and saw the result, never on reading
+   the code or on a test that mocks it; a program that cannot run (a
+   library missing, say) fails, naming what to install. A failure sends it
+   back to be built again.
 4. **Review.** Passing tickets wait for you. Only you move a ticket from
    Review to Done, unless you let a project approve its own (below,
    "Auto-approve").
@@ -372,6 +378,14 @@ permission settings decide which tools it may use without asking, but
 `Bash` commands run with your own permissions, outside any sandbox. Use
 Claude Code on projects and machines where that is acceptable, or narrow
 `write_args` in the settings.
+
+codex's sandbox also has no network by default, so neither the build nor
+the test can download a library the project needs. They are told to say
+so and name the command that installs it, rather than pass without running
+the program: the ticket fails testing, or goes to Blocked, and says what to
+install. Install it yourself (in the ticket's worktree, or the workspace),
+or let codex's writing runs reach the network with `network_access = true`
+under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 
 The agent reports how a build or test went on a line of its own:
 `YARDARM-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
