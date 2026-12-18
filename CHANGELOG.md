@@ -26,8 +26,8 @@
   you in Review; the tester's PASS is the approval. It is landed as `d`
   would land it, tested again first if the workspace has moved on; one that
   will not merge goes back to be fixed and, after `max_attempts`, to
-  Blocked. Turning it on asks first. It is kept in `project.json`, and the
-  projects list and the board show it.
+  Blocked. Turning it on asks first. It is kept in `project.json`; the
+  projects list, the board's hint line and each ticket in Review show it.
 - The tester passes what the program does only on seeing it done. A
   criterion about a file it makes, what it prints or how it answers passes
   only if the tester ran the program and saw the result, never on reading

@@ -632,8 +632,11 @@ class BoardView(View):
                 ("9", "Done"), ("10", "Quit")]
 
     def hint(self, app: "App") -> str:
-        return ("n new  c comment  a note  m move  < > shift  d done  "
+        keys = ("n new  c comment  a note  m move  < > shift  d done  "
                 "Enter open  x run  ! shell  Bksp back  Esc menu")
+        if self.project.auto_approve:
+            return "Auto-approve on  " + keys
+        return keys
 
 
 # ---------------------------------------------------------------------------

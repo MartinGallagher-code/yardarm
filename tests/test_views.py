@@ -159,8 +159,9 @@ def test_auto_approve_shows_on_the_board_and_the_list(app, project):
     assert "Auto-approve: merged and put in Done once the project runs" \
         in text
     project.state = model.RUNNING
-    assert "Auto-approve: being merged and put in Done." in \
-        detail(app, project, review)
+    text = detail(app, project, review)
+    assert "Auto-approve: being merged and put in Done." in text
+    assert "Auto-approve on  n new" in text          # the board's hint line
     app.views[1:] = []
     assert f"{project.name} (auto-approve)" in shot(app)
 

@@ -149,8 +149,9 @@ ticket that passes testing goes on to Done without waiting for you in
 Review. The tester's PASS is the approval, so turn it on for a project
 whose acceptance criteria you trust the tester to check. Turning it on asks
 first; turning it off does not. While it is on, the menu item is checked,
-the projects list shows "(auto-approve)" after the project's name, and a
-ticket in Review says it is being merged.
+the projects list shows "(auto-approve)" after the project's name, the
+board's hint line starts "Auto-approve on", and a ticket in Review says it
+is being merged.
 
 The ticket still passes through Review, and is landed just as `d` would
 land it: merged if it was tested on the workspace as it is, or else tested
