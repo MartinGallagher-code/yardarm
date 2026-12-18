@@ -21,18 +21,25 @@ from support import STUB_AGENT, ScriptedDialogs, StubScreen, wait_for
 from test_engine import make, settle, started
 
 
-def spawn_marked(mark: str, command: str = "exec sleep 60"
-                 ) -> subprocess.Popen:
+def spawn_marked(mark: str, command: str = "") -> subprocess.Popen:
     """A process of a run marked ``mark``: in a session of its own, as a
-    run's agent is, and carrying the mark, as all a run's processes do."""
+    run's agent is, and carrying the mark, as all a run's processes do.
+    With no ``command``, a plain ``sleep``, started directly: Popen returns
+    once it is running, so it is never caught half-way out of a shell."""
     env = dict(os.environ, **{procs.MARK: mark})
-    proc = subprocess.Popen(["sh", "-c", command], env=env,
-                            start_new_session=True)
+    argv = ["sh", "-c", command] if command else ["sleep", "60"]
+    proc = subprocess.Popen(argv, env=env, start_new_session=True)
     procs.register(mark, proc.pid)
     return proc
 
 
 LINUX = os.path.isdir("/proc/self")
+
+
+def memory_of(root: str) -> int:
+    """What a root's agents use -- nothing for the moment a process is
+    between its shell and the program it becomes."""
+    return sum(use.memory for use in procs.usage_by_project(root).values())
 
 
 def alive(pid: int) -> bool:
@@ -91,7 +98,8 @@ def test_finding_and_stopping_marked_processes(tmp_path, leftovers):
     wait_for(lambda: not alive(a.pid) and not alive(stubborn.pid),
              what="the run's processes to stop")
     assert alive(b.pid)                       # another project's: untouched
-    assert procs.find(mine) == []
+    wait_for(lambda: procs.find(mine) == [], timeout=5,
+             what="the last of the run's processes to go")
     procs.stop(procs.root_tag(root))
     wait_for(lambda: not alive(b.pid), what="the last one")
     assert procs.stop(procs.root_tag(root)) == 0
@@ -232,7 +240,7 @@ def test_the_status_line_counts_the_agents_processes(ws, engine, script,
                                                      leftovers):
     project = make(ws)
     leftovers.append(spawn_marked(procs.run_tag(ws.root, project.slug)))
-    wait_for(lambda: procs.find(procs.root_tag(ws.root)), what="the mark")
+    wait_for(lambda: memory_of(ws.root) > 0, what="its memory to show")
     engine.check_processes(force=True)
     assert engine.process_counts == {project.slug: 1}
     assert " 1 proc " in engine.status()
@@ -268,7 +276,7 @@ def test_too_much_memory_stops_everything(ws, engine, script, settings,
     project = make(ws)
     started(engine, project)
     leftovers.append(spawn_marked(procs.run_tag(ws.root, project.slug)))
-    wait_for(lambda: procs.find(procs.root_tag(ws.root)), what="the mark")
+    wait_for(lambda: memory_of(ws.root) > 0, what="its memory to show")
     # A machine with so little memory that one sleep is over a tenth of it.
     monkeypatch.setattr(procs, "total_memory", lambda: 1024)
     engine.check_processes(force=True)
