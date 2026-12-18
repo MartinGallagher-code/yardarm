@@ -30,6 +30,7 @@ import collections
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -37,8 +38,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Deque, List, Optional
 
+from . import procs
+
 #: How long a stopped run has to end before its group is killed outright.
 STOP_GRACE = 5.0
+#: How long the output may go on after the agent itself has exited -- held
+#: open by something it left running -- before what is left is stopped.
+LINGER = 2.0
 #: How many lines of output are kept to stand in for a final message.
 TAIL_LINES = 200
 
@@ -300,7 +306,8 @@ class AgentRun:
     def __init__(self, argv: List[str], cwd: str, prompt: str, log_path: str,
                  final_path: str = "", on_line: Callable[[str], None] | None
                  = None, timeout: float = 3600.0, output: str = "text",
-                 env: dict | None = None) -> None:
+                 env: dict | None = None, tag: str = "",
+                 nice: int = 0, max_processes: int = 0) -> None:
         self.argv = argv
         self.cwd = cwd
         self.prompt = prompt
@@ -310,6 +317,13 @@ class AgentRun:
         self.timeout = timeout
         self.output = output
         self.env = env
+        #: The mark every process of this run carries (see procs).
+        self.tag = tag
+        #: How much lower than normal the run's priority is.
+        self.nice = max(0, min(19, int(nice)))
+        #: The yardarm-wide process limit; the run is capped well under the
+        #: machine's own (see procs.headroom).  0: no cap.
+        self.max_processes = max(0, int(max_processes))
         self.proc: Optional[subprocess.Popen] = None
         self.started = 0.0
         self._cancelled = False
@@ -334,9 +348,24 @@ class AgentRun:
                     return
                 time.sleep(0.05)
             self._signal(proc, signal.SIGKILL)
+            self._reap(proc)
 
         threading.Thread(target=finish, name="yardarm-stop",
                          daemon=True).start()
+
+    def _reap(self, proc: subprocess.Popen) -> None:
+        """Stop whatever the run left behind: the rest of its process group,
+        and every process anywhere that carries its mark."""
+        self._signal(proc, signal.SIGKILL)
+        if self.tag:
+            procs.stop(self.tag, grace=1.0)
+
+    def _watch(self, proc: subprocess.Popen) -> None:
+        """Once the agent has exited, give its output a moment, then stop
+        what it left running -- which also ends output something held open."""
+        proc.wait()
+        time.sleep(LINGER)
+        self._reap(proc)
 
     @staticmethod
     def _signal(proc: subprocess.Popen, sig: int) -> None:
@@ -363,6 +392,15 @@ class AgentRun:
                 pass
         env = dict(os.environ if self.env is None else self.env)
         env.setdefault("NO_COLOR", "1")
+        if self.tag:
+            env[procs.MARK] = self.tag
+        argv = list(self.argv)
+        if shutil.which(argv[0], path=env.get("PATH")):
+            # Only when the agent is there: a missing one must still be
+            # reported as missing, not as the wrapper failing to find it.
+            limit = procs.user_tasks() + procs.headroom(self.max_processes) \
+                if self.max_processes else 0
+            argv = procs.wrap(argv, self.nice, limit)
         with open(self.log_path, "a", encoding="utf-8") as log:
             log.write(f"# started {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                       f"# command: {' '.join(self.argv)}\n"
@@ -373,7 +411,7 @@ class AgentRun:
                     return RunResult(cancelled=True)
                 try:
                     self.proc = subprocess.Popen(
-                        self.argv, cwd=self.cwd, stdin=subprocess.PIPE,
+                        argv, cwd=self.cwd, stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         start_new_session=True, env=env)
                 except (FileNotFoundError, PermissionError) as exc:
@@ -387,8 +425,11 @@ class AgentRun:
                                      error=f"could not start: {exc}")
             self.started = time.monotonic()
             proc = self.proc
+            procs.register(self.tag, proc.pid)
             threading.Thread(target=self._feed, args=(proc,),
                              name="yardarm-stdin", daemon=True).start()
+            threading.Thread(target=self._watch, args=(proc,),
+                             name="yardarm-reap", daemon=True).start()
             timer = threading.Timer(self.timeout, self._on_timeout)
             timer.daemon = True
             timer.start()
@@ -412,6 +453,7 @@ class AgentRun:
                 code = proc.wait()
             finally:
                 timer.cancel()
+                self._reap(proc)
             log.write(f"# exited {code} at "
                       f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         tail = "\n".join(self._tail)

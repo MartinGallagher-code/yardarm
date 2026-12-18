@@ -72,7 +72,9 @@ class StubScript:
     queue moves on.  When a stage's queue is empty the stub gives the good
     answer: a full design, DONE, PASS, two planned tickets.  An answer is a
     string -- the final message -- or a dict of ``final``, ``exit``,
-    ``lines`` (printed as output first), ``sleep`` and ``write`` (files to
+    ``lines`` (printed as output first), ``sleep``, ``spawn`` and ``hold``
+    (shell commands left running, detached or holding the output), and
+    ``write`` (files to
     create in the working directory).
     """
 

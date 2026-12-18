@@ -70,11 +70,23 @@ git = yes
 ; Which agent does the work: codex (the default) or claude, or the name of an
 ; [agent:<name>] section of your own.  A project can choose its own.
 use = codex
-; How many agent runs may go at once, across every project.
-max_parallel = 4
-; How many of those may work on one project at once.  They share the
-; project's directory, so more than one at a time can step on each other.
-project_parallel = 2
+; How many agent runs may go at once, across every project.  Each run is
+; many processes -- the agent, a shell per command, builds, installs, tests --
+; so keep this small on a laptop.
+max_parallel = 2
+; How many of those may work on one project at once.
+project_parallel = 1
+; If the agents' processes, all of them together, ever pass this many, every
+; run is stopped and every project paused, before they take the machine
+; over.  0 turns the check off.
+max_processes = 300
+; The share of the machine's memory, in percent, the agents together may
+; use.  Past it every run is stopped and every project paused.  0 turns the
+; check off.
+max_memory = 50
+; How much lower than your own programs the agents run (0 to 19), so the
+; machine stays responsive while they work.  0 runs them at normal priority.
+nice = 10
 ; How many times a ticket may fail to build or fail its tests before it is
 ; moved to Blocked for a person to look at.
 max_attempts = 3
@@ -162,8 +174,11 @@ class Settings:
     root: str = DEFAULT_ROOT
     git: bool = True
     agent: str = DEFAULT_AGENT
-    max_parallel: int = 4
-    project_parallel: int = 2
+    max_parallel: int = 2
+    project_parallel: int = 1
+    max_processes: int = 300
+    max_memory: int = 50
+    nice: int = 10
     max_attempts: int = 3
     design_attempts: int = 3
     timeout_minutes: float = 60.0
@@ -258,8 +273,13 @@ def load() -> Settings:
         settings.git = True
     settings.agent = parser.get("agent", "use", fallback=DEFAULT_AGENT) \
         .strip() or DEFAULT_AGENT
-    settings.max_parallel = _int(parser, "agent", "max_parallel", 4)
-    settings.project_parallel = _int(parser, "agent", "project_parallel", 2)
+    settings.max_parallel = _int(parser, "agent", "max_parallel", 2)
+    settings.project_parallel = _int(parser, "agent", "project_parallel", 1)
+    settings.max_processes = _int(parser, "agent", "max_processes", 300,
+                                  low=0)
+    settings.nice = min(19, _int(parser, "agent", "nice", 10, low=0))
+    settings.max_memory = min(95, _int(parser, "agent", "max_memory", 50,
+                                       low=0))
     settings.max_attempts = _int(parser, "agent", "max_attempts", 3)
     settings.design_attempts = _int(parser, "agent", "design_attempts", 3)
     try:

@@ -55,12 +55,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import branches, manual, model, prompts
+from . import branches, manual, model, procs, prompts
 from .agent import AgentRun, RunResult
 from .config import Settings
 from .model import Ticket
 from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
                     Workspace, git_commit)
+from .theme import glyph
 from .util import plural, tokens
 
 #: How often the scheduler looks for work when nothing wakes it sooner.
@@ -69,6 +70,10 @@ TICK_SECONDS = 2.0
 MISSING_BACKOFF = 60.0
 #: How long quitting waits for stopped runs to end.
 SHUTDOWN_GRACE = 8.0
+#: How often the agents' processes are counted against max_processes while
+#: anything runs, and when nothing does.
+PROCESS_CHECK_SECONDS = 1.0
+PROCESS_IDLE_SECONDS = 10.0
 #: The key a project's planning run is filed under.
 PLAN_KEY = "#plan"
 #: The key a project's motif-suggesting run is filed under.
@@ -140,6 +145,13 @@ class Engine:
         #: Why no runs start just now, when an agent could not be started.
         self.problem = ""
         self.problem_until = 0.0
+        #: How many processes each project's agents have: slug -> n.
+        self.process_counts: Dict[str, int] = {}
+        #: How much memory all the agents' processes have, in bytes.
+        self.process_memory = 0
+        #: Why everything was stopped, until a project is started again.
+        self.alarm = ""
+        self._checked = 0.0
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -162,6 +174,7 @@ class Engine:
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
+                self.check_processes()
                 self.tick()
             except Exception as exc:          # never let the scheduler die
                 for project in list(self.ws.projects.values()):
@@ -183,6 +196,74 @@ class Engine:
                 self._done.wait(0.1)
         if self._thread is not None:
             self._thread.join(timeout=2)
+        # Nothing an agent started outlives yardarm.
+        procs.stop(procs.root_tag(self.ws.root), grace=1.0)
+
+    # -- the agents' processes --------------------------------------------------
+    def check_processes(self, force: bool = False) -> None:
+        """Count the agents' processes (every few seconds), and stop
+        everything if together they pass ``max_processes``."""
+        now = time.monotonic()
+        every = PROCESS_CHECK_SECONDS if self.tasks or self.process_counts \
+            else PROCESS_IDLE_SECONDS
+        if not force and now - self._checked < every:
+            return
+        self._checked = now
+        usage = procs.usage_by_project(self.ws.root)
+        self.process_counts = {slug: u.processes for slug, u in usage.items()}
+        self.process_memory = sum(u.memory for u in usage.values())
+        limit = self.settings.max_processes
+        total = sum(self.process_counts.values())
+        if limit and total > limit:
+            self.stop_all(f"the agents had {total} processes, over the "
+                          f"limit of {limit} (max_processes in the settings)",
+                          record=True)
+            return
+        machine = procs.total_memory()
+        share = self.settings.max_memory
+        if share and machine and self.process_memory > machine * share / 100:
+            self.stop_all(
+                f"the agents were using "
+                f"{procs.human_bytes(self.process_memory)} of memory, over "
+                f"{share}% of the machine's "
+                f"{procs.human_bytes(machine)} (max_memory in the settings)",
+                record=True)
+
+    def process_total(self) -> int:
+        return sum(self.process_counts.values())
+
+    def stop_all(self, reason: str, record: bool = False
+                 ) -> Tuple[int, int]:
+        """Stop every run and pause every project; (runs, processes).
+
+        Every process is frozen before any is killed, so a run that is
+        starting copies of itself cannot outpace it.  With ``record``, what
+        they were is written to a file in the projects folder first.
+        """
+        with self.lock:
+            runs = 0
+            for task in list(self.tasks.values()):
+                if not task.discard:
+                    runs += 1
+                self._stop_task(task, reason)
+            for project in self.ws.projects.values():
+                if project.state == model.RUNNING:
+                    project.state = model.PAUSED
+                    project.save()
+                    project.log("", LOG_ERROR, f"Stopped and paused: {reason}")
+            self.alarm = f"STOPPED: {reason}"
+        path = os.path.join(self.ws.root, time.strftime(
+            "process-snapshot-%Y%m%d-%H%M%S.txt")) if record else None
+        stopped = procs.stop(procs.root_tag(self.ws.root), freeze=True,
+                             record=path)
+        if path and os.path.exists(path):
+            with self.lock:
+                for project in self.ws.projects.values():
+                    project.log("", LOG_EVENT,
+                                f"What the processes were: {path}")
+        self.process_counts = {}
+        self.process_memory = 0
+        return runs, stopped
 
     def recover(self) -> None:
         """Clear runs a previous session left marked as going.
@@ -191,6 +272,15 @@ class Engine:
         ticket.  The run is long gone; the ticket stays where it is, so the
         engine picks the work up again from the board as it stands.
         """
+        left = procs.count_by_project(self.ws.root)
+        if left:
+            procs.stop(procs.root_tag(self.ws.root), grace=2.0)
+            for project in self.ws.projects.values():
+                n = left.get(project.slug, 0)
+                if n:
+                    project.log("", LOG_EVENT,
+                                f"Stopped {plural(n, 'process', 'processes')}"
+                                f" an earlier session's agents left running")
         with self.lock:
             for project in self.ws.projects.values():
                 for ticket in project.tickets.values():
@@ -236,8 +326,14 @@ class Engine:
         """The status line's summary of the engine."""
         running = self.live()
         text = f"Agents {len(running)}/{self.settings.max_parallel}"
+        total = self.process_total()
+        if total:
+            text += (f" {glyph('dot')} {total} proc "
+                     f"{procs.human_bytes(self.process_memory)}")
         if self.problem and time.time() < self.problem_until:
             text = f"{self.problem}  {text}"
+        if self.alarm:
+            text = f"STOPPED  {text}"
         return text
 
     # -- scheduling ------------------------------------------------------------
@@ -382,7 +478,10 @@ class Engine:
         run = self.runner(argv, cwd, prompt, base + ".log",
                           final_path=base + ".result.md", on_line=on_line,
                           timeout=self.settings.timeout_minutes * 60,
-                          output=profile.output)
+                          output=profile.output,
+                          tag=procs.run_tag(self.ws.root, project.slug),
+                          nice=self.settings.nice,
+                          max_processes=self.settings.max_processes)
         task = Task(project=project, ticket_id=ticket.id if ticket else "",
                     stage=stage, number=number, agent=profile.name, run=run,
                     started=now, cwd=cwd, own_branch=own_branch)
@@ -988,6 +1087,7 @@ class Engine:
     # -- what a person does ----------------------------------------------------
     def start_project(self, project: Project) -> None:
         with self.lock:
+            self.alarm = ""
             project.state = model.RUNNING
             project.save()
             work = sum(1 for t in project.tickets.values()

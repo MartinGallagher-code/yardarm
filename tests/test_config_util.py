@@ -17,7 +17,7 @@ def test_the_settings_file_is_made_with_the_defaults():
     assert os.path.exists(path)
     settings = config.load()
     assert settings.agent == "codex"
-    assert settings.max_parallel == 4
+    assert settings.max_parallel == 2
     assert settings.git is True
     assert set(settings.profiles) >= {"codex", "claude"}
     assert settings.profile("claude").output == "claude-stream-json"
@@ -54,7 +54,7 @@ def test_settings_can_be_changed_and_broken():
     assert config.save_value("ui", "brand_new", "1")
     assert config.save_value("other", "thing", "2")
     settings = config.load()
-    assert settings.max_parallel == 4
+    assert settings.max_parallel == 2
     assert settings.git is True
     assert settings.timeout_minutes == 60.0
     mine = settings.profiles["mine"]

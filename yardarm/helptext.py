@@ -31,6 +31,9 @@ SECTIONS = (
         ("R", "Restart from the current state: stop, re-read the project "
               "from disk, clear retry counts, start again."),
         ("P", "Plan tickets from the requirements (added to the Backlog)."),
+        ("K", "Stop every agent run now, everything they started with them, "
+              "and pause every project. The status line counts the agents' "
+              "processes; past max_processes (300) yardarm does this itself."),
         ("l", "The project's activity log, full size."),
         ("W", "Open a file -- a built manual, a PDF, a picture -- in its "
               "own application ([ui] opener in the settings)."),
