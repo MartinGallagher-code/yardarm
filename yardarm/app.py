@@ -31,7 +31,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, textedit, theme)
+               manual, model, oldnames, textedit, theme)
 from .config import Settings
 from .engine import Engine
 from .model import Ticket
@@ -813,16 +813,17 @@ class App:
                                          if root_changed else ""))
 
     def a_quit(self) -> None:
+        """F10, Ctrl-C and Exit: always asked first, No the default, so a
+        stray key does not end the session."""
         live = self.engine.live()
+        text = "Quit yardarm?"
         if live:
-            if not dialogs.confirm(
-                    self.stdscr, "Quit",
-                    f"{plural(len(live), 'agent run')} going. Quitting stops "
+            text = (f"{plural(len(live), 'agent run')} going. Quitting stops "
                     f"{'it' if len(live) == 1 else 'them'};\nthe work is "
                     f"picked up again the next time yardarm runs.\n\n"
-                    f"Quit yardarm?"):
-                return
-        self.running = False
+                    + text)
+        if dialogs.confirm(self.stdscr, "Quit", text):
+            self.running = False
 
     # -- projects ---------------------------------------------------------------
     def a_new_project(self) -> None:
@@ -1584,7 +1585,7 @@ class App:
 # ---------------------------------------------------------------------------
 
 def _main(stdscr, workspace: Workspace, engine: Engine,
-          settings: Settings) -> None:
+          settings: Settings, notes: Optional[List[str]] = None) -> None:
     if curses.has_colors():
         curses.start_color()
         try:
@@ -1600,6 +1601,8 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
     # Raw mode: flow control would otherwise eat Ctrl-S, the editor's save.
     curses.raw()
     app = App(stdscr, workspace, engine, settings)
+    if notes:
+        app.say("; ".join(notes))
     settings.scheme = app.apply_scheme(settings.scheme)
     app.run()
 
@@ -1631,6 +1634,8 @@ def main(argv: List[str] | None = None) -> int:
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
+    # yardarm was called dropbuild: its folders move to yardarm's names.
+    notes = oldnames.move_from_dropbuild(root_given=bool(args.root))
     config.ensure_config()
     settings = config.load()
     if args.root:
@@ -1653,6 +1658,9 @@ def main(argv: List[str] | None = None) -> int:
               file=sys.stderr)
         return 1
     workspace.load()
+    for project in workspace.projects.values():
+        for note in notes:
+            project.log("", LOG_EVENT, note)
     engine = Engine(workspace, settings)
 
     try:
@@ -1663,7 +1671,7 @@ def main(argv: List[str] | None = None) -> int:
         signal.signal(sig, _exit_on_signal)
     engine.start()
     try:
-        curses.wrapper(_main, workspace, engine, settings)
+        curses.wrapper(_main, workspace, engine, settings, notes)
     except KeyboardInterrupt:
         pass
     finally:

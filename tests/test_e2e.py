@@ -79,6 +79,14 @@ def test_yardarm_works_a_ticket_to_review_and_quits(tmp_path, script):
         pump(0.6)
         assert b"Todo app" in screen
         os.write(master, F10)
+        # F10 asks first; it does not quit on its own.
+        for _ in range(50):
+            pump(0.1)
+            if b"Quit yardarm?" in screen:
+                break
+        assert b"Quit yardarm?" in screen
+        assert proc.poll() is None
+        os.write(master, b"y")
         for _ in range(100):
             pump(0.1)
             if proc.poll() is not None:

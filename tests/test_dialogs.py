@@ -74,7 +74,8 @@ def test_dropdown(monkeypatch):
              {"sep": True},
              {"label": "~T~wo", "name": "two", "disabled": True},
              {"label": "T~h~ree", "name": "three", "checked": True}]
-    script_keys(monkeypatch, [curses.KEY_DOWN, 10])
+    # Down stops on the greyed-out Two; Enter there does nothing.
+    script_keys(monkeypatch, [curses.KEY_DOWN, 10, curses.KEY_DOWN, 10])
     assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) == "three"
     script_keys(monkeypatch, [curses.KEY_END, curses.KEY_HOME, " "])
     assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) == "one"
@@ -89,6 +90,49 @@ def test_dropdown(monkeypatch):
     script_keys(monkeypatch, [27])
     assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) is None
     assert dialogs.dropdown(None, [], 1, 2) is None
+
+
+def test_the_arrows_move_over_greyed_out_items(monkeypatch):
+    """A menu that is mostly greyed out -- the Ticket menu with no ticket
+    chosen -- still answers Up and Down, and draws the greyed item under
+    the cursor in a colour of its own."""
+    items = [{"label": "~N~ew ticket...", "name": "new_ticket", "key": "n"},
+             {"label": "~O~pen", "name": "open_ticket", "disabled": True},
+             {"sep": True},
+             {"label": "~M~ove to...", "name": "move", "disabled": True,
+              "key": "m"}]
+    drawn: list = []
+    real = dialogs.theme.paint_caption
+
+    def caption(win, y, x, text, role, hot):
+        drawn.append((text, role))
+        return real(win, y, x, text, role, hot)
+
+    monkeypatch.setattr(dialogs.theme, "paint_caption", caption)
+    script_keys(monkeypatch, [curses.KEY_DOWN, 10, "o"])
+    assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) is None
+    assert ("~O~pen", "menuseldim") in drawn
+    assert ("~M~ove to...", "menudim") in drawn
+    # Down skips the separator, wraps round, and comes back to the start.
+    script_keys(monkeypatch, [curses.KEY_DOWN, curses.KEY_DOWN, 10,
+                              curses.KEY_DOWN, 10])
+    assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) == \
+        "new_ticket"
+    script_keys(monkeypatch, [curses.KEY_UP, 10, curses.KEY_HOME, 10])
+    assert on_screen(lambda s: dialogs.dropdown(s, items, 1, 2)) == \
+        "new_ticket"
+    # All greyed out: the cursor still shows and moves; nothing is chosen.
+    greyed = [dict(item, disabled=True) for item in items]
+    drawn.clear()
+    script_keys(monkeypatch, [10, curses.KEY_DOWN, curses.KEY_END, " "])
+    assert on_screen(lambda s: dialogs.dropdown(s, greyed, 1, 2)) is None
+    assert ("~N~ew ticket...", "menuseldim") in drawn
+    assert ("~O~pen", "menuseldim") in drawn
+    assert ("~M~ove to...", "menuseldim") in drawn
+    # Nothing but separators: nothing to stand on, nothing chosen.
+    script_keys(monkeypatch, [curses.KEY_DOWN, 10])
+    assert on_screen(lambda s: dialogs.dropdown(s, [{"sep": True}], 1, 2)) \
+        is None
 
 
 def test_message_and_help(monkeypatch):

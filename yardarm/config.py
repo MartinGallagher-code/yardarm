@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 import shlex
 from dataclasses import dataclass, field
 from typing import Dict
@@ -240,10 +241,17 @@ class Settings:
                 or self.profiles[DEFAULT_AGENT])
 
 
+def config_base() -> str:
+    """Where programs keep their settings folders: $XDG_CONFIG_HOME, or
+    ~/.config."""
+    return os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+
+
 def config_dir() -> str:
     """The settings folder: yardarm's, or dropbuild's when only that one
-    exists (yardarm was called dropbuild), so old settings still count."""
-    base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    exists (yardarm was called dropbuild, and moves it across on start:
+    see :mod:`yardarm.oldnames`), so old settings still count."""
+    base = config_base()
     new = os.path.join(base, "yardarm")
     old = os.path.join(base, "dropbuild")
     if not os.path.isdir(new) and os.path.isfile(
@@ -264,6 +272,54 @@ def ensure_config() -> str:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(DEFAULT_CONFIG)
     return path
+
+
+_SECTION = re.compile(r"^\s*\[([^\]]*)\]")
+_ROOT = re.compile(r"^(\s*root\s*[=:]\s*)(.*?)(\s*)$", re.IGNORECASE)
+
+
+def rewrite_root(text: str, value: str) -> str:
+    """``text``, a settings file, with ``[workspace]``'s root set to
+    ``value``; every other line, comments included, as it was."""
+    out = []
+    section = ""
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        found = _SECTION.match(body)
+        if found:
+            section = found.group(1).strip()
+        elif section == "workspace":
+            root = _ROOT.match(body)
+            if root:
+                line = root.group(1) + value + root.group(3) + ending
+        out.append(line)
+    return "".join(out)
+
+
+def written_root() -> str:
+    """The projects folder exactly as the settings file gives it, or ""."""
+    return _parser().get("workspace", "root", fallback="").strip()
+
+
+def write_root(value: str) -> None:
+    """Set ``[workspace]``'s root in the settings file, keeping the rest of
+    it as it is; raises OSError when the file cannot be written."""
+    path = config_path()
+    with open(path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    fresh = path + ".new"
+    with open(fresh, "w", encoding="utf-8", newline="") as handle:
+        handle.write(rewrite_root(text, value))
+    try:
+        os.chmod(fresh, os.stat(path).st_mode & 0o777)
+        os.replace(fresh, path)
+    except OSError:
+        try:
+            os.remove(fresh)
+        except OSError:
+            pass
+        raise
 
 
 def _parser() -> configparser.ConfigParser:

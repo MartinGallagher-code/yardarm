@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 — 2026-12-18
+
+- dropbuild's folders move to yardarm's: the first time yardarm starts it
+  moves `~/.config/dropbuild` to `~/.config/yardarm` and
+  `~/dropbuild-projects` to `~/yardarm-projects`, changes the settings'
+  `root` to match (the rest of the file stays as it was) and repairs each
+  project's ticket worktrees. Nothing moves while another yardarm is using
+  the old folder, over a `~/yardarm-projects` that already has something
+  in it, with `--root`, or when the settings name a folder of your own;
+  the hint line says why.
+- The arrow keys move through every item of a menu, the greyed-out ones
+  too, as in Turbo Vision. The Ticket menu, mostly greyed out until a
+  ticket is chosen on the board, would not move at all. A greyed item under
+  the cursor has its own colour, `menuseldim`; Enter on it does nothing.
+- F10, Ctrl-C and Project → Exit always ask before yardarm closes, not
+  only while agents are running. No is the default; Y quits.
+- The README says that a settings file from an older yardarm has no line
+  for a setting added since, and that such a setting has its default.
+- The package's links name the yardarm repository.
+
 ## 0.7.1 — 2026-12-18
 
 - A `CLAUDE.md` for sessions that work on yardarm: every task is a ticket in

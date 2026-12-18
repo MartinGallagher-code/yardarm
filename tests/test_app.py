@@ -19,7 +19,7 @@ from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
-                     with_curses_screen)
+                     script_keys, with_curses_screen)
 
 
 @pytest.fixture
@@ -471,7 +471,7 @@ def test_views_and_navigation(app, monkeypatch):
 
 
 def test_fkeys_and_quit(app, monkeypatch, engine, script):
-    scripted = ScriptedDialogs(monkeypatch)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[True, True])
     app.handle_key(curses.KEY_F1)
     assert scripted.seen[-1][0] == "help"
     app.handle_key(curses.KEY_F10)
@@ -479,6 +479,30 @@ def test_fkeys_and_quit(app, monkeypatch, engine, script):
     app.running = True
     app.handle_key(3)
     assert not app.running
+    assert scripted.kinds() == ["help", "confirm", "confirm"]
+
+
+def test_quitting_always_asks_first(app, monkeypatch):
+    """With nothing running, F10, Ctrl-C and Exit still ask; No stays."""
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, False, False])
+    app.handle_key(curses.KEY_F10)
+    app.handle_key(3)
+    app.act("quit")
+    assert app.running
+    assert [entry[0] for entry in scripted.seen] == ["confirm"] * 3
+    assert all("Quit yardarm?" in str(entry) for entry in scripted.seen)
+
+
+def test_the_quit_question_defaults_to_no(monkeypatch):
+    """Enter alone, Esc, N or Ctrl-C in the question keep yardarm open."""
+    from yardarm import dialogs
+    for keys in ([10], [27], ["n"], [3]):
+        script_keys(monkeypatch, keys)
+        assert not with_curses_screen(
+            30, 100, lambda s: dialogs.confirm(s, "Quit", "Quit yardarm?"))
+    script_keys(monkeypatch, ["y"])
+    assert with_curses_screen(
+        30, 100, lambda s: dialogs.confirm(s, "Quit", "Quit yardarm?"))
 
 
 def test_quitting_with_runs_going_asks(app, monkeypatch, engine, script):
@@ -575,6 +599,32 @@ def test_the_menu_bar(app, monkeypatch):
     assert scripted.seen[0][2] == app_module.menu_layout()[3][0]
 
 
+def test_the_ticket_menu_answers_the_arrows_with_no_ticket(app, monkeypatch):
+    """From the projects list no ticket is chosen, so only New ticket can be
+    used; the arrows still walk the whole Ticket menu."""
+    project_with_board(app)
+    app.views.pop()                         # back to the projects list
+    assert app.ticket() is None
+    items = app._menu_items(2)
+    assert [i["name"] for i in items if "name" in i
+            and not i.get("disabled")] == ["new_ticket"]
+    drawn: list = []
+    real = app_module.dialogs.theme.paint_caption
+
+    def caption(win, y, x, text, role, hot):
+        drawn.append((text, role))
+        return real(win, y, x, text, role, hot)
+
+    monkeypatch.setattr(app_module.dialogs.theme, "paint_caption", caption)
+    keys = [curses.KEY_DOWN] * 4 + [10, curses.KEY_HOME, 10]
+    script_keys(monkeypatch, keys)
+    chosen = with_curses_screen(
+        36, 120, lambda s: app_module.dialogs.dropdown(s, items, 1, 10))
+    assert chosen == "new_ticket"
+    under_cursor = [text for text, role in drawn if role == "menuseldim"]
+    assert under_cursor[:4] == [i["label"] for i in items[1:5]]
+
+
 # ---------------------------------------------------------------------------
 # On a real screen
 # ---------------------------------------------------------------------------
@@ -659,7 +709,7 @@ def test_a_terminal_too_small(app):
 def test_the_loop_runs_until_quit(app, monkeypatch):
     def run(stdscr):
         app.stdscr = stdscr
-        script = ScriptedDialogs(monkeypatch)
+        script = ScriptedDialogs(monkeypatch, confirm=[True])
         keys = iter([-1, curses.KEY_RESIZE, curses.KEY_F10])
         monkeypatch.setattr(app_module, "read_key", lambda win: next(keys))
         app.run()
@@ -691,7 +741,7 @@ def test_main_refuses_an_unknown_agent(tmp_path):
 def test_main_starts_and_stops(tmp_path, monkeypatch):
     seen = {}
 
-    def wrapper(fn, workspace, engine, settings):
+    def wrapper(fn, workspace, engine, settings, notes):
         seen["root"] = workspace.root
         seen["agent"] = settings.agent
 

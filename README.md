@@ -39,7 +39,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.7.1   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.8.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -127,8 +127,12 @@ output (`o`).
 Everything else the system does itself. A person moving a ticket stops any
 run on it and resets its retry counts.
 
-Esc opens the menu bar, and Alt+letter opens a menu directly. F1 lists
-every key.
+Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
+menu the arrow keys move through every item, the greyed-out ones too: those
+need something that is not there yet (a ticket chosen on the board, say),
+and Enter on one does nothing. F1 lists every key. F10, Ctrl-C and
+Project → Exit always ask before yardarm closes; No is the default, so Y
+quits.
 
 ## Running the project
 
@@ -356,7 +360,17 @@ why.
 
 `~/.config/yardarm/config.ini` is created with every setting and a
 comment on each the first time yardarm runs. You can edit it from inside
-yardarm (≡ → Settings file).
+yardarm (≡ → Settings file). It is never rewritten after that, so a file
+made by an older yardarm has no line for a setting added since: such a
+setting has its default (below) until you add the line yourself.
+
+yardarm was called dropbuild. The first time it starts it moves
+dropbuild's settings (`~/.config/dropbuild`) and projects
+(`~/dropbuild-projects`) to yardarm's places, and changes the settings'
+`root` to match. It leaves them where they are, and says why on the hint
+line, when another yardarm is using the old folder, when
+`~/yardarm-projects` already has something in it, when you gave `--root`,
+or when the settings name a projects folder of your own.
 
 ```ini
 [workspace]
@@ -475,6 +489,7 @@ too). The parts most worth knowing:
 | `logtime`, `logagent`, `logevent` | the activity log: times, agents' output, events |
 | `hint`, `hintkey` | the hint line above the key bar |
 | `menu`, `menuhot`, `menusel` | the menu bar, its hot letters, the open item |
+| `menudim`, `menuseldim` | a greyed-out menu item, and one under the cursor |
 | `keybar`, `keybarkey` | the F-key bar |
 | `dialog`, `dialogdim`, `input` | dialogs, their notes, the text you type |
 | `cursor`, `sel` | the line under the cursor, in lists and in menus |

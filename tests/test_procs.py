@@ -311,12 +311,14 @@ def test_the_wrapper_caps_and_lowers_and_execs(tmp_path):
     script = ("import os, resource, sys; open(sys.argv[1], 'w').write("
               "'%d %d' % (os.nice(0), resource.getrlimit("
               "resource.RLIMIT_NPROC)[0]))")
+    # Counted once: threads other tests leave can end before a second count.
+    cap = procs.user_tasks() + 500
     argv = procs.wrap([sys.executable, "-c", script, str(out)], nice=3,
-                      limit=procs.user_tasks() + 500)
+                      limit=cap)
     assert subprocess.run(argv).returncode == 0
     nice, limit = map(int, out.read_text().split())
     assert nice >= min(19, os.nice(0) + 3)
-    assert 0 < limit <= procs.user_tasks() + 500
+    assert 0 < limit <= cap
     assert procs.wrap(["true"]) == ["true"]
     missing = subprocess.run(procs.wrap(["yardarm-no-such-agent"], nice=1),
                              capture_output=True, text=True)
