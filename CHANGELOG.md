@@ -14,6 +14,13 @@
   too, as in Turbo Vision. The Ticket menu, mostly greyed out until a
   ticket is chosen on the board, would not move at all. A greyed item under
   the cursor has its own colour, `menuseldim`; Enter on it does nothing.
+- `x` runs a ticket's own work while it is not Done. Until then its code
+  is only in its worktree, but `x` always ran in `workspace/`, so trying a
+  ticket in Review failed with "No such file or directory". On a ticket
+  that is not Done, `x` runs in its worktree; elsewhere, in the worktree of
+  the ticket whose build said how to start it, while that one is not Done.
+  The run dialog says where, `W` runs the workspace instead, and a guess
+  from the files looks in the same place.
 - F10, Ctrl-C and Project → Exit always ask before yardarm closes, not
   only while agents are running. No is the default; Y quits.
 - The README says that a settings file from an older yardarm has no line

@@ -138,7 +138,12 @@ quits.
 
 `x` starts the project the way a person would try it: yardarm puts its
 screen away, runs the command on the terminal in the project's `workspace/`,
-and comes back when you press Enter after it ends. Ctrl-C stops the program
+and comes back when you press Enter after it ends. A ticket's work stays in
+its own folder (`worktrees/<id>`, on its own branch) until it is Done, so
+`x` on a ticket that is not Done yet -- one in Review, say -- runs that
+ticket's work there; anywhere else it runs the work of the ticket whose
+build said how to start it, while that ticket is not Done. The run dialog
+says which, and `W` runs the workspace (what is Done) instead. Ctrl-C stops the program
 and not yardarm. You never have to say how to start it; the command comes
 from, in order:
 

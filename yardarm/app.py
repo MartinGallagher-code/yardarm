@@ -1139,13 +1139,18 @@ class App:
         os.makedirs(project.workspace_dir, exist_ok=True)
         return project.workspace_dir
 
-    def _child_env(self, project: Project) -> Dict[str, str]:
+    def _child_env(self, project: Project,
+                   directory: str = "") -> Dict[str, str]:
+        """The environment of a program or shell started for ``project``;
+        ``YARDARM_WORKSPACE`` is the code it works on: ``directory`` (a
+        ticket's worktree, say) or the project's workspace."""
         env = dict(os.environ)
+        workspace = directory or project.workspace_dir
         env["YARDARM_PROJECT"] = project.path
-        env["YARDARM_WORKSPACE"] = project.workspace_dir
+        env["YARDARM_WORKSPACE"] = workspace
         # The old names too, for scripts written when yardarm was dropbuild.
         env["DROPBUILD_PROJECT"] = project.path
-        env["DROPBUILD_WORKSPACE"] = project.workspace_dir
+        env["DROPBUILD_WORKSPACE"] = workspace
         return env
 
     def a_shell(self) -> None:
@@ -1172,35 +1177,80 @@ class App:
             return here
         return self._workspace(project)
 
+    def run_places(self, project: Project
+                   ) -> List[Tuple[str, str, str, str]]:
+        """Where the project can be run, the default first: (key, what it
+        is, the choice's label, directory).
+
+        A ticket that is not Done has its work only in its own worktree, on
+        its own branch, until it is merged into the workspace.  So the
+        ticket in view comes first when it has one; then the ticket whose
+        run said how to start the project, which wrote the files that
+        command names; then the workspace, which holds what is Done.
+        """
+        places: List[Tuple[str, str, str, str]] = []
+        wanted: List[str] = []
+        ticket = self.ticket()
+        if ticket is not None:
+            wanted.append(ticket.id)
+        if project.run_from and project.run_from not in wanted:
+            wanted.append(project.run_from)
+        for ticket_id in wanted:
+            found = project.tickets.get(ticket_id)
+            path = project.worktree_dir(ticket_id)
+            if found is None or found.column == model.DONE \
+                    or not os.path.isdir(path):
+                continue
+            places.append(("r" if not places else "t",
+                           f"{ticket_id}'s own work "
+                           f"({model.column_title(found.column)}, not Done "
+                           f"yet)", f"Run {ticket_id}'s work instead", path))
+        places.append(("r" if not places else "w",
+                       "the workspace: what is Done",
+                       "Run the workspace instead (what is Done)",
+                       project.workspace_dir))
+        return places
+
     def a_run(self) -> None:
         project = self.project()
         assert project is not None
         with self.ws.lock:
-            found = launch.resolve(project)
+            places = self.run_places(project)
+            _key, where, _label, directory = places[0]
+            found = launch.resolve(project, directory)
         if found is None:
             self._no_run_command(project)
             return
+        options = [("r", "Run it", directory)]
+        for key, _what, label, path in places[1:]:
+            options.append((key, label, path))
+        options += [("c", "Change the command...", ""),
+                    ("a", "Ask the agent how to start it", "")]
         choice = dialogs.menu(
             self.stdscr, f"Run {project.name}",
-            ["Run it", "Change the command...", "Ask the agent how to start it"],
-            keys=["r", "c", "a"],
+            [label for _key, label, _path in options],
+            keys=[key for key, _label, _path in options],
             text=f"$ {found.command}\n\nFrom {found.why}.\nRuns in "
-                 f"{project.workspace_dir}")
-        if choice == 1:
+                 f"{directory}\n-- {where}.")
+        if choice is None:
+            return
+        key, _label, path = options[choice]
+        if key == "c":
             self.a_run_command()
-            return
-        if choice == 2:
+        elif key == "a":
             self._ask_how_to_run(project)
-            return
-        if choice != 0:
-            return
-        self.run_project(project, found.command)
+        else:
+            self.run_project(project, found.command, path)
 
-    def run_project(self, project: Project, command: str) -> None:
-        directory = self._workspace(project)
+    def run_project(self, project: Project, command: str,
+                    directory: str = "") -> None:
+        """Run ``command`` on the terminal in ``directory`` (a ticket's
+        worktree), or in the project's workspace."""
+        if not directory or directory == project.workspace_dir:
+            directory = self._workspace(project)
         code, error = self.outside(
             [RUN_SHELL, "-c", command], cwd=directory,
-            env=self._child_env(project), pause=True,
+            env=self._child_env(project, directory), pause=True,
             banner=f"yardarm: running {project.name}\n  $ {command}\n"
                    f"  in {directory}\n  Ctrl-C stops it.\n")
         said = f"could not start: {error}" if error else f"exit status {code}"
@@ -1238,7 +1288,8 @@ class App:
         with self.ws.lock:
             found = launch.resolve(project)
             agents = project.run_command
-        notes = ["It runs with /bin/sh in the project's workspace.",
+        notes = ["It runs with /bin/sh in the project's workspace, or in",
+                 "a ticket's own folder while that ticket is not Done.",
                  "Blank: use the agent's command, or yardarm's guess."]
         if agents:
             notes.insert(0, f"The agent's: {agents}")

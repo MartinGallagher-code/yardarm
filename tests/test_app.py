@@ -878,6 +878,73 @@ def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
     assert no_screen == [True]                 # Esc ran nothing
 
 
+def test_run_on_a_ticket_not_done_runs_its_own_work(app, monkeypatch,
+                                                     no_screen):
+    """A ticket's work stays in its own worktree until it is Done: x on it
+    runs there, and W runs the workspace instead."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    project.set_run_command('pwd -P > ran.txt; echo "$YARDARM_WORKSPACE" '
+                            '>> ran.txt', ticket.id)
+    app.view.select(ticket.id)
+    assert app.ticket() is ticket
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    _kind, _title, options, text = scripted.seen[0]
+    assert f"Runs in {tree}" in text
+    assert f"{ticket.id}'s own work (Review, not Done yet)" in text
+    assert options == ["Run it",
+                       "Run the workspace instead (what is Done)",
+                       "Change the command...",
+                       "Ask the agent how to start it"]
+    with open(os.path.join(tree, "ran.txt"), encoding="utf-8") as handle:
+        assert handle.read().split() == [os.path.realpath(tree), tree]
+    assert not os.path.exists(os.path.join(project.workspace_dir, "ran.txt"))
+    # The workspace instead: what is Done.
+    ScriptedDialogs(monkeypatch, menu=[1])
+    key(app, "x")
+    ran = os.path.join(project.workspace_dir, "ran.txt")
+    with open(ran, encoding="utf-8") as handle:
+        assert handle.read().split() == [
+            os.path.realpath(project.workspace_dir), project.workspace_dir]
+    # Change the command and ask the agent are still where their keys say.
+    ScriptedDialogs(monkeypatch, menu=[2], prompt=[None])
+    key(app, "x")
+    assert project.run_override == ""
+
+
+def test_run_follows_the_ticket_that_said_how(app, monkeypatch, no_screen):
+    """Away from the ticket -- the projects list -- x runs the work of the
+    ticket whose run gave the command while it is not Done, and the
+    workspace once it is; a guess looks where the command will run."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    with open(os.path.join(tree, "run.sh"), "w") as handle:
+        handle.write("pwd -P > ran.txt\n")
+    project.run_from = ticket.id                 # said by its run, then
+    app.views.pop()                              # back to the projects list
+    assert app.ticket() is None
+    # No command known: the guess finds run.sh in the ticket's worktree.
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert "run.sh" in scripted.seen[0][3]
+    assert f"Runs in {tree}" in scripted.seen[0][3]
+    assert os.path.exists(os.path.join(tree, "ran.txt"))
+    # Once the ticket is Done its work is the workspace's.
+    project.move(ticket, model.DONE, model.AUTHOR_SYSTEM)
+    project.set_run_command("pwd -P > ran.txt", ticket.id)
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert scripted.seen[0][2] == ["Run it", "Change the command...",
+                                   "Ask the agent how to start it"]
+    assert f"Runs in {project.workspace_dir}" in scripted.seen[0][3]
+    assert os.path.exists(os.path.join(project.workspace_dir, "ran.txt"))
+
+
 def test_ctrl_c_reaches_the_program_not_yardarm(app, monkeypatch,
                                                   no_screen):
     import signal
