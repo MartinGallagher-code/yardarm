@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — 2026-12-18
+
+- A `CLAUDE.md` for sessions that work on yardarm: every task is a ticket in
+  shared_tools, bundles and handovers are made with shared_tools' scripts,
+  and where the version is written.
+- CI checks that every change moves the version: `tests/check_version.sh`
+  (shared_tools' template) runs on every pull request and push to `main`.
+
 ## 0.7.0 — 2026-12-18
 
 - Readable colours. On a 256-colour terminal the schemes are drawn in exact
