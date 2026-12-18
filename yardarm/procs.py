@@ -351,6 +351,10 @@ def stop(prefix: str, grace: float = 2.0, freeze: bool = False,
             break
         _send(late, signal.SIGKILL)
         seen.update(dict.fromkeys(late))
+    # A killed process takes a moment to be gone; return once they are.
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and any(_alive(pid) for pid in seen):
+        time.sleep(0.02)
     _forget_finished()
     return len(seen)
 

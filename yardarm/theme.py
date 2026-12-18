@@ -13,6 +13,13 @@ The rules the look depends on:
 
 * Backgrounds are explicit.  A terminal's own colours are never borrowed, so
   the desktop is Borland blue whatever the user's palette happens to be.
+* On a terminal with 256 colours each name is drawn in an exact colour
+  (:data:`EXACT`) rather than whatever the terminal's profile calls "yellow"
+  or "light grey" -- a profile can otherwise wash a scheme out.  The exact
+  colours are picked to be read, and every scheme's text clears a contrast
+  bar in them (the tests check).  ``exact = False`` keeps the terminal's own.
+* Any role of any scheme can be recoloured from the settings
+  (:func:`parse_spec`), for whatever is still hard to see on a given screen.
 * A role that cannot be given a colour pair -- a monochrome terminal, or one
   that has run out of pairs -- falls back to a monochrome attribute chosen for
   that role, so the layout survives even when the colours do not.
@@ -26,7 +33,8 @@ import codecs
 import curses
 import locale
 import os
-from typing import Dict, Tuple
+import re
+from typing import Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # The palette
@@ -52,6 +60,29 @@ EGA: Dict[str, Tuple[int, bool]] = {
     "white": (7, True),
 }
 
+#: The colour each name is drawn in on a 256-colour terminal: (xterm index,
+#: (r, g, b)).  Close to the VGA colours, but chosen to be read: green is a
+#: shade darker so white and black both stand out on it, and the greys sit
+#: further from blue and black.
+EXACT: Dict[str, Tuple[int, Tuple[int, int, int]]] = {
+    "black": (16, (0, 0, 0)),
+    "blue": (19, (0, 0, 175)),
+    "green": (28, (0, 135, 0)),
+    "cyan": (37, (0, 175, 175)),
+    "red": (124, (175, 0, 0)),
+    "magenta": (127, (175, 0, 175)),
+    "brown": (130, (175, 95, 0)),
+    "lightgray": (250, (188, 188, 188)),
+    "darkgray": (241, (98, 98, 98)),
+    "lightblue": (63, (95, 95, 255)),
+    "lightgreen": (83, (95, 255, 95)),
+    "lightcyan": (87, (95, 255, 255)),
+    "lightred": (203, (255, 95, 95)),
+    "lightmagenta": (207, (255, 95, 255)),
+    "yellow": (227, (255, 255, 95)),
+    "white": (231, (255, 255, 255)),
+}
+
 _NORMAL = curses.A_NORMAL
 _BOLD = curses.A_BOLD
 _REV = curses.A_REVERSE
@@ -71,18 +102,18 @@ ROLES: Dict[str, Role] = {
     "menu": ("black", "lightgray", 0, _REV),
     "menuhot": ("red", "lightgray", 0, _REV | _BOLD),
     "menusel": ("white", "green", 0, _NORMAL),
-    "menuselhot": ("lightred", "green", 0, _BOLD),
-    "menudim": ("darkgray", "lightgray", 0, _REV | _DIM),
+    "menuselhot": ("yellow", "green", _BOLD, _BOLD),
+    "menudim": ("blue", "lightgray", 0, _REV | _DIM),
     "menushortcut": ("black", "lightgray", 0, _REV),
     "menusep": ("darkgray", "lightgray", 0, _REV),
     "clock": ("black", "lightgray", 0, _REV),
     "keybar": ("black", "lightgray", 0, _REV),
     "keybarkey": ("black", "lightgray", _BOLD, _REV | _BOLD),
-    "keybardim": ("darkgray", "lightgray", 0, _REV | _DIM),
+    "keybardim": ("blue", "lightgray", 0, _REV | _DIM),
 
     # -- window frames -------------------------------------------------------
-    "frame": ("lightgray", "blue", 0, _BOLD),
-    "framenc": ("darkgray", "blue", 0, _DIM),
+    "frame": ("white", "blue", 0, _BOLD),
+    "framenc": ("lightgray", "blue", 0, _DIM),
     "title": ("yellow", "blue", _BOLD, _BOLD),
     "titlenc": ("lightgray", "blue", 0, _DIM),
     "scroll": ("lightgray", "blue", 0, _DIM),
@@ -92,13 +123,13 @@ ROLES: Dict[str, Role] = {
     "panel": ("lightgray", "blue", 0, _NORMAL),
     "panelbright": ("white", "blue", _BOLD, _BOLD),
     "panelhead": ("lightcyan", "blue", 0, _UNDER),
-    "paneldim": ("darkgray", "blue", 0, _DIM),
+    "paneldim": ("cyan", "blue", 0, _DIM),
     "cursor": ("black", "cyan", 0, _REV),
     "cursorbright": ("black", "cyan", _BOLD, _REV | _BOLD),
     "cursordim": ("blue", "cyan", 0, _REV | _DIM),
     "cardid": ("lightcyan", "blue", 0, _BOLD),
     "cardhigh": ("lightred", "blue", _BOLD, _BOLD),
-    "cardlow": ("darkgray", "blue", 0, _DIM),
+    "cardlow": ("cyan", "blue", 0, _DIM),
 
     # -- states ---------------------------------------------------------------
     "running": ("lightgreen", "blue", _BOLD, _BOLD),
@@ -110,7 +141,7 @@ ROLES: Dict[str, Role] = {
     "busy": ("lightmagenta", "blue", _BOLD, _BOLD),
 
     # -- the activity log ------------------------------------------------------
-    "logtime": ("darkgray", "blue", 0, _DIM),
+    "logtime": ("cyan", "blue", 0, _DIM),
     "logticket": ("lightcyan", "blue", 0, _NORMAL),
     "logevent": ("white", "blue", _BOLD, _BOLD),
     "logagent": ("lightgray", "blue", 0, _NORMAL),
@@ -129,22 +160,28 @@ ROLES: Dict[str, Role] = {
     "dialogframe": ("black", "lightgray", 0, _REV),
     "dialogtitle": ("black", "lightgray", _BOLD, _REV | _BOLD),
     "dialoghot": ("red", "lightgray", 0, _REV | _BOLD),
-    "dialogdim": ("darkgray", "lightgray", 0, _REV | _DIM),
+    "dialogdim": ("blue", "lightgray", 0, _REV | _DIM),
     "dialogerror": ("red", "lightgray", _BOLD, _REV | _BOLD),
     "input": ("white", "blue", 0, _NORMAL),
     "inputcursor": ("blue", "white", 0, _REV),
     "button": ("black", "green", 0, _NORMAL),
     "buttonsel": ("black", "lightgreen", _BOLD, _REV),
-    "buttonhot": ("red", "green", 0, _BOLD),
+    "buttonhot": ("yellow", "green", _BOLD, _BOLD),
     "buttonhotsel": ("red", "lightgreen", _BOLD, _REV | _BOLD),
     "sel": ("white", "green", 0, _REV),
-    "selhot": ("lightred", "green", 0, _REV | _BOLD),
+    "selhot": ("yellow", "green", _BOLD, _REV | _BOLD),
     "shadow": ("darkgray", "black", 0, _DIM),
 }
 
 #: The scheme used when none is asked for, or when one is asked for by a name
 #: nobody has.
 DEFAULT_SCHEME = "turbo"
+
+
+#: Roles that carry no words -- the desktop's pattern, shadows, frame lines,
+#: scrollbars -- and so need not clear the contrast bar.
+DECORATIVE = ("desktop", "shadow", "menusep", "frame", "framenc", "scroll",
+              "thumb")
 
 
 def _midnight() -> Dict[str, Role]:
@@ -158,13 +195,84 @@ def _midnight() -> Dict[str, Role]:
         if bg == "blue":
             out[role] = (fg, "black", extra, mono)
     out["text"] = ("lightgray", "black", 0, _NORMAL)
-    out["frame"] = ("darkgray", "black", 0, _BOLD)
-    out["logtime"] = ("darkgray", "black", 0, _DIM)
     out["cursor"] = ("black", "lightgray", 0, _REV)
     out["cursorbright"] = ("black", "lightgray", _BOLD, _REV | _BOLD)
-    out["cursordim"] = ("darkgray", "lightgray", 0, _REV | _DIM)
+    out["cursordim"] = ("blue", "lightgray", 0, _REV | _DIM)
     out["input"] = ("white", "darkgray", 0, _NORMAL)
     out["inputcursor"] = ("darkgray", "white", 0, _REV)
+    return out
+
+
+def _contrast() -> Dict[str, Role]:
+    """High contrast: white and bright colours on black, white chrome, and
+    a yellow bar for whatever is selected.  Nothing is drawn grey on dark."""
+    out = _midnight()
+    for role, (fg, bg, extra, mono) in list(out.items()):
+        if fg in ("darkgray", "cyan"):
+            out[role] = ("lightgray", bg, extra, mono)
+        elif fg == "lightgray":
+            out[role] = ("white", bg, extra, mono)
+    for role, (fg, bg, extra, mono) in ROLES.items():
+        if bg == "lightgray":                       # menus, key bar, dialogs
+            fg = {"darkgray": "blue", "lightred": "red"}.get(fg, fg)
+            out[role] = (fg, "white", extra, mono)
+    bar = "yellow"
+    out.update({
+        "menusel": ("black", bar, _BOLD, _NORMAL),
+        "menuselhot": ("red", bar, _BOLD, _BOLD),
+        "cursor": ("black", bar, 0, _REV),
+        "cursorbright": ("black", bar, _BOLD, _REV | _BOLD),
+        "cursordim": ("blue", bar, 0, _REV | _DIM),
+        "sel": ("black", bar, _BOLD, _REV),
+        "selhot": ("red", bar, _BOLD, _REV | _BOLD),
+        "button": ("black", "cyan", 0, _NORMAL),
+        "buttonhot": ("blue", "cyan", _BOLD, _BOLD),
+        "buttonsel": ("black", bar, _BOLD, _REV),
+        "buttonhotsel": ("red", bar, _BOLD, _REV | _BOLD),
+        "input": ("white", "black", 0, _NORMAL),
+        "inputcursor": ("black", bar, 0, _REV),
+        "text": ("white", "black", 0, _NORMAL),
+        "frame": ("white", "black", 0, _BOLD),
+        "framenc": ("lightgray", "black", 0, _DIM),
+        "desktop": ("darkgray", "black", 0, _NORMAL),
+    })
+    return out
+
+
+#: How each colour reads on a light ground: the bright ones darken.
+_ON_PAPER = {"yellow": "black", "white": "black", "lightgray": "black",
+             "darkgray": "darkgray", "cyan": "darkgray", "lightcyan": "blue",
+             "lightgreen": "green", "lightred": "red",
+             "lightmagenta": "magenta", "lightblue": "blue"}
+
+
+def _paper() -> Dict[str, Role]:
+    """Dark text on a white ground, for a light room or a light terminal."""
+    out: Dict[str, Role] = {}
+    for role, (fg, bg, extra, mono) in ROLES.items():
+        if bg == "blue":
+            out[role] = (_ON_PAPER.get(fg, fg), "white", extra, mono)
+    out.update({
+        "desktop": ("lightgray", "white", 0, _NORMAL),
+        "hint": ("black", "white", 0, _NORMAL),
+        "hintkey": ("blue", "white", _BOLD, _BOLD),
+        "frame": ("blue", "white", 0, _BOLD),
+        "framenc": ("darkgray", "white", 0, _DIM),
+        "title": ("blue", "white", _BOLD, _BOLD),
+        "titlenc": ("darkgray", "white", 0, _DIM),
+        "scroll": ("darkgray", "white", 0, _DIM),
+        "thumb": ("blue", "white", 0, _BOLD),
+        "textdim": ("darkgray", "white", 0, _DIM),
+        "label": ("darkgray", "white", 0, _NORMAL),
+        "paused": ("brown", "white", 0, _NORMAL),
+        "attention": ("brown", "white", _BOLD, _BOLD),
+        "cursor": ("white", "blue", 0, _REV),
+        "cursorbright": ("white", "blue", _BOLD, _REV | _BOLD),
+        "cursordim": ("lightgray", "blue", 0, _REV | _DIM),
+        "input": ("black", "lightgray", 0, _NORMAL),
+        "inputcursor": ("white", "blue", 0, _REV),
+        "shadow": ("darkgray", "lightgray", 0, _DIM),
+    })
     return out
 
 
@@ -172,12 +280,114 @@ def _midnight() -> Dict[str, Role]:
 SCHEMES: Dict[str, Dict[str, Role]] = {
     "turbo": {},
     "midnight": _midnight(),
+    "contrast": _contrast(),
+    "paper": _paper(),
     "mono": {},
+}
+
+#: What each scheme is, for the Colours dialog.
+DESCRIPTIONS: Dict[str, str] = {
+    "turbo": "Borland blue, the classic",
+    "midnight": "the same on black",
+    "contrast": "high contrast: bright on black, yellow selection",
+    "paper": "dark text on a light ground",
+    "mono": "no colour at all",
 }
 
 #: ``mono`` is the monochrome column of the table, whatever the terminal can
 #: do; naming it as a scheme is how a user asks for that on purpose.
 _FORCED_MONO = ("mono",)
+
+
+# ---------------------------------------------------------------------------
+# Recolouring from the settings
+# ---------------------------------------------------------------------------
+
+_ALIASES = {"gray": "lightgray", "grey": "lightgray", "lightgrey": "lightgray",
+            "darkgrey": "darkgray", "purple": "magenta",
+            "lightpurple": "lightmagenta", "orange": "brown"}
+
+
+def colour_name(text: str) -> str:
+    """The palette's name for ``text`` ("light grey" -> "lightgray");
+    raises ValueError for a colour it does not have."""
+    key = re.sub(r"[\s_-]", "", text.lower())
+    key = _ALIASES.get(key, key.replace("grey", "gray"))
+    if key not in EGA:
+        raise ValueError(f"no colour called {text.strip()!r}")
+    return key
+
+
+def parse_spec(spec: str, base: Role) -> Role:
+    """A role recoloured as the settings say: ``"white on blue"``,
+    ``"yellow"`` (keeping the ground), ``"on black"``, with ``bold`` if
+    wanted.  Raises ValueError, saying why, for anything else."""
+    words = spec.lower().replace(",", " ").split()
+    bold = "bold" in words
+    words = [word for word in words if word != "bold"]
+    fg, bg, extra, mono = base
+    if "on" in words:
+        at = words.index("on")
+        front, back = " ".join(words[:at]), " ".join(words[at + 1:])
+        if not back:
+            raise ValueError(f"{spec.strip()!r} says 'on' but no colour "
+                             f"after it")
+        bg = colour_name(back)
+        if front:
+            fg = colour_name(front)
+    elif words:
+        fg = colour_name(" ".join(words))
+    elif not bold:
+        raise ValueError("no colour given")
+    if bold:
+        extra |= _BOLD
+        mono |= _BOLD
+    return (fg, bg, extra, mono)
+
+
+def apply_overrides(table: Dict[str, Role], overrides: Dict[str, str]
+                    ) -> Tuple[Dict[str, Role], List[str]]:
+    """``table`` with the settings' recolourings laid over it, and what was
+    wrong with any that could not be used."""
+    out = dict(table)
+    problems: List[str] = []
+    for role, spec in overrides.items():
+        role = role.strip().lower()
+        if role not in ROLES:
+            problems.append(f"{role}: no part of the screen is called that")
+            continue
+        try:
+            out[role] = parse_spec(spec, out.get(role) or ROLES[role])
+        except ValueError as exc:
+            problems.append(f"{role}: {exc}")
+    return out, problems
+
+
+# ---------------------------------------------------------------------------
+# Contrast
+# ---------------------------------------------------------------------------
+
+def _luminance(rgb: Tuple[int, int, int]) -> float:
+    def channel(value: int) -> float:
+        c = value / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(v) for v in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(fg: str, bg: str) -> float:
+    """How well ``fg`` reads on ``bg`` in the exact colours: the WCAG
+    contrast ratio, from 1 (invisible) to 21 (black on white)."""
+    a = _luminance(EXACT[fg][1])
+    b = _luminance(EXACT[bg][1])
+    light, dark = max(a, b), min(a, b)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def scheme_roles(name: str) -> Dict[str, Role]:
+    """Every role of a scheme, filled in from the base table."""
+    table = SCHEMES.get(name, {})
+    return {role: table.get(role) or spec for role, spec in ROLES.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +443,13 @@ def glyph(name: str) -> str:
 _attrs: Dict[str, int] = {}
 current: str = DEFAULT_SCHEME
 _in_colour: bool = False
+#: Whether names are drawn in their exact colours (a 256-colour terminal,
+#: and the setting allows it).
+_exact: bool = False
+#: The scheme in force with the settings' recolourings laid over it.
+_table: Dict[str, Role] = {}
+#: What was wrong with the settings' recolourings, the last time.
+problems: List[str] = []
 
 
 def _colours() -> int:
@@ -241,6 +458,8 @@ def _colours() -> int:
 
 def _foreground(name: str) -> Tuple[int, int]:
     """A colour number and any attribute needed to reach the bright half."""
+    if _exact:
+        return EXACT.get(name, EXACT["lightgray"])[0], 0
     base, bright = EGA.get(name, EGA["lightgray"])
     if not bright:
         return base, 0
@@ -251,6 +470,8 @@ def _foreground(name: str) -> Tuple[int, int]:
 
 
 def _background(name: str) -> int:
+    if _exact:
+        return EXACT.get(name, EXACT["black"])[0]
     base, bright = EGA.get(name, EGA["black"])
     if bright and _colours() >= 16:
         return base + 8
@@ -261,21 +482,28 @@ def _resolve(scheme: Dict[str, Role], role: str) -> Role:
     return scheme.get(role) or ROLES[role]
 
 
-def init(scheme: str | None = None) -> str:
+def init(scheme: str | None = None, exact: bool = True,
+         overrides: Optional[Dict[str, str]] = None) -> str:
     """Allocate the colour pairs for ``scheme`` and return the name used.
+
+    ``exact`` draws the exact colours on a terminal that has 256 of them;
+    ``overrides`` recolours roles as the settings say (what was wrong with
+    any of them is left in :data:`problems`).
 
     Safe on a terminal with no colour, one that refuses ``init_pair`` and one
     with fewer pairs than roles: each of those leaves more roles on their
     monochrome fallback, and :func:`attr` hides the difference from callers.
     """
-    global _attrs, current, _in_colour, GLYPHS
+    global _attrs, current, _in_colour, GLYPHS, _exact, _table, problems
 
     GLYPHS = UNICODE_GLYPHS if _encoding_handles_box_characters() \
         else ASCII_GLYPHS
     name = scheme if scheme in SCHEMES else DEFAULT_SCHEME
     current = name
-    table = SCHEMES[name]
+    table, problems = apply_overrides(SCHEMES[name], overrides or {})
+    _table = table
     _attrs = {}
+    _exact = bool(exact) and _colours() >= 256
     try:
         colour = bool(curses.has_colors())
     except curses.error:
@@ -318,7 +546,7 @@ def attr(role: str) -> int:
     found = _attrs.get(role)
     if found is not None:
         return found
-    spec = SCHEMES.get(current, {}).get(role) or ROLES.get(role)
+    spec = _table.get(role) or ROLES.get(role)
     return spec[3] if spec else curses.A_NORMAL
 
 
@@ -327,8 +555,13 @@ def in_colour() -> bool:
 
 
 def names() -> list:
-    """The schemes a user can choose from."""
-    return sorted(SCHEMES)
+    """The schemes a user can choose from, in the order they are offered."""
+    return list(SCHEMES)
+
+
+def exact() -> bool:
+    """Whether the exact colours are being drawn."""
+    return _exact
 
 
 # ---------------------------------------------------------------------------

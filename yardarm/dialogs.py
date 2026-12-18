@@ -376,12 +376,15 @@ def accelerators(names: List[str], reserved: str = "") -> List[str | None]:
 
 def menu(stdscr, title: str, options: List[str],
          keys: List[str | None] | None = None, text: str = "",
-         start: int = 0) -> int | None:
+         start: int = 0,
+         on_move: Callable[[int], None] | None = None) -> int | None:
     """Vertical single-choice menu.  Returns the selected index or None.
 
     ``keys`` gives a shortcut letter per option, drawn down the left; pressing
     one chooses that option at once.  ``text`` is shown above the options.
     A list too long for the screen scrolls and grows a scrollbar.
+    ``on_move`` is told each option the cursor moves to -- to preview it --
+    and may redraw the screen behind the menu.
     """
     if not options:
         return None
@@ -404,6 +407,7 @@ def menu(stdscr, title: str, options: List[str],
     body = max(1, win_h - 1 - first)
     row_w = win_w - 4
     idx = max(0, min(start, len(options) - 1))
+    shown = idx
     top = 0
     while True:
         top = max(min(top, idx), idx - body + 1, 0)
@@ -444,6 +448,10 @@ def menu(stdscr, title: str, options: List[str],
             return idx
         elif k == 27:
             return None
+        if on_move is not None and idx != shown:
+            on_move(idx)
+            win.touchwin()
+        shown = idx
 
 
 # -- drop-down menus -----------------------------------------------------------

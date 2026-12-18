@@ -127,6 +127,7 @@ MENUS: List[dict] = [
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
+        {"label": "~C~olours...", "name": "colours"},
     ]},
     {"label": "~M~anual", "name": "manual", "items": [
         {"label": "~S~tart a manual...", "name": "manual_start"},
@@ -745,15 +746,47 @@ class App:
         dialogs.help_screen(self.stdscr, "yardarm help", helptext.SECTIONS,
                             helptext.INTRO)
 
+    def apply_scheme(self, name: str) -> str:
+        """Put a colour scheme in force, with the settings' recolourings,
+        and say what was wrong with any of them; the name used."""
+        used = theme.init(name, exact=self.settings.exact_colours,
+                          overrides=self.settings.colours_for(name))
+        if theme.problems:
+            self.say(f"[colours] in the settings: {theme.problems[0]}"
+                     + (f" (and {len(theme.problems) - 1} more)"
+                        if len(theme.problems) > 1 else ""))
+        return used
+
     def a_colours(self) -> None:
         names = theme.names()
-        start = names.index(theme.current) if theme.current in names else 0
-        choice = dialogs.menu(self.stdscr, "Colours", names, start=start)
+        before = theme.current
+        start = names.index(before) if before in names else 0
+        width = max(len(n) for n in names)
+        labels = [f"{n:<{width}}  {theme.DESCRIPTIONS.get(n, '')}"
+                  for n in names]
+
+        def preview(index: int) -> None:
+            self.apply_scheme(names[index])
+            try:
+                self.draw()
+            except curses.error:          # a resize, say: the next draw will do
+                pass
+
+        choice = dialogs.menu(
+            self.stdscr, "Colours", labels, start=start, on_move=preview,
+            text="Moving through the list shows each scheme behind it.\n"
+                 "Enter keeps one; Esc goes back to the one you had.\n"
+                 "Any part can be recoloured: ≡ > Settings file, [colours].")
         if choice is None:
+            self.settings.scheme = self.apply_scheme(before)
             return
-        self.settings.scheme = theme.init(names[choice])
+        self.settings.scheme = self.apply_scheme(names[choice])
         config.save_value("ui", "scheme", self.settings.scheme)
-        self.say(f"Colour scheme: {self.settings.scheme}")
+        if not theme.problems:
+            self.say(f"Colour scheme: {self.settings.scheme}"
+                     + ("" if theme.exact() or not theme.in_colour() else
+                        " (in the terminal's own colours: it has fewer "
+                        "than 256)"))
 
     def a_settings(self) -> None:
         path = config.ensure_config()
@@ -772,7 +805,9 @@ class App:
             root = self.settings.root
             self.settings.__dict__.update(fresh.__dict__)
             self.settings.root = root
-        self.settings.scheme = theme.init(self.settings.scheme)
+        self.settings.scheme = self.apply_scheme(self.settings.scheme)
+        if theme.problems:
+            return
         self.say("Settings reloaded" + (" (the new projects root takes "
                                          "effect when yardarm restarts)"
                                          if root_changed else ""))
@@ -1556,7 +1591,6 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
             curses.use_default_colors()
         except curses.error:
             pass
-    settings.scheme = theme.init(settings.scheme)
     stdscr.keypad(True)
     if "ESCDELAY" not in os.environ:
         try:
@@ -1565,7 +1599,9 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
             pass
     # Raw mode: flow control would otherwise eat Ctrl-S, the editor's save.
     curses.raw()
-    App(stdscr, workspace, engine, settings).run()
+    app = App(stdscr, workspace, engine, settings)
+    settings.scheme = app.apply_scheme(settings.scheme)
+    app.run()
 
 
 def _held(signum, frame) -> None:
