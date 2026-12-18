@@ -111,6 +111,8 @@ def _linux_table() -> List[Proc]:
                 stat = handle.read().decode("utf-8", "replace")
             # The command may hold spaces and brackets: split after the last ")".
             fields = stat[stat.rindex(")") + 2:].split()
+            if fields[0] in ("Z", "X"):      # finished, waiting to be reaped
+                continue
             ppid, sid = int(fields[1]), int(fields[3])
             rss = int(fields[21]) * _PAGE
         except (OSError, ValueError, IndexError):
@@ -131,14 +133,16 @@ def _linux_table() -> List[Proc]:
 def _ps_table() -> List[Proc]:
     """The same from ``ps`` and ``getsid`` (macOS and the BSDs: no /proc,
     and no reading another process's environment)."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,rss="],
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,rss=,stat="],
                          capture_output=True, text=True, timeout=10,
                          errors="replace").stdout
     uid = os.getuid()
     table: List[Proc] = []
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        if len(parts) != 5 or not all(p.isdigit() for p in parts[:4]):
+            continue
+        if parts[4].startswith("Z"):         # finished, waiting to be reaped
             continue
         if int(parts[2]) != uid:
             continue
@@ -270,10 +274,31 @@ def _send(pids, sig: int) -> None:
             pass
 
 
+def _linux_snapshot(pids: List[int]) -> str:
+    rows = []
+    for pid in pids:
+        base = f"/proc/{pid}"
+        try:
+            with open(base + "/stat", "rb") as handle:
+                stat = handle.read().decode("utf-8", "replace")
+            fields = stat[stat.rindex(")") + 2:].split()
+            with open(base + "/cmdline", "rb") as handle:
+                command = handle.read().replace(b"\0", b" ").decode(
+                    "utf-8", "replace").strip()
+        except (OSError, ValueError, IndexError):
+            continue
+        command = command or stat[stat.index("(") + 1:stat.rindex(")")]
+        rss = int(fields[21]) * _PAGE // 1024
+        rows.append(f"{pid:>7} {int(fields[1]):>7} {rss:>9} {command}")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
 def snapshot(pids: List[int]) -> str:
-    """``ps``'s view of these processes -- pid, parent, command -- as text."""
+    """These processes -- pid, parent, memory in KB, command -- as text."""
     if not pids:
         return ""
+    if os.path.isdir("/proc/self"):
+        return _linux_snapshot(pids)
     try:
         return subprocess.run(
             ["ps", "-o", "pid=,ppid=,rss=,command=", "-p",
@@ -331,11 +356,15 @@ def stop(prefix: str, grace: float = 2.0, freeze: bool = False,
 
 
 def _forget_finished() -> None:
-    """Drop the sessions that have nothing left in them."""
+    """Drop the sessions that have nothing left in them -- only those known
+    before the processes were looked at: one registered while they were is
+    not in the table yet, and is not finished."""
+    with _lock:
+        known = dict(_sessions)
     live = {p.sid for p in table()}
     with _lock:
-        for tag, sid in list(_sessions.items()):
-            if sid not in live:
+        for tag, sid in known.items():
+            if sid not in live and _sessions.get(tag) == sid:
                 del _sessions[tag]
 
 

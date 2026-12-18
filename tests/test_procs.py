@@ -21,7 +21,8 @@ from support import STUB_AGENT, ScriptedDialogs, StubScreen, wait_for
 from test_engine import make, settle, started
 
 
-def spawn_marked(mark: str, command: str = "sleep 60") -> subprocess.Popen:
+def spawn_marked(mark: str, command: str = "exec sleep 60"
+                 ) -> subprocess.Popen:
     """A process of a run marked ``mark``: in a session of its own, as a
     run's agent is, and carrying the mark, as all a run's processes do."""
     env = dict(os.environ, **{procs.MARK: mark})
