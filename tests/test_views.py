@@ -144,6 +144,14 @@ def test_the_hint_line_cuts_between_hints(app):
                           "shell"))
 
 
+def test_enter_open_stays_in_the_board_hint_on_80_columns(app, project):
+    """Hold and cancel come after it: an 80-column strip has room for one."""
+    put(project, model.BACKLOG, "A ticket")
+    app.views[1:] = [BoardView(project)]
+    strip = shot(app, cols=80).split("\n")[-2]
+    assert "d done  Enter open" in strip
+
+
 def test_a_narrow_board(app, project):
     put(project, model.BACKLOG, "A ticket with a long title indeed")
     app.views[1:] = [BoardView(project)]

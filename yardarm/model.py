@@ -37,6 +37,10 @@ TESTING = "testing"
 REVIEW = "review"
 BLOCKED = "blocked"
 DONE = "done"
+#: Put aside by a person: never worked on, never merged, kept so that it can
+#: be brought back.  It has no lane of its own; the board shows it at the foot
+#: of the Done lane (:func:`lane`).
+CANCELLED = "cancelled"
 
 #: The columns, left to right, with their titles.
 COLUMNS: List[Tuple[str, str]] = [
@@ -48,7 +52,13 @@ COLUMNS: List[Tuple[str, str]] = [
     (DONE, "Done"),
 ]
 COLUMN_KEYS = [key for key, _ in COLUMNS]
-COLUMN_TITLES = dict(COLUMNS)
+#: Every place a ticket can be: the board's columns, and Cancelled.
+ALL_COLUMNS: List[Tuple[str, str]] = COLUMNS + [(CANCELLED, "Cancelled")]
+ALL_COLUMN_KEYS = [key for key, _ in ALL_COLUMNS]
+COLUMN_TITLES = dict(ALL_COLUMNS)
+
+#: The columns of tickets nobody works on any more: finished, or put aside.
+FINISHED_COLUMNS = (DONE, CANCELLED)
 
 #: The columns the system works on by itself: a ticket in one of these, in a
 #: project that is running, gets worked on.
@@ -100,6 +110,11 @@ AUTHOR_SYSTEM = "yardarm"
 
 def column_title(key: str) -> str:
     return COLUMN_TITLES.get(key, key)
+
+
+def lane(key: str) -> str:
+    """The board column a ticket in ``key`` is drawn in."""
+    return DONE if key == CANCELLED else key
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +324,15 @@ class Ticket:
     #: The ticket's tokens when a person last moved it: the cap on tokens
     #: per ticket counts from here, so moving it back gives it a fresh go.
     budget_from: int = 0
+    #: Held by a person: no run starts on it, and auto-approve leaves it,
+    #: until it is released; the rest of the project carries on.
+    held: bool = False
+    #: The ids of the tickets that must be Done before this one can start.
+    depends_on: List[str] = field(default_factory=list)
+    #: In Blocked only to wait for ``depends_on``: it goes back to
+    #: ``wait_from`` by itself once they are all finished.
+    waiting: bool = False
+    wait_from: str = ""
 
     @property
     def usage(self) -> "Usage":
@@ -359,6 +383,10 @@ class Ticket:
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
             "budget_from": self.budget_from,
+            "held": self.held,
+            "depends_on": list(self.depends_on),
+            "waiting": self.waiting,
+            "wait_from": self.wait_from,
         }
 
     @classmethod
@@ -369,7 +397,7 @@ class Ticket:
         priority = data.get("priority", "normal")
         ticket.priority = priority if priority in PRIORITIES else "normal"
         column = data.get("column", BACKLOG)
-        ticket.column = column if column in COLUMN_KEYS else BACKLOG
+        ticket.column = column if column in ALL_COLUMN_KEYS else BACKLOG
         ticket.created = float(data.get("created", 0) or 0)
         ticket.updated = float(data.get("updated", 0) or 0)
         ticket.design = normalise_design(data.get("design") or {})
@@ -394,6 +422,12 @@ class Ticket:
             ticket.budget_from = max(0, int(data.get("budget_from", 0) or 0))
         except (TypeError, ValueError):
             ticket.budget_from = 0
+        ticket.held = bool(data.get("held", False))
+        ticket.depends_on = [str(d) for d in data.get("depends_on") or []
+                             if str(d).strip()]
+        ticket.waiting = bool(data.get("waiting", False))
+        wait_from = data.get("wait_from", "")
+        ticket.wait_from = wait_from if wait_from in WORK_COLUMNS else ""
         return ticket
 
 

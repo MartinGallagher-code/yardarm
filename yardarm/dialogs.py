@@ -479,6 +479,17 @@ def _next_item(items: List[dict], start: int, step: int,
     return start
 
 
+def _scrolled(top: int, sel: int, rows: int, count: int) -> int:
+    """The first item shown, so that ``sel`` is among the ``rows`` shown and
+    no space is left empty below the last item."""
+    if sel >= 0:
+        if sel < top:
+            top = sel
+        elif sel >= top + rows:
+            top = sel - rows + 1
+    return max(0, min(top, count - rows))
+
+
 def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     """Open a drop-down at (y, x) and return the chosen item's name.
 
@@ -486,7 +497,9 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     optionally ``key`` (shortcut text), ``sep``, ``disabled`` and ``checked``.
     Returns None when the user gives up, or one of the sentinels above when
     they arrow off the sides.  The arrow keys move over greyed-out items
-    too; Enter on one does nothing.
+    too; Enter on one does nothing.  A menu taller than the room below
+    ``y`` keeps to that room and scrolls, with arrows on its frame where
+    there is more: it never covers the menu bar.
     """
     entries = list(items)
     if not entries:
@@ -496,25 +509,32 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
         + (len(i.get("key", "")) + 4 if i.get("key") else 0) + 4
         for i in entries)
     width = max(width, 14)
-    height = len(entries) + 2
     max_y, max_x = stdscr.getmaxyx()
-    if y + height > max_y:
-        y = max(0, max_y - height)
+    # Two rows of frame and at least one item, as far as the screen allows.
+    height = max(min(len(entries) + 2, max_y - y), min(3, max_y))
+    y = min(y, max(0, max_y - height))
     x = min(x, max(0, max_x - width))
     _cast_shadow(stdscr, y, x, height, width)
-    win = curses.newwin(min(height, max_y), min(width, max_x - x), y, x)
+    win = curses.newwin(height, min(width, max_x - x), y, x)
     win.keypad(True)
     theme.background(win, "menu")
 
     sel = _next_item(entries, -1, 1, enabled=True)
     if sel < 0:                     # all greyed out: the cursor still shows
         sel = _next_item(entries, -1, 1)
+    top = 0
     while True:
         win.erase()
         h, w = win.getmaxyx()
+        rows = max(1, h - 2)
+        top = _scrolled(top, sel, rows, len(entries))
         theme.frame(win, 0, 0, h, w, "menu", double=False)
-        for i, item in enumerate(entries):
-            row = 1 + i
+        if top > 0:
+            theme.paint(win, 0, w - 3, theme.glyph("up"), "menu")
+        if top + rows < len(entries):
+            theme.paint(win, h - 1, w - 3, theme.glyph("down"), "menu")
+        for i, item in enumerate(entries[top:top + rows], start=top):
+            row = 1 + i - top
             if item.get("sep"):
                 theme.paint(win, row, 0,
                             theme.glyph("lt1") + theme.glyph("h1") * (w - 2)

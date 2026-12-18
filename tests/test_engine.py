@@ -981,3 +981,263 @@ def test_a_branch_from_before_the_rename_is_taken_over(ws, settings, script):
     assert f"yardarm/{ticket.id}" in heads and "dropbuild/" not in heads
     assert branches.has_branch(repo, ticket.id)
     assert os.path.exists(project.worktree_dir(ticket.id))
+
+
+# ---------------------------------------------------------------------------
+# Holding one ticket, and cancelling one
+# ---------------------------------------------------------------------------
+
+def test_holding_a_ticket_stops_it_and_leaves_the_rest_working(
+        ws, engine, script, settings):
+    settings.max_parallel = 2
+    settings.project_parallel = 2
+    script.add("design", {"final": json.dumps(good_design()), "sleep": 30},
+               {"final": json.dumps(good_design()), "sleep": 30})
+    project = make(ws)
+    held = project.new_ticket("Add due dates")
+    other = project.new_ticket("Add lists")
+    started(engine, project)
+    engine.tick()
+    assert {t.ticket_id for t in engine.tasks_for(project)} == {held.id,
+                                                               other.id}
+    assert engine.hold_ticket(project, held, True) is True
+    wait_for(lambda: engine.task_for(project, held.id) is None,
+             what="the held ticket's run to stop")
+    assert held.runs[-1]["outcome"] == "stopped"
+    assert held.column == model.BACKLOG and held.held
+    # The other ticket's run goes on, and the project is still running.
+    going = engine.task_for(project, other.id)
+    assert going is not None and not going.discard
+    assert project.state == model.RUNNING
+    # Nothing starts on the held ticket, however often the engine looks.
+    engine.tick()
+    assert engine.task_for(project, held.id) is None
+    assert held not in engine.candidates(project)
+    # The hold is kept in the ticket's file.
+    with ws.lock:
+        project.load()
+    held = project.tickets[held.id]
+    assert held.held
+    assert any("Held by you; its run was stopped" in line.text
+               for line in project.log_snapshot())
+    engine.move_ticket(project, project.tickets[other.id], model.BLOCKED)
+    settle(engine)
+    # Released, it is a candidate again and is picked up.
+    assert engine.hold_ticket(project, held, False) is False
+    assert not held.held and held in engine.candidates(project)
+    # Two stubs started at once can take the same answer, so the second
+    # slow one may still be queued: the good answer from here on.
+    script.queues.clear()
+    script.save()
+    drive(engine, lambda: held.design_complete)
+
+
+def test_a_held_ticket_in_review_is_not_auto_approved(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.hold_ticket(project, ticket, True)
+    engine.set_auto_approve(project, True)
+    engine.tick()
+    settle(engine)
+    assert ticket.column == model.REVIEW
+    engine.hold_ticket(project, ticket, False)
+    engine.tick()
+    settle(engine)
+    assert ticket.column == model.DONE
+
+
+def test_a_move_by_a_person_clears_a_hold(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    engine.hold_ticket(project, ticket, True)
+    engine.move_ticket(project, ticket, model.IN_PROCESS)
+    assert not ticket.held
+
+
+def test_cancelling_a_ticket_stops_its_run_and_it_is_never_worked_on(
+        ws, engine, script):
+    script.add("design", {"final": json.dumps(good_design()), "sleep": 30})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    engine.tick()
+    wait_for(lambda: os.path.exists(script.path + ".calls"),
+             what="the run to start")
+    engine.move_ticket(project, ticket, model.CANCELLED)
+    settle(engine)
+    assert ticket.column == model.CANCELLED
+    assert ticket.runs[-1]["outcome"] == "stopped"
+    assert ticket.history[-1]["to"] == model.CANCELLED
+    engine.tick()
+    assert engine.tasks == {} and engine.candidates(project) == []
+    # It is kept, and read back as cancelled.
+    with ws.lock:
+        project.load()
+    ticket = project.tickets[ticket.id]
+    assert ticket.column == model.CANCELLED
+    assert project.counts()[model.CANCELLED] == 1
+    # Moved back, it is worked on again.
+    engine.move_ticket(project, ticket, model.BACKLOG)
+    script.add("design", {"final": json.dumps(good_design())})
+    drive(engine, lambda: ticket.design_complete)
+
+
+@needs_git
+def test_a_cancelled_ticket_merges_nothing_and_keeps_its_branch(
+        ws, engine, script, settings):
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    engine.set_auto_approve(project, False)
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, ticket, model.CANCELLED)
+    engine.set_auto_approve(project, True)
+    engine.restart_project(project)        # tidies, and runs again
+    engine.tick()
+    settle(engine)
+    assert ticket.column == model.CANCELLED
+    assert not os.path.exists(os.path.join(project.workspace_dir,
+                                           "built.txt"))
+    assert os.path.isdir(project.worktree_dir(ticket.id))
+    assert _git(project.workspace_dir, "branch", "--list",
+                f"yardarm/{ticket.id}").strip()
+    # Brought back to Review and marked done, its work lands after all.
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, ticket, model.REVIEW)
+    engine.move_ticket(project, ticket, model.DONE)
+    assert ticket.column == model.DONE
+    assert os.path.exists(os.path.join(project.workspace_dir, "built.txt"))
+
+
+def test_a_ticket_file_keeps_held_and_cancelled():
+    ticket = model.Ticket(id="TA-001", title="Thing")
+    ticket.column = model.CANCELLED
+    ticket.held = True
+    back = model.Ticket.from_dict(json.loads(json.dumps(ticket.to_dict())))
+    assert back.column == model.CANCELLED and back.held
+    old = model.Ticket.from_dict({"id": "TA-002", "title": "Old"})
+    assert old.column == model.BACKLOG and not old.held
+    assert model.lane(model.CANCELLED) == model.DONE
+    assert model.column_title(model.CANCELLED) == "Cancelled"
+
+
+# ---------------------------------------------------------------------------
+# Tickets that wait for others
+# ---------------------------------------------------------------------------
+
+def test_planning_records_what_each_ticket_waits_for(ws, engine, script):
+    project = make(ws)
+    old = project.new_ticket("Write the first feature")
+    script.add("plan", json.dumps({"tickets": [
+        {"title": "Lay the foundations", "priority": "high"},
+        {"title": "Build on them", "depends_on": [1, old.id]},
+        {"title": "Then this", "depends_on": [2, 3, 9, "ZZ-001"]},
+        {"title": "Write the first feature"},           # already there
+        {"title": "Free standing", "depends_on": []},
+    ]}))
+    engine.plan(project)
+    settle(engine)
+    by_title = {t.title: t for t in project.tickets.values()}
+    base = by_title["Lay the foundations"]
+    on_top = by_title["Build on them"]
+    # Only earlier tickets, or ones already there; not itself, not later
+    # ones, not tickets that do not exist.
+    assert base.depends_on == []
+    assert on_top.depends_on == [base.id, old.id]
+    assert by_title["Then this"].depends_on == [on_top.id]
+    assert by_title["Free standing"].depends_on == []
+    assert any("4 tickets to the Backlog, 2 of them waiting for others"
+               in line.text for line in project.log_snapshot())
+    with ws.lock:
+        project.load()
+    assert project.tickets[on_top.id].depends_on == [base.id, old.id]
+
+
+def test_a_ticket_waits_in_blocked_and_comes_back_by_itself(
+        ws, engine, script):
+    project = make(ws)
+    first = project.new_ticket("Lay the foundations")
+    second = project.new_ticket("Build on them")
+    second.depends_on = [first.id]
+    project.save_ticket(second)
+    # Paused, nothing moves, but it is not a candidate either.
+    engine.tick()
+    assert second.column == model.BACKLOG
+    assert engine.candidates(project) == [first]
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW)
+    assert second.column == model.BLOCKED and second.waiting
+    assert second.wait_from == model.BACKLOG
+    assert second.runs == []
+    assert "waiting for" in second.history[-1]["why"]
+    # The first is marked done: the second comes back and is worked on.
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.REVIEW)
+    moves = [(h["from"], h["to"]) for h in second.history]
+    assert (model.BLOCKED, model.BACKLOG) in moves
+    assert not second.waiting
+    assert any("what it waited for is finished" in h.get("why", "")
+               for h in second.history)
+
+
+def test_a_cancelled_dependency_holds_nothing_up(ws, engine, script):
+    project = make(ws)
+    first = project.new_ticket("Lay the foundations")
+    second = project.new_ticket("Build on them")
+    second.depends_on = [first.id]
+    project.save_ticket(second)
+    engine.hold_ticket(project, first, True)
+    started(engine, project)
+    engine.tick()
+    settle(engine)
+    assert second.column == model.BLOCKED and second.waiting
+    engine.move_ticket(project, first, model.CANCELLED)
+    engine.tick()
+    assert second.column == model.BACKLOG and not second.waiting
+    settle(engine)
+
+
+def test_a_person_moving_a_waiting_ticket_starts_it_afresh(
+        ws, engine, script):
+    project = make(ws)
+    first = project.new_ticket("Lay the foundations")
+    second = project.new_ticket("Build on them")
+    second.depends_on = [first.id]
+    engine.hold_ticket(project, first, True)
+    started(engine, project)
+    engine.tick()
+    settle(engine)
+    assert second.waiting
+    engine.move_ticket(project, second, model.IN_PROCESS)
+    assert not second.waiting and not second.wait_from
+    # It still cannot start: the next look sends it back to wait.
+    engine.tick()
+    assert second.column == model.BLOCKED and second.waiting
+    assert second.wait_from == model.IN_PROCESS
+    settle(engine)
+
+
+def test_set_dependencies_keeps_only_what_can_be_waited_for(
+        ws, engine, script):
+    project = make(ws)
+    a = project.new_ticket("A")
+    b = project.new_ticket("B")
+    c = project.new_ticket("C")
+    assert engine.set_dependencies(project, b, [a.id.lower(), a.id]) == []
+    assert b.depends_on == [a.id]
+    assert engine.set_dependencies(project, c, [b.id]) == []
+    notes = engine.set_dependencies(project, a, [c.id, a.id, "ZZ-009", ""])
+    # A waiting on C, which waits on B, which waits on A: never.
+    assert notes == [f"{c.id} already waits for {a.id}",
+                     f"{a.id} is this ticket",
+                     f"ZZ-009 is not a ticket of {project.name}"]
+    assert a.depends_on == []
+    assert engine.set_dependencies(project, b, []) == []
+    assert b.depends_on == []
+    assert any(f"Depends on {a.id}" in line.text
+               for line in project.log_snapshot())

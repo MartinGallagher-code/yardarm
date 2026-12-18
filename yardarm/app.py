@@ -115,6 +115,8 @@ MENUS: List[dict] = [
         {"label": "Move ~l~eft", "name": "left", "key": "<"},
         {"label": "Move ~r~ight", "name": "right", "key": ">"},
         {"label": "Mark ~d~one", "name": "done", "key": "d"},
+        {"label": "~H~old or release", "name": "hold", "key": "h"},
+        {"label": "Cancel tic~k~et...", "name": "cancel", "key": "X"},
         {"label": "~P~riority...", "name": "priority", "key": "+/-"},
         {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
         {"sep": True},
@@ -156,7 +158,7 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
-                "ticket_log"}
+                "ticket_log", "hold", "cancel"}
 
 #: What each F-key does, per view.
 FKEYS: Dict[str, Dict[int, str]] = {
@@ -186,7 +188,7 @@ LETTERS: Dict[str, str] = {
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
-    "K": "stop_all",
+    "K": "stop_all", "h": "hold", "X": "cancel",
 }
 
 
@@ -430,6 +432,11 @@ class App:
                 entry["checked"] = project.state == model.RUNNING
             if name == "auto_approve" and project is not None:
                 entry["checked"] = project.auto_approve
+            if name == "hold" and ticket is not None:
+                entry["checked"] = ticket.held
+            if name == "cancel" and ticket is not None \
+                    and ticket.column in model.FINISHED_COLUMNS:
+                entry["disabled"] = True
             items.append(entry)
         return items
 
@@ -477,6 +484,7 @@ class App:
             "priority_up": lambda: self.a_bump(-1),
             "priority_down": lambda: self.a_bump(1),
             "redesign": self.a_redesign, "output": self.a_output,
+            "hold": self.a_hold, "cancel": self.a_cancel,
             "ticket_log": self.a_ticket_log,
             "stop_all": self.a_stop_all,
             "events_only": self.a_events_only,
@@ -1187,26 +1195,54 @@ class App:
     def a_shell(self) -> None:
         project = self.project()
         assert project is not None
-        directory = self.shell_directory(project)
+        with self.ws.lock:
+            directory, what, code_dir = self.shell_directory(project)
         shell = os.environ.get("SHELL") or "/bin/sh"
         code, error = self.outside(
-            [shell], cwd=directory, env=self._child_env(project),
+            [shell], cwd=directory, env=self._child_env(project, code_dir),
             banner=f"yardarm: a shell in {directory}\n"
-                   f"Type exit (or Ctrl-D) to go back to yardarm. The "
-                   f"agents keep working meanwhile.\n")
+                   + (f"-- {what}.\n" if what else "")
+                   + "Type exit (or Ctrl-D) to go back to yardarm. The "
+                     "agents keep working meanwhile.\n")
         if error:
             dialogs.message(self.stdscr, "Shell",
                             f"Could not run {shell}: {error}", error=True)
             return
         self.say(f"Back from the shell in {directory}.")
 
-    def shell_directory(self, project: Project) -> str:
-        """Where the shell starts: the directory a view is showing, else the
-        project's workspace -- its code."""
+    def shell_directory(self, project: Project) -> Tuple[str, str, str]:
+        """Where the shell starts: (directory, what it is, the code it works
+        on for ``YARDARM_WORKSPACE``, empty for the workspace).
+
+        The directory the Files view is showing, if it is; else the worktree
+        of the ticket in view while it is not Done, since its work is only
+        there until it is merged; else the project's workspace.
+        """
         here = getattr(self.view, "directory", None)
         if isinstance(here, str) and os.path.isdir(here):
-            return here
-        return self._workspace(project)
+            return here, "", ""
+        ticket = self.ticket()
+        if ticket is not None:
+            tree = self._own_work(project, ticket.id)
+            if tree:
+                return tree, self._own_work_label(ticket), tree
+        return self._workspace(project), "", ""
+
+    @staticmethod
+    def _own_work(project: Project, ticket_id: str) -> str:
+        """The worktree that holds a ticket's work while it is not Done, or
+        "" when there is none (git off, not started, or Done and merged)."""
+        found = project.tickets.get(ticket_id)
+        path = project.worktree_dir(ticket_id)
+        if found is None or found.column in model.FINISHED_COLUMNS \
+                or not os.path.isdir(path):
+            return ""
+        return path
+
+    @staticmethod
+    def _own_work_label(ticket: Ticket) -> str:
+        return (f"{ticket.id}'s own work "
+                f"({model.column_title(ticket.column)}, not Done yet)")
 
     def run_places(self, project: Project
                    ) -> List[Tuple[str, str, str, str]]:
@@ -1227,15 +1263,12 @@ class App:
         if project.run_from and project.run_from not in wanted:
             wanted.append(project.run_from)
         for ticket_id in wanted:
-            found = project.tickets.get(ticket_id)
-            path = project.worktree_dir(ticket_id)
-            if found is None or found.column == model.DONE \
-                    or not os.path.isdir(path):
+            path = self._own_work(project, ticket_id)
+            if not path:
                 continue
             places.append(("r" if not places else "t",
-                           f"{ticket_id}'s own work "
-                           f"({model.column_title(found.column)}, not Done "
-                           f"yet)", f"Run {ticket_id}'s work instead", path))
+                           self._own_work_label(project.tickets[ticket_id]),
+                           f"Run {ticket_id}'s work instead", path))
         places.append(("r" if not places else "w",
                        "the workspace: what is Done",
                        "Run the workspace instead (what is Done)",
@@ -1479,7 +1512,23 @@ class App:
                               start=order.index(ticket.priority))
         priority = ticket.priority if choice is None else order[choice]
         self.engine.edit_ticket(project, ticket, title, description, priority)
-        self.say(f"{ticket.id} saved.")
+        needs = dialogs.prompt(
+            self.stdscr, f"{ticket.id} depends on",
+            "Tickets that must be Done before it can start:",
+            default=" ".join(ticket.depends_on),
+            notes=["Their ids, such as " + f"{project.key}-001; blank for "
+                   "none.",
+                   "Until they are Done it waits in Blocked, and comes back "
+                   "by itself."])
+        if needs is None:
+            self.say(f"{ticket.id} saved.")
+            return
+        left_out = self.engine.set_dependencies(
+            project, ticket, re.split(r"[\s,;]+", needs))
+        if left_out:
+            self.say(f"{ticket.id} saved; left out: {'; '.join(left_out)}.")
+        else:
+            self.say(f"{ticket.id} saved.")
 
     def a_design_field(self) -> None:
         project, ticket = self.project(), self.ticket()
@@ -1573,18 +1622,18 @@ class App:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
         labels = [title + ("  (here)" if key == ticket.column else "")
-                  for key, title in model.COLUMNS]
+                  for key, title in model.ALL_COLUMNS]
         choice = dialogs.menu(self.stdscr, f"Move {ticket.id}", labels,
-                              keys=["b", "i", "t", "r", "x", "d"],
-                              start=model.COLUMN_KEYS.index(ticket.column))
+                              keys=["b", "i", "t", "r", "x", "d", "c"],
+                              start=model.ALL_COLUMN_KEYS.index(ticket.column))
         if choice is None:
             return
-        self._move_to(project, ticket, model.COLUMN_KEYS[choice])
+        self._move_to(project, ticket, model.ALL_COLUMN_KEYS[choice])
 
     def a_shift(self, step: int) -> None:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
-        index = model.COLUMN_KEYS.index(ticket.column) + step
+        index = model.COLUMN_KEYS.index(model.lane(ticket.column)) + step
         if not 0 <= index < len(model.COLUMN_KEYS):
             return
         self._move_to(project, ticket, model.COLUMN_KEYS[index])
@@ -1597,6 +1646,67 @@ class App:
                      "ticket to any column.")
             return
         self._move_to(project, ticket, model.DONE)
+
+    def a_hold(self) -> None:
+        """Stop one ticket, or let it carry on: the rest of the project
+        keeps working either way."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if ticket.held:
+            self.engine.hold_ticket(project, ticket, False)
+            later = "" if project.state == model.RUNNING else \
+                " once the project runs (s starts it)"
+            self.say(f"{ticket.id} released: it is worked on again{later}.")
+            return
+        if ticket.column not in model.WORK_COLUMNS + (model.REVIEW,):
+            here = model.column_title(ticket.column)
+            self.say(f"{ticket.id} is in {here}: nothing is working on it, "
+                     f"so there is nothing to hold.")
+            return
+        task = self.engine.task_for(project, ticket.id)
+        if task is not None and not task.discard:
+            verb = model.STAGE_VERBS.get(task.stage, task.stage)
+            if not dialogs.confirm(
+                    self.stdscr, "Hold ticket",
+                    f"An agent is {verb} {ticket.id} right now.\n"
+                    f"Stop that run and hold the ticket where it is?\n\n"
+                    f"The project's other tickets carry on; h releases it."):
+                return
+        stopped = self.engine.hold_ticket(project, ticket, True)
+        self.say(f"{ticket.id} held"
+                 + ("; its run was stopped" if stopped else "")
+                 + ". No run starts on it until h releases it.")
+
+    def a_cancel(self) -> None:
+        """Put a ticket aside: never worked on, never merged, kept."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if ticket.column == model.CANCELLED:
+            self.say(f"{ticket.id} is already cancelled; m moves it back.")
+            return
+        if ticket.column == model.DONE:
+            self.say(f"{ticket.id} is Done and its work merged; undoing it "
+                     f"is a new ticket.")
+            return
+        task = self.engine.task_for(project, ticket.id)
+        running = ""
+        if task is not None and not task.discard:
+            verb = model.STAGE_VERBS.get(task.stage, task.stage)
+            running = f"An agent is {verb} it right now; that run stops.\n"
+        kept = "Its record, branch and worktree are kept" \
+            if self.settings.git else "Its record is kept"
+        if not dialogs.confirm(
+                self.stdscr, "Cancel ticket",
+                f"Cancel {ticket.id}, {truncate(ticket.title, 44)}?\n\n"
+                f"{running}It is never worked on again, and nothing of it is "
+                f"merged.\n{kept}: m moves it back."):
+            return
+        self.engine.move_ticket(project, ticket, model.CANCELLED)
+        board = self._board()
+        if board is not None and board.project is project:
+            with self.ws.lock:
+                board.select(ticket.id)
+        self.say(f"{ticket.id} cancelled; m moves it back.")
 
     def a_priority(self) -> None:
         project, ticket = self.project(), self.ticket()

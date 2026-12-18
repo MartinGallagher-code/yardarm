@@ -343,11 +343,18 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
         "a developer could finish in a day or two. Put foundations first. "
         "Give each an imperative title, a description of several sentences "
         "saying what it covers and which requirements it serves, and a "
-        "priority of high, normal or low.",
+        "priority of high, normal or low.\n\n"
+        "Say which tickets each one needs finished before it can start, in "
+        "depends_on: the numbers of earlier tickets in your list (1 for the "
+        "first) or the ids of tickets that already exist, and [] when it can "
+        "start at once. A ticket waits until everything it depends on is "
+        "Done, and tickets that do not depend on each other can be worked on "
+        "at the same time, so name a dependency only where one ticket truly "
+        "needs another's work.",
         "# Your answer\nYour final message must be exactly one JSON object, "
         "with nothing before or after it:\n"
         '{"tickets": [{"title": "...", "description": "...", '
-        '"priority": "normal"}]}',
+        '"priority": "normal", "depends_on": []}]}',
     )
 
 
@@ -660,8 +667,12 @@ def parse_design(text: str) -> Tuple[Dict[str, Any], str]:
     return model.normalise_design(obj), question
 
 
-def parse_plan(text: str) -> List[Dict[str, str]]:
-    """The proposed tickets from a planning answer, cleaned up."""
+def parse_plan(text: str) -> List[Dict[str, Any]]:
+    """The proposed tickets from a planning answer, cleaned up.
+
+    ``depends_on`` holds what each says it needs: numbers of tickets earlier
+    in the answer (1 for the first), or ids of tickets already there.
+    """
     obj = extract_json(text, ("tickets",))
     if obj is None:
         return []
@@ -673,10 +684,22 @@ def parse_plan(text: str) -> List[Dict[str, str]]:
         if not title:
             continue
         priority = str(item.get("priority") or "normal").strip().lower()
+        needs = item.get("depends_on") or []
+        if not isinstance(needs, list):
+            needs = [needs]
+        refs: List[Any] = []
+        for ref in needs:
+            if isinstance(ref, bool):
+                continue
+            if isinstance(ref, int) or str(ref).strip().isdigit():
+                refs.append(int(ref))
+            elif str(ref).strip():
+                refs.append(str(ref).strip().upper())
         out.append({
             "title": title[:200],
             "description": str(item.get("description") or "").strip(),
             "priority": priority if priority in model.PRIORITIES
             else "normal",
+            "depends_on": refs,
         })
     return out

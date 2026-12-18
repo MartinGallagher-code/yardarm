@@ -46,7 +46,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.8.0   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.9.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -97,9 +97,11 @@ Only one yardarm runs on a given root at a time.
   running activity log of the one under the cursor. Tab moves between the
   list and the log.
 - **Board.** One project's kanban board: Backlog, In Process, Testing,
-  Review, Blocked, Done. A card shows what is happening to it: the stage an
-  agent is running, a retry back-off, review, help needed. The strip along
-  the bottom shows the selected ticket and what comes next for it.
+  Review, Blocked, Done, with cancelled tickets at the foot of Done. A card
+  shows what is happening to it: the stage an agent is running, a retry
+  back-off, review, help needed, waiting for another ticket (◄), held (‖),
+  cancelled (×). The strip along the bottom shows the selected ticket and
+  what comes next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
   gaps), notes, comments, its history and every agent run.
@@ -120,7 +122,7 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), choose
+(`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
 its agent and how many of its tickets run at once, and let it **approve its
 own tickets** (Project → Auto-approve tickets).
 
@@ -129,16 +131,45 @@ On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
 discussion; a comment on a ticket in Review or Blocked can send it straight
 back to work), **move** them to any column (`m`, or `<` `>`), mark Review
 tickets **done** (`d`), change priority (`+` `-`), edit a design field
-yourself (`f`), send a ticket back through design (`D`), and read its agents'
-output (`o`).
+yourself (`f`), send a ticket back through design (`D`), read its agents'
+output (`o`), **hold** one ticket (`h`) and **cancel** one (`X`).
+
+**Hold** (`h`, Ticket → Hold or release) stops one ticket and leaves the
+rest of the project working, where `p` pauses all of it: any run on the
+ticket stops, the ticket stays where it is, marked ‖, and no run starts on
+it (nor does auto-approve land it) until `h` releases it. The hold is kept
+with the ticket, so it lasts until you release it or move the ticket.
+
+**Cancel** (`X`, Ticket → Cancel ticket) puts a ticket aside without
+merging it, as moving it to Done would. It asks first, then stops any run
+on the ticket and moves it to Cancelled, at the foot of the Done lane,
+marked ×. It is never worked on, and nothing of it is merged; its record,
+branch and worktree are kept, so `m` moves it back to any column, Cancelled
+being one of them, and nothing is lost. A ticket file in Cancelled read by
+yardarm older than 0.9.0 lands in the Backlog.
+
+**Tickets that wait for others.** Planning says, for each ticket it
+proposes, which of the others must be finished before it can start, and
+`e` (after the title, description and priority) sets the same by hand:
+the ids of the tickets it depends on, blank for none. A ticket that would
+make two tickets wait for each other is left out, and said so. In a
+running project, a ticket whose dependencies are not all Done is moved to
+**Blocked**, marked ◄ and "waits", and goes back to the column it came from by
+itself once they are, to be worked on from there; a cancelled dependency
+counts as finished, so nothing waits for ever. The board, the strip and
+the ticket's page say what it waits for and where each of those is. In a
+paused project nothing is moved, but a ticket that would wait is marked
+"waits" all the same.
 
 Everything else the system does itself. A person moving a ticket stops any
-run on it and resets its retry counts.
+run on it, clears a hold and a wait (a ticket that still cannot start
+waits again) and resets its retry counts.
 
 Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
 menu the arrow keys move through every item, the greyed-out ones too: those
 need something that is not there yet (a ticket chosen on the board, say),
-and Enter on one does nothing. F1 lists every key. F10, Ctrl-C and
+and Enter on one does nothing. A menu longer than the screen scrolls, with
+▲ and ▼ on its frame where there is more. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
 
@@ -171,8 +202,8 @@ its own folder (`worktrees/<id>`, on its own branch) until it is Done, so
 `x` on a ticket that is not Done yet -- one in Review, say -- runs that
 ticket's work there; anywhere else it runs the work of the ticket whose
 build said how to start it, while that ticket is not Done. The run dialog
-says which, and `W` runs the workspace (what is Done) instead. Ctrl-C stops the program
-and not yardarm. You never have to say how to start it; the command comes
+says which, and `w` there runs the workspace (what is Done) instead. Ctrl-C
+stops the program and not yardarm. You never have to say how to start it; the command comes
 from, in order:
 
 1. **Your own**, if you typed one (Project → Run command). Blank hands the
@@ -189,9 +220,12 @@ With none of those, `x` offers to ask the agent: a short read-only run that
 only answers how to start it. The run dialog shows the command and where it
 came from before anything runs, and can change it or ask the agent again.
 
-`!` opens your shell (`$SHELL`) in the project's `workspace/` -- or in the
-directory the Files view is showing -- with `YARDARM_PROJECT` and
-`YARDARM_WORKSPACE` set; `exit` comes back. The agents keep working on the
+`!` opens your shell (`$SHELL`) where the code you are looking at is: on a
+ticket that is not Done, in its own worktree (`worktrees/<id>/`, where its
+work is until it is merged); in the directory the Files view is showing;
+otherwise in the project's `workspace/`. `YARDARM_PROJECT` and
+`YARDARM_WORKSPACE` are set, the second to the worktree or the workspace,
+and the shell's first line says which; `exit` comes back. The agents keep working on the
 project's tickets while you are in either.
 
 ## Files
