@@ -172,8 +172,8 @@ its own folder (`worktrees/<id>`, on its own branch) until it is Done, so
 `x` on a ticket that is not Done yet -- one in Review, say -- runs that
 ticket's work there; anywhere else it runs the work of the ticket whose
 build said how to start it, while that ticket is not Done. The run dialog
-says which, and `W` runs the workspace (what is Done) instead. Ctrl-C stops the program
-and not yardarm. You never have to say how to start it; the command comes
+says which, and `w` there runs the workspace (what is Done) instead. Ctrl-C
+stops the program and not yardarm. You never have to say how to start it; the command comes
 from, in order:
 
 1. **Your own**, if you typed one (Project → Run command). Blank hands the

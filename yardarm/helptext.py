@@ -13,8 +13,9 @@ INTRO = (
     "running project's tickets in Backlog, In Process and Testing are worked "
     "on, several at once: each ticket is first written up as a full design "
     "document, then built, then tested. Passing tickets wait in Review for "
-    "you; only you move a ticket from Review to Done. A ticket the agent "
-    "cannot finish goes to Blocked with a comment saying why."
+    "you; only you move a ticket from Review to Done, unless you let the "
+    "project approve its own (Project > Auto-approve tickets). A ticket the "
+    "agent cannot finish goes to Blocked with a comment saying why."
 )
 
 SECTIONS = (
@@ -24,8 +25,8 @@ SECTIONS = (
                            "go; any part can be recoloured in the settings' "
                            "[colours]."),
         ("F1  ?", "This help."),
-        ("F10  Ctrl-C", "Quit. Running work stops and is picked up again "
-                        "next time."),
+        ("F10  Ctrl-C", "Quit, once you say yes. Running work stops and is "
+                        "picked up again next time."),
         ("Bksp  q", "Back to the previous screen."),
         ("r  F2", "Edit the project's requirements."),
         ("s  F5", "Start processing the project."),
@@ -42,11 +43,15 @@ SECTIONS = (
               "own application ([ui] opener in the settings)."),
         ("v", "Activity: events only, or everything the agents say."),
         ("x", "Run the project: start what the agents built, on the "
-              "terminal, and come back with Enter. The agent says how to "
-              "start it as it builds and tests; with nothing said, yardarm "
-              "guesses from the files, or asks the agent."),
-        ("!", "A shell in the project's workspace (its code), or in the "
-              "directory the Files view shows. exit comes back; the agents "
+              "terminal, and come back with Enter. On a ticket that is not "
+              "Done it runs that ticket's own work, in its worktree; w in "
+              "the dialog runs the workspace (what is Done) instead. The "
+              "agent says how to start it as it builds and tests; with "
+              "nothing said, yardarm guesses from the files, or asks the "
+              "agent."),
+        ("!", "A shell where x runs: on a ticket that is not Done, in its "
+              "worktree; otherwise in the project's workspace; in the Files "
+              "view, in the directory shown. exit comes back; the agents "
               "keep working meanwhile."),
         ("F", "The project's files: browse its directory, read any file, "
               "edit any text file."),
@@ -106,10 +111,11 @@ SECTIONS = (
                     "failure sends it back to In Process."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment."),
-        ("Done", "Finished. Only you put tickets here. Its branch is "
-                 "merged now -- or, if other work was merged since it was "
-                 "tested, it is tested again on top of that first and "
-                 "merged when it passes."),
+        ("Done", "Finished. Only you put tickets here, or the project "
+                 "itself with auto-approve on. Its branch is merged now -- "
+                 "or, if other work was merged since it was tested, it is "
+                 "tested again on top of that first and merged when it "
+                 "passes."),
     )),
     HelpSection("The manual (Manual menu)", (
         ("Start", "Give the project a manual, a book in manual/: choose its "

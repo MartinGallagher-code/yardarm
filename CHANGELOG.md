@@ -12,6 +12,11 @@
   on its frame where there is more. The Project menu, with Stop all agents
   now and Auto-approve tickets, no longer fits under the menu bar on an
   80 by 24 terminal: it covered the menu bar and lost its bottom edge.
+- The help screen (F1) says what 0.8 does: only you move a ticket to Done
+  unless the project approves its own; F10 and Ctrl-C ask first; `x` runs a
+  ticket's own work while it is not Done, and `w` in its dialog the
+  workspace; `!` opens where `x` runs. The README and 0.8.0's entry above
+  called the run dialog's key `W`; it is `w` (`W` opens a file in its app).
 
 ## 0.8.0 — 2026-12-18
 

@@ -206,6 +206,26 @@ def test_message_and_help(monkeypatch):
         s, "Help", helptext.SECTIONS, helptext.INTRO), rows=20)
 
 
+def test_the_help_says_what_yardarm_does_now():
+    def entry(section, keys):
+        for part in helptext.SECTIONS:
+            if part.title == section:
+                return dict(part.entries)[keys]
+        raise KeyError(section)
+    # Auto-approve: the project, and not only you, can put a ticket in Done.
+    assert "Auto-approve tickets" in helptext.INTRO
+    assert "auto-approve" in entry("The columns", "Done")
+    # Quitting asks first.
+    assert "once you say yes" in entry("Everywhere", "F10  Ctrl-C")
+    # x and ! go where a ticket's work is while it is not Done.
+    run = entry("Everywhere", "x")
+    assert "not Done" in run and "worktree" in run
+    assert "w in the dialog runs the workspace" in run
+    shell = entry("Everywhere", "!")
+    assert "where x runs" in shell and "worktree" in shell
+    assert "Files view" in shell
+
+
 @pytest.mark.parametrize("width", [40, 80, 200])
 def test_help_layout_fits(width):
     for row in dialogs.help_layout(helptext.SECTIONS, width,
