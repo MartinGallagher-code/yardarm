@@ -92,6 +92,61 @@ def test_dropdown(monkeypatch):
     assert dialogs.dropdown(None, [], 1, 2) is None
 
 
+def test_a_menu_taller_than_the_screen_scrolls(monkeypatch):
+    """A drop-down with more items than the rows below the menu bar keeps
+    below it and scrolls, rather than covering the bar or losing its last
+    items (the Project menu on an 80 by 24 terminal)."""
+    items = [{"label": f"Item {n:02d}", "name": f"item{n:02d}"}
+             for n in range(30)]
+    opened: list = []
+    real_newwin = curses.newwin
+
+    def newwin(*args):
+        opened.append(args)
+        return real_newwin(*args)
+
+    monkeypatch.setattr(curses, "newwin", newwin)
+    drawn: list = []
+    real = dialogs.theme.paint_caption
+
+    def caption(win, y, x, text, role, hot):
+        drawn.append(text)
+        return real(win, y, x, text, role, hot)
+
+    monkeypatch.setattr(dialogs.theme, "paint_caption", caption)
+    script_keys(monkeypatch, [curses.KEY_END, 10])
+    chosen = on_screen(lambda s: dialogs.dropdown(s, items, 1, 2), rows=24,
+                       cols=80)
+    assert chosen == "item29"
+    height, _width, top, _left = opened[-1]
+    assert (top, height) == (1, 23)             # the bar stays; 21 items
+    first, last = drawn[:21], drawn[21:]
+    assert first == [f"Item {n:02d}" for n in range(21)]
+    assert last == [f"Item {n:02d}" for n in range(9, 30)]
+    # Up from the top wraps to the end, and the window follows: read from
+    # the window itself, every row is an item, none left over from before.
+    drawn.clear()
+    windows = script_keys(monkeypatch, [curses.KEY_UP, 10])
+    seen: list = []
+
+    def scrolled(s):
+        chosen = dialogs.dropdown(s, items, 1, 2)
+        win = windows[-1]
+        seen.extend(win.instr(r, 0).decode().strip(" │┌┐└┘─▲▼")
+                    for r in range(win.getmaxyx()[0]))
+        return chosen
+
+    assert on_screen(scrolled, rows=24, cols=80) == "item29"
+    assert drawn[-1] == "Item 29"
+    assert [row.strip() for row in seen[1:-1]] == \
+        [f"Item {n:02d}" for n in range(9, 30)]
+    # A menu that fits is drawn whole, as before.
+    script_keys(monkeypatch, [10])
+    assert on_screen(lambda s: dialogs.dropdown(s, items[:5], 1, 2),
+                     rows=24, cols=80) == "item00"
+    assert opened[-1][:3:2] == (7, 1)
+
+
 def test_the_arrows_move_over_greyed_out_items(monkeypatch):
     """A menu that is mostly greyed out -- the Ticket menu with no ticket
     chosen -- still answers Up and Down, and draws the greyed item under

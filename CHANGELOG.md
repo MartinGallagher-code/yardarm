@@ -8,6 +8,10 @@
   line says whose work it is. On a Done ticket, or one with no worktree,
   the shell opens in `workspace/` as before; in the Files view, in the
   directory it is showing.
+- A drop-down menu taller than the screen scrolls inside it, with ▲ and ▼
+  on its frame where there is more. The Project menu, with Stop all agents
+  now and Auto-approve tickets, no longer fits under the menu bar on an
+  80 by 24 terminal: it covered the menu bar and lost its bottom edge.
 
 ## 0.8.0 — 2026-12-18
 

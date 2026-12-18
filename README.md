@@ -138,7 +138,8 @@ run on it and resets its retry counts.
 Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
 menu the arrow keys move through every item, the greyed-out ones too: those
 need something that is not there yet (a ticket chosen on the board, say),
-and Enter on one does nothing. F1 lists every key. F10, Ctrl-C and
+and Enter on one does nothing. A menu longer than the screen scrolls, with
+▲ and ▼ on its frame where there is more. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
 
