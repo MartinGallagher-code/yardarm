@@ -55,3 +55,29 @@ jobs:
       - run: pip install ruff mypy
       - run: ruff check .
       - run: mypy yardarm
+
+  # Every change moves the version: shared_tools' templates/version-job.yml
+  # (BN-002), with tests/check_version.sh. See CLAUDE.md, The version.
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every place the version is written agrees
+        run: bash tests/check_version.sh
+      - name: The version moved past the base branch's
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          bash tests/check_version.sh FETCH_HEAD
+      - name: The version moved past main's before this push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$BEFORE" in ''|0000000000000000000000000000000000000000) exit 0 ;; esac
+          git fetch --depth=1 origin "$BEFORE"
+          bash tests/check_version.sh FETCH_HEAD
