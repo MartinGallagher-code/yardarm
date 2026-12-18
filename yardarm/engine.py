@@ -301,7 +301,8 @@ class Engine:
 
     def _tidy(self, project: Project) -> None:
         """Clear up git's leftovers for a project with no runs going; the
-        caller holds the lock."""
+        caller holds the lock.  A cancelled ticket counts as live: its
+        worktree and branch stay, so bringing it back loses nothing."""
         live = {t.id for t in project.tickets.values()
                 if t.column != model.DONE}
         for note in branches.tidy(project.workspace_dir,
@@ -351,10 +352,11 @@ class Engine:
                     self._schedule(project, now)
 
     def candidates(self, project: Project) -> List[Ticket]:
-        """The tickets that could use a run, in the order they get one."""
+        """The tickets that could use a run, in the order they get one; a
+        ticket a person holds is left out."""
         out: List[Ticket] = []
         for column in (model.TESTING, model.IN_PROCESS, model.BACKLOG):
-            out.extend(project.tickets_in(column))
+            out.extend(t for t in project.tickets_in(column) if not t.held)
         return out
 
     @staticmethod
@@ -392,7 +394,7 @@ class Engine:
         will not merge ends in Blocked rather than going round for ever.
         The caller holds the lock."""
         for ticket in project.tickets_in(model.REVIEW):
-            if (project.slug, ticket.id) in self.tasks:
+            if (project.slug, ticket.id) in self.tasks or ticket.held:
                 continue
             ticket.retry_after = 0.0
             column, why = self._land(project, ticket)
@@ -1226,11 +1228,40 @@ class Engine:
             ticket.retry_after = 0.0
             ticket.land_on_pass = False
             ticket.budget_from = ticket.usage.tokens
+            ticket.held = False
             why = ""
             if column == model.DONE and ticket.column != model.DONE:
                 column, why = self._land(project, ticket)
             project.move(ticket, column, model.AUTHOR_HUMAN, why)
         self.wake()
+
+    def hold_ticket(self, project: Project, ticket: Ticket,
+                    hold: bool) -> bool:
+        """A person holds a ticket, or releases it; True if a run stopped.
+
+        Held, its run is stopped and its result thrown away, as a move
+        would, but it stays where it is, and no run starts on it (nor does
+        auto-approve land it) until it is released.  The project's other
+        tickets carry on.  Released, it is picked up from where it stands.
+        """
+        with self.lock:
+            stopped = False
+            if hold:
+                task = self.tasks.get((project.slug, ticket.id))
+                if task is not None and not task.discard:
+                    self._stop_task(task, "held")
+                    stopped = True
+            if ticket.held != hold:
+                ticket.held = hold
+                project.save_ticket(ticket)
+                project.log(ticket.id, LOG_EVENT, (
+                    "Held by you" + ("; its run was stopped" if stopped
+                                     else "")
+                    + ": no run starts on it until it is released")
+                    if hold else "Released by you: it is worked on again")
+        if not hold:
+            self.wake()
+        return stopped
 
     def _land(self, project: Project, ticket: Ticket) -> Tuple[str, str]:
         """Take a ticket a person has passed to Done: (column, why).

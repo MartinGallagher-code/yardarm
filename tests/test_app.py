@@ -1072,3 +1072,88 @@ def test_the_owners_run_command(app, monkeypatch, no_screen):
     app.act("run_command")
     assert project.run_override == ""
 
+
+
+# ---------------------------------------------------------------------------
+# Holding a ticket, and cancelling one
+# ---------------------------------------------------------------------------
+
+def test_h_holds_one_ticket_and_releases_it(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.IN_PROCESS, "Add due dates")
+    app.views[-1] = BoardView(project)
+    ScriptedDialogs(monkeypatch)             # no question: no run going
+    key(app, "h")
+    assert ticket.held and ticket.column == model.IN_PROCESS
+    assert "held" in app.message and "h releases it" in app.message
+    entry = [i for i in app._menu_items(2) if i.get("name") == "hold"]
+    assert entry and entry[0]["checked"]
+    assert project.state == model.PAUSED     # the project is left alone
+    key(app, "h")
+    assert not ticket.held
+    assert "released" in app.message and "s starts it" in app.message
+    assert type(project)(project.path).load().tickets[ticket.id].held \
+        is False
+
+
+def test_h_on_a_finished_ticket_has_nothing_to_hold(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.DONE, "Finished work")
+    app.views[-1] = BoardView(project)
+    key(app, "h")
+    assert not ticket.held
+    assert "nothing to hold" in app.message
+
+
+def test_x_cancels_a_ticket_once_you_say_yes(app, monkeypatch, settings):
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "A wrong idea")
+    app.views[-1] = BoardView(project)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    key(app, "X")
+    assert ticket.column == model.REVIEW               # No changes nothing
+    assert "nothing of it is merged" in str(scripted.seen[0])
+    assert "m moves it back" in str(scripted.seen[0])
+    key(app, "X")
+    assert ticket.column == model.CANCELLED
+    assert "cancelled" in app.message
+    # The cursor follows it into the Done lane, where it is drawn last.
+    assert app.ticket() is ticket
+    entry = [i for i in app._menu_items(2) if i.get("name") == "cancel"]
+    assert entry and entry[0].get("disabled")
+    key(app, "X")
+    assert "already cancelled" in app.message
+    assert len(scripted.seen) == 2
+
+
+def test_a_cancelled_ticket_on_the_board_and_back(app, monkeypatch):
+    project = project_with_board(app)
+    ticket_in(project, model.DONE, "Finished work")
+    gone = ticket_in(project, model.CANCELLED, "Dropped idea")
+    held = ticket_in(project, model.BACKLOG, "Waiting idea", held=True)
+    app.views[-1] = BoardView(project)
+    text = draw(app)
+    assert "Done 1 ×1" in text
+    assert f"{gone.id}× cancelled" in text and "Dropped idea" in text
+    assert f"{held.id}‖" in text and "held" in text
+    board = app.views[-1]
+    board.select(gone.id)
+    assert board.column == model.DONE and app.ticket() is gone
+    text = draw(app)
+    assert "Cancelled: never worked on, nothing merged" in text
+    # m lists Cancelled, and moves the ticket back out of it.
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "m")
+    assert scripted.seen[0][2][-1].startswith("Cancelled")
+    assert gone.column == model.BACKLOG
+    assert held.held
+
+
+def test_the_ticket_page_says_held_and_cancelled(app, ws):
+    project = project_with_board(app)
+    held = ticket_in(project, model.TESTING, "Held one", held=True)
+    gone = ticket_in(project, model.CANCELLED, "Gone one")
+    assert "h releases it" in draw(app, TicketView(project, held.id))
+    app.views.pop()
+    text = draw(app, TicketView(project, gone.id))
+    assert "cancelled: never worked on" in text and "Cancelled" in text

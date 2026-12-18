@@ -424,7 +424,7 @@ class Project:
                       key=Ticket.sort_key)
 
     def counts(self) -> Dict[str, int]:
-        out = dict.fromkeys(model.COLUMN_KEYS, 0)
+        out = dict.fromkeys(model.ALL_COLUMN_KEYS, 0)
         for ticket in self.tickets.values():
             out[ticket.column] = out.get(ticket.column, 0) + 1
         return out

@@ -46,7 +46,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.8.1   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.9.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -97,8 +97,9 @@ Only one yardarm runs on a given root at a time.
   running activity log of the one under the cursor. Tab moves between the
   list and the log.
 - **Board.** One project's kanban board: Backlog, In Process, Testing,
-  Review, Blocked, Done. A card shows what is happening to it: the stage an
-  agent is running, a retry back-off, review, help needed. The strip along
+  Review, Blocked, Done, with cancelled tickets at the foot of Done. A card
+  shows what is happening to it: the stage an agent is running, a retry
+  back-off, review, help needed, held (‖), cancelled (×). The strip along
   the bottom shows the selected ticket and what comes next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
@@ -129,11 +130,25 @@ On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
 discussion; a comment on a ticket in Review or Blocked can send it straight
 back to work), **move** them to any column (`m`, or `<` `>`), mark Review
 tickets **done** (`d`), change priority (`+` `-`), edit a design field
-yourself (`f`), send a ticket back through design (`D`), and read its agents'
-output (`o`).
+yourself (`f`), send a ticket back through design (`D`), read its agents'
+output (`o`), **hold** one ticket (`h`) and **cancel** one (`X`).
+
+**Hold** (`h`, Ticket → Hold or release) stops one ticket and leaves the
+rest of the project working, where `p` pauses all of it: any run on the
+ticket stops, the ticket stays where it is, marked ‖, and no run starts on
+it (nor does auto-approve land it) until `h` releases it. The hold is kept
+with the ticket, so it lasts until you release it or move the ticket.
+
+**Cancel** (`X`, Ticket → Cancel ticket) puts a ticket aside without
+merging it, as moving it to Done would. It asks first, then stops any run
+on the ticket and moves it to Cancelled, at the foot of the Done lane,
+marked ×. It is never worked on, and nothing of it is merged; its record,
+branch and worktree are kept, so `m` moves it back to any column, Cancelled
+being one of them, and nothing is lost. A ticket file in Cancelled read by
+yardarm older than 0.9.0 lands in the Backlog.
 
 Everything else the system does itself. A person moving a ticket stops any
-run on it and resets its retry counts.
+run on it, clears a hold and resets its retry counts.
 
 Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
 menu the arrow keys move through every item, the greyed-out ones too: those

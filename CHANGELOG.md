@@ -1,7 +1,19 @@
 # Changelog
 
-## 0.8.1 — 2026-12-18
+## 0.9.0 — 2026-12-18
 
+- Hold one ticket (`h`, Ticket → Hold or release): any run on it stops, it
+  stays where it is, marked ‖, and no run starts on it (nor does
+  auto-approve land it) until `h` releases it, while the rest of the
+  project carries on. Before, `p` paused the whole project or nothing. The
+  hold is kept in the ticket's file; a person moving the ticket clears it.
+- Cancel a ticket (`X`, Ticket → Cancel ticket, or Cancelled in `m`'s list):
+  after asking, any run on it stops and it goes to Cancelled, shown at the
+  foot of the Done lane, marked ×, with the lane's caption counting it
+  apart. It is never worked on and nothing of it is merged; its record,
+  branch and worktree are kept, so `m` brings it back with nothing lost.
+  Before, the only way to be rid of a ticket was Done, which merges it. An
+  older yardarm reading a cancelled ticket's file puts it in the Backlog.
 - `!` on a ticket that is not Done opens the shell in its own worktree
   (`worktrees/<id>/`), where its work is until it is merged, as `x` already
   runs there; `YARDARM_WORKSPACE` names the worktree and the shell's first

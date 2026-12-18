@@ -377,8 +377,9 @@ STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
 
 
 class BoardView(View):
-    """A project's kanban board: six columns of ticket cards, and the ticket
-    under the cursor in a strip along the bottom."""
+    """A project's kanban board: six columns of ticket cards, cancelled
+    tickets at the foot of Done, and the ticket under the cursor in a strip
+    along the bottom."""
 
     name = "board"
 
@@ -404,7 +405,11 @@ class BoardView(View):
         return model.COLUMN_KEYS[self.col]
 
     def cards(self, column: str) -> List[Ticket]:
-        return self.project.tickets_in(column)
+        """The cards in one lane; the Done lane ends with the cancelled."""
+        cards = self.project.tickets_in(column)
+        if column == model.DONE:
+            cards += self.project.tickets_in(model.CANCELLED)
+        return cards
 
     def current_ticket(self, app: "App") -> Optional[Ticket]:
         cards = self.cards(self.column)
@@ -419,10 +424,11 @@ class BoardView(View):
         ticket = self.project.tickets.get(ticket_id)
         if ticket is None:
             return
-        self.col = model.COLUMN_KEYS.index(ticket.column)
-        for i, card in enumerate(self.cards(ticket.column)):
+        lane = model.lane(ticket.column)
+        self.col = model.COLUMN_KEYS.index(lane)
+        for i, card in enumerate(self.cards(lane)):
             if card.id == ticket_id:
-                self.rows[ticket.column] = i
+                self.rows[lane] = i
 
     def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
         detail_h = 7 if h >= 18 else (5 if h >= 13 else 0)
@@ -439,6 +445,11 @@ class BoardView(View):
             cards = self.cards(key)
             active = i == self.col
             caption = f"{title} {len(cards)}" if cards else title
+            if key == model.DONE:
+                gone = sum(1 for t in cards if t.column == model.CANCELLED)
+                done = len(cards) - gone
+                caption = title + (f" {done}" if done else "") + (
+                    f" {theme.glyph('cross')}{gone}" if gone else "")
             window(win, y, cx, cols_h, cw, caption, active)
             self._draw_cards(app, win, key, cards, y + 1, cx + 1, cols_h - 2,
                              cw - 2, active, now)
@@ -452,6 +463,10 @@ class BoardView(View):
         if task is not None and not task.discard:
             return (f"{theme.glyph('gear')}{STAGE_SHORT.get(task.stage, '')}",
                     "busy")
+        if ticket.column == model.CANCELLED:
+            return "cancelled", "paneldim"
+        if ticket.held:
+            return "held", "paused"
         if ticket.column in model.WORK_COLUMNS:
             if ticket.retry_after > now:
                 return f"retry {duration(ticket.retry_after - now)}", "paused"
@@ -494,6 +509,12 @@ class BoardView(View):
                 ticket.priority, " ")
             prio_role = {"high": "cardhigh", "low": "cardlow"}.get(
                 ticket.priority, "panel")
+            # Cancelled and held say so beside the id, where even a narrow
+            # card has room, in place of the priority mark.
+            if ticket.column == model.CANCELLED:
+                prio, prio_role = theme.glyph("cross"), "paneldim"
+            elif ticket.held:
+                prio, prio_role = theme.glyph("pause"), "paused"
             head: DocRow = [(ticket.id, "cursorbright" if selected
                              else "cardid"),
                             (prio, base if selected else prio_role)]
@@ -504,12 +525,15 @@ class BoardView(View):
                 head.append((shown, base if selected else mark_role))
             paint_row(win, row_y, x, text_w, head, base)
             lines = wrap(ticket.title, text_w)
+            # A cancelled ticket's title is drawn quiet: it is put aside.
+            title_role = "paneldim" if ticket.column == model.CANCELLED \
+                else "panel"
             for extra in range(1, card_rows):
                 text = lines[extra - 1] if extra - 1 < len(lines) else ""
                 if extra == card_rows - 1 and len(lines) > card_rows - 1:
                     text = truncate(text + " " * text_w, text_w - 1) + "~"
                 paint_row(win, row_y + extra, x, text_w,
-                          [(text, base if selected else "panel")], base)
+                          [(text, base if selected else title_role)], base)
         if not cards and active and h >= 2:
             hint = "n: new ticket" if column == model.BACKLOG else "empty"
             theme.paint(win, y + 1, x + 1, truncate(hint, w - 2), "paneldim")
@@ -522,6 +546,12 @@ class BoardView(View):
             return (f"{model.STAGE_VERBS[task.stage].capitalize()} for "
                     f"{duration(now - task.started)} with {task.agent} "
                     f"(run {task.number}).", "busy")
+        if ticket.column == model.CANCELLED:
+            return ("Cancelled: never worked on, nothing merged. m moves it "
+                    "back.", "paneldim")
+        if ticket.held:
+            return ("Held by you: no run starts on it until h releases it.",
+                    "paused")
         if ticket.column == model.REVIEW:
             if self.project.auto_approve:
                 if self.project.state != model.RUNNING:
@@ -633,7 +663,8 @@ class BoardView(View):
 
     def hint(self, app: "App") -> str:
         keys = ("n new  c comment  a note  m move  < > shift  d done  "
-                "Enter open  x run  ! shell  Bksp back  Esc menu")
+                "h hold  X cancel  Enter open  x run  ! shell  Bksp back  "
+                "Esc menu")
         if self.project.auto_approve:
             return "Auto-approve on  " + keys
         return keys
@@ -722,6 +753,14 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  (f"{model.STAGE_VERBS[task.stage]} for "
                   f"{duration(now - task.started)} with {task.agent} "
                   f"(run {task.number}) -- o shows its output", "busy"))
+    elif ticket.column == model.CANCELLED:
+        doc.line(("Now ", "label"),
+                 ("cancelled: never worked on, nothing of it merged -- m "
+                  "moves it back", "paneldim"))
+    elif ticket.held:
+        doc.line(("Now ", "label"),
+                 ("held by you: no run starts on it, and the project's other "
+                  "tickets carry on -- h releases it", "paused"))
     elif ticket.retry_after > now:
         doc.line(("Now ", "label"),
                  (f"waiting {duration(ticket.retry_after - now)} before "
@@ -883,7 +922,7 @@ class TicketView(View):
 
     def hint(self, app: "App") -> str:
         return ("e edit  f design field  a note  c comment  m move  d done  "
-                "D redesign  o output  Bksp back")
+                "h hold  X cancel  D redesign  o output  Bksp back")
 
 
 # ---------------------------------------------------------------------------

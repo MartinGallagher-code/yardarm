@@ -80,6 +80,11 @@ SECTIONS = (
         ("+  -", "Raise or lower its priority."),
         ("D", "Send it back through the design stage."),
         ("o", "The output of its agent runs."),
+        ("h", "Hold the ticket: its run stops and none starts on it until h "
+              "again. The rest of the project carries on; p pauses all of "
+              "it."),
+        ("X", "Cancel the ticket (asks first): never worked on again, "
+              "nothing of it merged. m moves it back."),
     )),
     HelpSection("Ticket", (
         ("Up/Down PgUp/PgDn", "Scroll the ticket."),
@@ -88,6 +93,7 @@ SECTIONS = (
         ("c  F7", "Add a comment."),
         ("o  F3", "The output of its agent runs, live while one runs."),
         ("e m d D", "Edit, move, mark done, redesign -- as on the board."),
+        ("h  X", "Hold or release it; cancel it -- as on the board."),
     )),
     HelpSection("Files", (
         ("Up/Down PgUp/PgDn", "Choose a file or directory."),
@@ -115,7 +121,7 @@ SECTIONS = (
                  "itself with auto-approve on. Its branch is merged now -- "
                  "or, if other work was merged since it was tested, it is "
                  "tested again on top of that first and merged when it "
-                 "passes."),
+                 "passes. Cancelled tickets wait at its foot, marked as such."),
     )),
     HelpSection("The manual (Manual menu)", (
         ("Start", "Give the project a manual, a book in manual/: choose its "
