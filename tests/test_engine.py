@@ -132,6 +132,7 @@ def test_a_paused_project_starts_nothing(ws, engine, script):
 
 
 def test_parallel_limits(ws, engine, script, settings):
+    settings.max_parallel = 4
     settings.project_parallel = 2
     project = make(ws)
     for n in range(4):

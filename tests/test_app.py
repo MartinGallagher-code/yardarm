@@ -504,7 +504,7 @@ def test_colours_and_settings(app, monkeypatch, settings):
     assert config.load().scheme == "midnight"
     path = config.config_path()
     text = open(path, encoding="utf-8").read().replace(
-        "max_parallel = 4", "max_parallel = 7")
+        "max_parallel = 2", "max_parallel = 7")
     root = settings.root
     scripted = ScriptedDialogs(monkeypatch, edit=[text])
     app.act("settings")
@@ -560,7 +560,7 @@ def test_the_screen_with_no_projects(app):
     assert "Project" in lines[0] and "Ticket" in lines[0]
     assert "Projects (0)" in text
     assert "1Help" in lines[-1] and "10Quit" in lines[-1]
-    assert "Agents 0/4" in lines[-2]
+    assert "Agents 0/2" in lines[-2]
 
 
 def test_the_screen_with_a_board(app, ws, engine, script):

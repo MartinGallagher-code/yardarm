@@ -39,7 +39,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.3.0   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.6.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -57,7 +57,7 @@ library.
 │ Blocked: Google Calendar or CalDAV? (c comments, m moves it back)                                    │
 │ Agent, 20:29: Blocked: Google Calendar or CalDAV?                                                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
- n new  c comment  a note  m move  < > shift  d done  Enter open  x run  ! shell            Agents 0/4
+ n new  c comment  a note  m move  < > shift  d done  Enter open  x run  ! shell            Agents 0/2
 1Help     2Reqs     3Open     4Edit     5Start    6Pause    7New      8Move     9Done     10Quit
 ```
 
@@ -365,8 +365,11 @@ git = yes
 
 [agent]
 use = codex
-max_parallel = 4
-project_parallel = 2
+max_parallel = 2
+project_parallel = 1
+max_processes = 300
+max_memory = 50
+nice = 10
 max_attempts = 3
 design_attempts = 3
 timeout_minutes = 60
@@ -386,9 +389,15 @@ opener =
 ```
 
 - `use`: the default agent. A project can choose its own.
-- `max_parallel`: agent runs at once, across every project.
+- `max_parallel`: agent runs at once, across every project. Each run is
+  many processes, so keep it small on a laptop.
 - `project_parallel`: runs at once on one project, unless the project sets
   its own.
+- `max_processes`, `max_memory`: past this many processes, or this share of
+  the machine's memory (percent), for all the agents together, every run is
+  stopped and every project paused (below, "Keeping the machine yours");
+  0 turns a check off.
+- `nice`: how much lower than your own programs the agents run, 0 to 19.
 - `max_attempts`: failed builds or tests before a ticket goes to Blocked.
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
@@ -413,6 +422,39 @@ With git on, several runs on one project work on separate branches, so
 meet as a merge conflict when the second goes to Done. With `git = no` they
 share the workspace and can touch the same files at once; set
 `project_parallel` to 1 for such a project (Project → Parallel work).
+
+## Keeping the machine yours
+
+An agent run is many processes and threads: codex or claude, a shell for
+each command it runs, and the builds, installs, test runners and servers it
+starts. yardarm keeps them from taking the machine over:
+
+- **Low priority.** Agents run `nice`d (10 by default), so your own work
+  stays responsive.
+- **A process cap.** Each run starts with the operating system's limit on
+  how many processes it may make set a little above what you already have
+  (`RLIMIT_NPROC`), so something that starts copies of itself gets
+  "resource temporarily unavailable" instead of filling the machine.
+- **A watch.** Every second while anything runs, yardarm counts the agents'
+  processes and their memory; the status line shows them
+  (`Agents 1/2 · 37 proc 1.2G`). Past `max_processes` (300) or `max_memory`
+  (50% of the machine), it freezes every one of them, kills them, pauses
+  every project, and writes what they were to
+  `process-snapshot-<time>.txt` in the projects folder, so the cause can be
+  found afterwards.
+- **`K`** (Project → Stop all agents now) does the same whenever you say.
+- **Nothing left behind.** When a run ends, whatever it started and left
+  running is stopped; when yardarm quits, everything its agents started is
+  stopped; when it starts, anything an earlier session left (it crashed or
+  was killed) is stopped too.
+
+A run's processes are the ones in its session -- each run starts as a
+session of its own -- and, on Linux, any carrying its mark
+(`YARDARM_AGENT`) in their environment, which also finds the few that leave
+the session. macOS does not let one program read another's environment,
+so there a process that starts a session of its own, and outlives a crashed
+yardarm, is not found when yardarm starts again. Programs you start with
+`x` and shells you open with `!` are yours and are never stopped.
 
 ## Development
 

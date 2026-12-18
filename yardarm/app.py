@@ -87,6 +87,7 @@ MENUS: List[dict] = [
          "key": "R"},
         {"label": "Pl~a~n tickets from requirements", "name": "plan",
          "key": "P"},
+        {"label": "Stop all ag~e~nts now...", "name": "stop_all", "key": "K"},
         {"sep": True},
         {"label": "R~u~n the project...", "name": "run", "key": "x"},
         {"label": "Run comman~d~...", "name": "run_command"},
@@ -182,6 +183,7 @@ LETTERS: Dict[str, str] = {
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
+    "K": "stop_all",
 }
 
 
@@ -470,6 +472,7 @@ class App:
             "priority_down": lambda: self.a_bump(1),
             "redesign": self.a_redesign, "output": self.a_output,
             "ticket_log": self.a_ticket_log,
+            "stop_all": self.a_stop_all,
             "events_only": self.a_events_only,
             "manual_start": self.a_manual_start,
             "manual_motif": self.a_manual_motif,
@@ -894,6 +897,20 @@ class App:
         if isinstance(self.view, BoardView):
             self.view.project = project
         self.say(f"{project.name}: restarted from the current state.")
+
+    def a_stop_all(self) -> None:
+        live = len(self.engine.live())
+        total = self.engine.process_total()
+        if not dialogs.confirm(
+                self.stdscr, "Stop all agents",
+                f"Stop every agent run now ({live} going, {total} processes)\n"
+                "and pause every project?\n\n"
+                "The work is picked up again when you start a project (s)."):
+            return
+        runs, stopped = self.engine.stop_all("you stopped every agent")
+        self.say(f"Stopped {plural(runs, 'run')} and "
+                 f"{plural(stopped, 'process', 'processes')}; every project "
+                 f"is paused (s starts one again).")
 
     def a_plan(self) -> None:
         project = self.project()

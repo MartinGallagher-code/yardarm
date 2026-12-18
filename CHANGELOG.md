@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 — 2026-12-18
+
+- Agent runs can no longer take the machine over. They run at low priority
+  (`nice`, 10), each with the operating system's process limit set just
+  above what you already have, and yardarm counts their processes and
+  memory every second: past `max_processes` (300) or `max_memory` (50% of
+  the machine) it freezes and kills them all, pauses every project, and
+  writes what they were to `process-snapshot-<time>.txt`.
+- `K` (Project → Stop all agents now) stops every run and everything it
+  started, and pauses every project.
+- Nothing an agent starts is left behind: what a run leaves running is
+  stopped when it ends, everything when yardarm quits, and what an earlier
+  session left when yardarm starts (on Linux).
+- The status line shows the agents' processes and memory.
+- Smaller defaults: 2 runs at once in all (was 4), 1 per project (was 2).
+  An existing settings file keeps its own numbers.
+
 ## 0.5.0 — 2026-12-17
 
 - Renamed **yardarm**, from dropbuild: the package, the command, the

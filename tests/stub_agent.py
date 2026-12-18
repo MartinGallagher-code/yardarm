@@ -55,7 +55,8 @@ def main() -> int:
         json.dump(counts, handle)
     with open(path + ".calls", "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"stage": stage, "argv": sys.argv[3:],
-                                 "cwd": os.getcwd(),
+                                 "cwd": os.getcwd(), "nice": os.nice(0),
+                                 "mark": os.environ.get("YARDARM_AGENT", ""),
                                  "prompt": prompt}) + "\n")
 
     queue = script.get("queues", {}).get(stage, [])
@@ -65,6 +66,17 @@ def main() -> int:
         answer = {"final": answer}
     for line in answer.get("lines", ["thinking...", "working..."]):
         print(line, flush=True)
+    for command in answer.get("spawn", []):
+        # Something the agent starts and leaves running: in a session of its
+        # own, so stopping the agent's process group does not reach it.
+        import subprocess
+        subprocess.Popen(["sh", "-c", command], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    for command in answer.get("hold", []):
+        # Something left running that keeps the agent's output open.
+        import subprocess
+        subprocess.Popen(["sh", "-c", command])
     if answer.get("sleep"):
         time.sleep(float(answer["sleep"]))
     for name, content in answer.get("write", {}).items():
