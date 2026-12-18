@@ -19,7 +19,8 @@ every running project's tickets are worked on, several at once:
 3. **Test.** The agent checks the work against the ticket's acceptance
    criteria and test plan. A failure sends it back to be built again.
 4. **Review.** Passing tickets wait for you. Only you move a ticket from
-   Review to Done.
+   Review to Done, unless you let a project approve its own (below,
+   "Auto-approve").
 
 Anything the agent cannot finish goes to **Blocked** with a comment saying
 why. You answer with a comment or a note and send it back.
@@ -113,8 +114,9 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), and choose
-its agent and how many of its tickets run at once.
+(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), choose
+its agent and how many of its tickets run at once, and let it **approve its
+own tickets** (Project → Auto-approve tickets).
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
 (`a`, instructions the agent reads every time) and **comments** (`c`, the
@@ -133,6 +135,25 @@ need something that is not there yet (a ticket chosen on the board, say),
 and Enter on one does nothing. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
+
+## Auto-approve
+
+Project → Auto-approve tickets lets one project approve its own work: a
+ticket that passes testing goes on to Done without waiting for you in
+Review. The tester's PASS is the approval, so turn it on for a project
+whose acceptance criteria you trust the tester to check. Turning it on asks
+first; turning it off does not. While it is on, the menu item is checked,
+the projects list shows "(auto-approve)" after the project's name, and a
+ticket in Review says it is being merged.
+
+The ticket still passes through Review, and is landed just as `d` would
+land it: merged if it was tested on the workspace as it is, or else tested
+again on top of the workspace first and merged when it passes. A ticket
+that will not merge goes back to be fixed and counts as an attempt, so
+after `max_attempts` it goes to Blocked rather than round for ever. Nothing
+is approved while the project is paused; tickets already in Review when you
+turn it on go once the project runs. Each such move says "auto-approved" in
+the ticket's history and in the activity log.
 
 ## Running the project
 
@@ -191,7 +212,7 @@ Everything about a project stays in its directory:
 ~/yardarm-projects/
   todo-app/
     project.json         name, ticket key, running or paused, agent, limits,
-                         how to run it
+                         auto-approve, how to run it
     requirements.md      what the project is for; every run reads it
     activity.log         the running log, tab-separated
     tickets/TA-001.json  one file per ticket: design, notes, comments, history

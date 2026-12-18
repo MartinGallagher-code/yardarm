@@ -802,6 +802,99 @@ def test_a_failed_re_test_merges_nothing(ws, engine, script, settings):
     assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
 
 
+# ---------------------------------------------------------------------------
+# Auto-approve: the tester's PASS is the approval
+# ---------------------------------------------------------------------------
+
+def test_auto_approve_puts_a_passing_ticket_in_done(ws, engine, script):
+    project = make(ws)
+    engine.set_auto_approve(project, True)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.DONE)
+    moves = [(h["to"], h["actor"]) for h in ticket.history]
+    # It still went through Review: only the waiting there is skipped.
+    assert moves[-2:] == [(model.REVIEW, model.AUTHOR_SYSTEM),
+                          (model.DONE, model.AUTHOR_SYSTEM)]
+    assert "auto-approved" in ticket.history[-1]["why"]
+    assert any("Auto-approve on" in line.text
+               for line in project.log_snapshot())
+
+
+def test_without_auto_approve_a_passed_ticket_waits(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.tick()
+    settle(engine)
+    assert ticket.column == model.REVIEW
+
+
+def test_auto_approve_waits_for_the_project_to_run(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    with ws.lock:
+        project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM)
+    engine.set_auto_approve(project, True)
+    engine.tick()
+    assert ticket.column == model.REVIEW            # paused: nothing moves
+    started(engine, project)
+    engine.tick()
+    assert ticket.column == model.DONE              # what was waiting goes
+    engine.set_auto_approve(project, False)
+    assert not project.auto_approve
+
+
+def test_auto_approve_blocks_a_ticket_that_will_not_merge(ws, engine,
+                                                          settings,
+                                                          monkeypatch):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    monkeypatch.setattr(engine, "_land",
+                        lambda p, t: (model.IN_PROCESS, "the merge failed"))
+    for attempt in range(1, settings.max_attempts + 1):
+        with ws.lock:
+            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM)
+            engine._auto_approve(project)
+        if attempt < settings.max_attempts:
+            assert ticket.column == model.IN_PROCESS
+            assert ticket.history[-1]["why"] == \
+                "auto-approved: the merge failed"
+    assert ticket.column == model.BLOCKED
+    assert "would not merge" in ticket.history[-1]["why"]
+
+
+@needs_git
+def test_auto_approve_merges_what_passed(ws, engine, script, settings):
+    project = git_project(ws, settings)
+    engine.set_auto_approve(project, True)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.DONE)
+    assert os.path.exists(os.path.join(project.workspace_dir, "built.txt"))
+    assert f"{ticket.id}: Add due dates" in _git(
+        project.workspace_dir, "log", "--format=%s", "HEAD")
+    assert not os.path.exists(project.worktree_dir(ticket.id))
+
+
+@needs_git
+def test_auto_approve_re_tests_on_the_latest_workspace(ws, engine, script,
+                                                       settings):
+    script.add("implement",
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"}})
+    project = git_project(ws, settings)
+    engine.set_auto_approve(project, True)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.DONE
+          and second.column == model.DONE)
+    for name in ("a.txt", "b.txt"):
+        assert os.path.exists(os.path.join(project.workspace_dir, name))
+
+
 @needs_git
 def test_start_up_tidies_what_a_crash_left(ws, settings, script):
     import subprocess

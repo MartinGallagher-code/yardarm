@@ -235,6 +235,26 @@ def test_agent_and_parallel(app, monkeypatch, settings):
     assert project.parallel == 3
 
 
+def test_auto_approve_asks_before_it_goes_on(app, monkeypatch, settings):
+    project = project_with_board(app)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    app.act("auto_approve")
+    assert not project.auto_approve                 # No keeps it off
+    assert "tester's PASS is the approval" in str(scripted.seen[0])
+    app.act("auto_approve")
+    assert project.auto_approve
+    assert "auto-approve on" in app.message
+    assert "(s starts the project)" in app.message
+    entry = [i for i in app._menu_items(1) if i.get("name") == "auto_approve"]
+    assert entry and entry[0]["checked"]
+    # Off needs no question; it is saved with the project either way.
+    app.act("auto_approve")
+    assert not project.auto_approve
+    assert "auto-approve off" in app.message
+    assert len(scripted.seen) == 2
+    assert type(project)(project.path).load().auto_approve is False
+
+
 def test_projects_list_moves_and_opens(app, ws):
     with ws.lock:
         ws.create_project("Alpha", git=False)

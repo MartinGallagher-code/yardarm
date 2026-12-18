@@ -96,6 +96,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
+        {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
         {"sep": True},
         {"label": "All pro~j~ects", "name": "projects"},
         {"label": "E~x~it", "name": "quit", "key": "F10"},
@@ -150,7 +151,8 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
-                 "run_command", "shell", "files", "view_file", "edit_file"}
+                 "run_command", "shell", "files", "view_file", "edit_file",
+                 "auto_approve"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -426,6 +428,8 @@ class App:
                 entry["checked"] = self.events_only
             if name == "start" and project is not None:
                 entry["checked"] = project.state == model.RUNNING
+            if name == "auto_approve" and project is not None:
+                entry["checked"] = project.auto_approve
             items.append(entry)
         return items
 
@@ -461,6 +465,7 @@ class App:
             "start": self.a_start, "pause": self.a_pause,
             "restart": self.a_restart, "plan": self.a_plan,
             "agent": self.a_agent, "parallel": self.a_parallel,
+            "auto_approve": self.a_auto_approve,
             "new_ticket": self.a_new_ticket,
             "open_ticket": self.a_open_ticket,
             "edit_ticket": self.a_edit_ticket,
@@ -1133,6 +1138,32 @@ class App:
         self.engine.wake()
         self.say(f"{project.name}: up to "
                  f"{plural(self.engine.limit_for(project), 'run')} at once.")
+
+    def a_auto_approve(self) -> None:
+        """Turn the project's auto-approve on (asked first) or off."""
+        project = self.project()
+        assert project is not None
+        if project.auto_approve:
+            self.engine.set_auto_approve(project, False)
+            self.say(f"{project.name}: auto-approve off; tickets that pass "
+                     f"testing wait in Review for you.")
+            return
+        if not dialogs.confirm(
+                self.stdscr, "Auto-approve",
+                f"Let {project.name} approve its own tickets?\n\n"
+                f"A ticket the AI tester passes is merged into the workspace\n"
+                f"and put in Done without waiting for you in Review: the\n"
+                f"tester's PASS is the approval. Tickets in Review now are\n"
+                f"merged too, while the project runs. A ticket that will not\n"
+                f"merge goes back to be fixed, and to Blocked after "
+                f"{plural(self.settings.max_attempts, 'try', 'tries')}.\n\n"
+                f"Turn auto-approve on?"):
+            return
+        self.engine.set_auto_approve(project, True)
+        waiting = "" if project.state == model.RUNNING else \
+            " (s starts the project)"
+        self.say(f"{project.name}: auto-approve on; tickets that pass testing "
+                 f"go to Done{waiting}.")
 
     # -- running it and the shell ---------------------------------------------------
     def _workspace(self, project: Project) -> str:

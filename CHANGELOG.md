@@ -21,6 +21,13 @@
   the ticket whose build said how to start it, while that one is not Done.
   The run dialog says where, `W` runs the workspace instead, and a guess
   from the files looks in the same place.
+- Auto-approve, a project at a time (Project → Auto-approve tickets): a
+  ticket that passes testing is merged and put in Done without waiting for
+  you in Review; the tester's PASS is the approval. It is landed as `d`
+  would land it, tested again first if the workspace has moved on; one that
+  will not merge goes back to be fixed and, after `max_attempts`, to
+  Blocked. Turning it on asks first. It is kept in `project.json`, and the
+  projects list and the board show it.
 - F10, Ctrl-C and Project → Exit always ask before yardarm closes, not
   only while agents are running. No is the default; Y quits.
 - The README says that a settings file from an older yardarm has no line
