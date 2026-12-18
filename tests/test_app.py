@@ -879,6 +879,39 @@ def test_the_shell_opens_in_the_workspace(app, monkeypatch, tmp_path,
     assert scripted.messages()[0][1] == "Shell"
 
 
+def test_the_shell_on_a_ticket_opens_its_own_work(app, monkeypatch,
+                                                 tmp_path, no_screen):
+    """On a ticket that is not Done, ! opens the shell in its worktree,
+    where its work is until it is merged; on a Done ticket, or away from
+    the tickets, in the workspace."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    out = tmp_path / "shell.txt"
+    shell = tmp_path / "fake-shell"
+    shell.write_text(f'#!/bin/sh\npwd -P > "{out}"\n'
+                     f'echo "$YARDARM_WORKSPACE" >> "{out}"\n')
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    app.view.select(ticket.id)
+    assert app.shell_directory(project) == (
+        tree, f"{ticket.id}'s own work (Review, not Done yet)", tree)
+    key(app, "!")
+    assert out.read_text().split("\n")[:2] == [os.path.realpath(tree), tree]
+    assert f"Back from the shell in {tree}" in app.message
+    # Done, its work is in the workspace.
+    with app.ws.lock:
+        project.move(ticket, model.DONE, model.AUTHOR_HUMAN)
+    key(app, "!")
+    assert out.read_text().split("\n")[:2] == [
+        os.path.realpath(project.workspace_dir), project.workspace_dir]
+    # A ticket with no worktree (git off, or not started) has none to open.
+    other = ticket_in(project, model.IN_PROCESS, "Not started")
+    app.view.select(other.id)
+    assert app.shell_directory(project)[0] == project.workspace_dir
+
+
 def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
     project = project_with_board(app)
     project.set_run_command("pwd -P > ran.txt; exit 3", "TA-001")

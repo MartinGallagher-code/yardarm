@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1 — 2026-12-18
+
+- `!` on a ticket that is not Done opens the shell in its own worktree
+  (`worktrees/<id>/`), where its work is until it is merged, as `x` already
+  runs there; `YARDARM_WORKSPACE` names the worktree and the shell's first
+  line says whose work it is. On a Done ticket, or one with no worktree,
+  the shell opens in `workspace/` as before; in the Files view, in the
+  directory it is showing.
+
 ## 0.8.0 — 2026-12-18
 
 - dropbuild's folders move to yardarm's: the first time yardarm starts it

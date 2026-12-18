@@ -46,7 +46,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.8.0   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.8.1   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -120,7 +120,7 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), choose
+(`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
 its agent and how many of its tickets run at once, and let it **approve its
 own tickets** (Project → Auto-approve tickets).
 
@@ -189,9 +189,12 @@ With none of those, `x` offers to ask the agent: a short read-only run that
 only answers how to start it. The run dialog shows the command and where it
 came from before anything runs, and can change it or ask the agent again.
 
-`!` opens your shell (`$SHELL`) in the project's `workspace/` -- or in the
-directory the Files view is showing -- with `YARDARM_PROJECT` and
-`YARDARM_WORKSPACE` set; `exit` comes back. The agents keep working on the
+`!` opens your shell (`$SHELL`) where the code you are looking at is: on a
+ticket that is not Done, in its own worktree (`worktrees/<id>/`, where its
+work is until it is merged); in the directory the Files view is showing;
+otherwise in the project's `workspace/`. `YARDARM_PROJECT` and
+`YARDARM_WORKSPACE` are set, the second to the worktree or the workspace,
+and the shell's first line says which; `exit` comes back. The agents keep working on the
 project's tickets while you are in either.
 
 ## Files

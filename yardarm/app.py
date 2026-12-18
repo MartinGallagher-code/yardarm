@@ -1187,26 +1187,54 @@ class App:
     def a_shell(self) -> None:
         project = self.project()
         assert project is not None
-        directory = self.shell_directory(project)
+        with self.ws.lock:
+            directory, what, code_dir = self.shell_directory(project)
         shell = os.environ.get("SHELL") or "/bin/sh"
         code, error = self.outside(
-            [shell], cwd=directory, env=self._child_env(project),
+            [shell], cwd=directory, env=self._child_env(project, code_dir),
             banner=f"yardarm: a shell in {directory}\n"
-                   f"Type exit (or Ctrl-D) to go back to yardarm. The "
-                   f"agents keep working meanwhile.\n")
+                   + (f"-- {what}.\n" if what else "")
+                   + "Type exit (or Ctrl-D) to go back to yardarm. The "
+                     "agents keep working meanwhile.\n")
         if error:
             dialogs.message(self.stdscr, "Shell",
                             f"Could not run {shell}: {error}", error=True)
             return
         self.say(f"Back from the shell in {directory}.")
 
-    def shell_directory(self, project: Project) -> str:
-        """Where the shell starts: the directory a view is showing, else the
-        project's workspace -- its code."""
+    def shell_directory(self, project: Project) -> Tuple[str, str, str]:
+        """Where the shell starts: (directory, what it is, the code it works
+        on for ``YARDARM_WORKSPACE``, empty for the workspace).
+
+        The directory the Files view is showing, if it is; else the worktree
+        of the ticket in view while it is not Done, since its work is only
+        there until it is merged; else the project's workspace.
+        """
         here = getattr(self.view, "directory", None)
         if isinstance(here, str) and os.path.isdir(here):
-            return here
-        return self._workspace(project)
+            return here, "", ""
+        ticket = self.ticket()
+        if ticket is not None:
+            tree = self._own_work(project, ticket.id)
+            if tree:
+                return tree, self._own_work_label(ticket), tree
+        return self._workspace(project), "", ""
+
+    @staticmethod
+    def _own_work(project: Project, ticket_id: str) -> str:
+        """The worktree that holds a ticket's work while it is not Done, or
+        "" when there is none (git off, not started, or Done and merged)."""
+        found = project.tickets.get(ticket_id)
+        path = project.worktree_dir(ticket_id)
+        if found is None or found.column == model.DONE \
+                or not os.path.isdir(path):
+            return ""
+        return path
+
+    @staticmethod
+    def _own_work_label(ticket: Ticket) -> str:
+        return (f"{ticket.id}'s own work "
+                f"({model.column_title(ticket.column)}, not Done yet)")
 
     def run_places(self, project: Project
                    ) -> List[Tuple[str, str, str, str]]:
@@ -1227,15 +1255,12 @@ class App:
         if project.run_from and project.run_from not in wanted:
             wanted.append(project.run_from)
         for ticket_id in wanted:
-            found = project.tickets.get(ticket_id)
-            path = project.worktree_dir(ticket_id)
-            if found is None or found.column == model.DONE \
-                    or not os.path.isdir(path):
+            path = self._own_work(project, ticket_id)
+            if not path:
                 continue
             places.append(("r" if not places else "t",
-                           f"{ticket_id}'s own work "
-                           f"({model.column_title(found.column)}, not Done "
-                           f"yet)", f"Run {ticket_id}'s work instead", path))
+                           self._own_work_label(project.tickets[ticket_id]),
+                           f"Run {ticket_id}'s work instead", path))
         places.append(("r" if not places else "w",
                        "the workspace: what is Done",
                        "Run the workspace instead (what is Done)",
