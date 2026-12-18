@@ -104,6 +104,7 @@ ROLES: Dict[str, Role] = {
     "menusel": ("white", "green", 0, _NORMAL),
     "menuselhot": ("yellow", "green", _BOLD, _BOLD),
     "menudim": ("blue", "lightgray", 0, _REV | _DIM),
+    "menuseldim": ("lightgreen", "green", 0, _DIM),
     "menushortcut": ("black", "lightgray", 0, _REV),
     "menusep": ("darkgray", "lightgray", 0, _REV),
     "clock": ("black", "lightgray", 0, _REV),
@@ -220,6 +221,7 @@ def _contrast() -> Dict[str, Role]:
     out.update({
         "menusel": ("black", bar, _BOLD, _NORMAL),
         "menuselhot": ("red", bar, _BOLD, _BOLD),
+        "menuseldim": ("darkgray", bar, 0, _DIM),
         "cursor": ("black", bar, 0, _REV),
         "cursorbright": ("black", bar, _BOLD, _REV | _BOLD),
         "cursordim": ("blue", bar, 0, _REV | _DIM),

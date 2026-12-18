@@ -39,8 +39,10 @@ A build or test answer that says how the project is started (a
 the owner can ask for a *launch* run that answers only that.
 
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
-saying why.  Nothing here ever moves a ticket to Done: that is a person's
-call, from Review.
+saying why.  Moving a ticket to Done is a person's call, from Review --
+unless the project approves its own tickets (*auto-approve*): then the
+tester's PASS is the approval, and each ticket in Review is landed the way
+a person's Done lands it (:meth:`Engine._auto_approve`).
 
 Testing goes before building, and building before new work, so what is
 furthest along finishes first.  All of the board's state is changed under
@@ -367,6 +369,8 @@ class Engine:
         return model.STAGE_IMPLEMENT
 
     def _schedule(self, project: Project, now: float) -> None:
+        if project.auto_approve:
+            self._auto_approve(project)
         free = self.settings.max_parallel - len(self.tasks)
         mine = sum(1 for t in self.tasks.values() if t.project is project)
         slots = min(free, self.limit_for(project) - mine)
@@ -379,6 +383,31 @@ class Engine:
                 continue
             self._begin(project, ticket, self.stage_for(ticket))
             slots -= 1
+
+    def _auto_approve(self, project: Project) -> None:
+        """Land every ticket in Review of a project that approves its own:
+        merged and Done, or tested again on top of the workspace first, as a
+        person's Done would.  A landing that fails sends the ticket back as
+        it would for a person, and counts as an attempt, so a branch that
+        will not merge ends in Blocked rather than going round for ever.
+        The caller holds the lock."""
+        for ticket in project.tickets_in(model.REVIEW):
+            if (project.slug, ticket.id) in self.tasks:
+                continue
+            ticket.retry_after = 0.0
+            column, why = self._land(project, ticket)
+            if column == model.DONE:
+                project.move(ticket, column, model.AUTHOR_SYSTEM,
+                             "auto-approved: passed testing; merged")
+                continue
+            if column == model.IN_PROCESS:
+                ticket.attempts += 1
+                if ticket.attempts >= self.settings.max_attempts:
+                    column = model.BLOCKED
+                    why = (f"auto-approved, but it would not merge "
+                           f"{plural(ticket.attempts, 'time')} ({why})")
+            project.move(ticket, column, model.AUTHOR_SYSTEM,
+                         f"auto-approved: {why}" if why else "auto-approved")
 
     # -- starting a run --------------------------------------------------------
     def _prompt(self, project: Project, ticket: Optional[Ticket],
@@ -1315,6 +1344,19 @@ class Engine:
                  "take their latest notes and comments into account."])
             project.save_ticket(ticket)
             project.log(ticket.id, LOG_EVENT, "Redesign asked for")
+        self.wake()
+
+    def set_auto_approve(self, project: Project, on: bool) -> None:
+        """Turn the project's auto-approve on or off; on, what is already in
+        Review is landed at the next look, if the project is running."""
+        with self.lock:
+            project.auto_approve = on
+            project.save()
+            project.log("", LOG_EVENT,
+                        "Auto-approve on: tickets that pass testing are "
+                        "merged and put in Done without waiting for you"
+                        if on else "Auto-approve off: tickets that pass "
+                                   "testing wait in Review for you")
         self.wake()
 
     def set_priority(self, project: Project, ticket: Ticket,

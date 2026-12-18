@@ -15,7 +15,8 @@ Three places say how, and the first that has an answer wins:
    target, a ``package.json`` with a ``start`` script, ``Cargo.toml``,
    ``go.mod``, a Python entry point, a ``run.sh``, an ``index.html``.
 
-The command is a shell line, run by ``/bin/sh`` in ``workspace/``.
+The command is a shell line, run by ``/bin/sh`` in ``workspace/`` -- or,
+for a ticket not yet Done, in its own worktree, where its work is.
 """
 
 from __future__ import annotations
@@ -141,13 +142,15 @@ def guess(workspace: str) -> Optional[RunCommand]:
     return None
 
 
-def resolve(project) -> Optional[RunCommand]:
+def resolve(project, directory: str = "") -> Optional[RunCommand]:
     """How to start ``project`` (a :class:`yardarm.store.Project`): the
-    owner's command, else the agent's, else a guess from the files."""
+    owner's command, else the agent's, else a guess from the files in
+    ``directory`` -- where it is to run: the workspace, or a ticket's
+    worktree -- or the workspace's."""
     if project.run_override:
         return RunCommand(project.run_override, FROM_OWNER, "your command")
     if project.run_command:
         said = project.run_from or "the agent"
         return RunCommand(project.run_command, FROM_AGENT,
                           f"the agent said so ({said})")
-    return guess(project.workspace_dir)
+    return guess(directory or project.workspace_dir)

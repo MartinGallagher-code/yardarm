@@ -31,7 +31,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, textedit, theme)
+               manual, model, oldnames, textedit, theme)
 from .config import Settings
 from .engine import Engine
 from .model import Ticket
@@ -96,6 +96,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
+        {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
         {"sep": True},
         {"label": "All pro~j~ects", "name": "projects"},
         {"label": "E~x~it", "name": "quit", "key": "F10"},
@@ -150,7 +151,8 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
-                 "run_command", "shell", "files", "view_file", "edit_file"}
+                 "run_command", "shell", "files", "view_file", "edit_file",
+                 "auto_approve"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -426,6 +428,8 @@ class App:
                 entry["checked"] = self.events_only
             if name == "start" and project is not None:
                 entry["checked"] = project.state == model.RUNNING
+            if name == "auto_approve" and project is not None:
+                entry["checked"] = project.auto_approve
             items.append(entry)
         return items
 
@@ -461,6 +465,7 @@ class App:
             "start": self.a_start, "pause": self.a_pause,
             "restart": self.a_restart, "plan": self.a_plan,
             "agent": self.a_agent, "parallel": self.a_parallel,
+            "auto_approve": self.a_auto_approve,
             "new_ticket": self.a_new_ticket,
             "open_ticket": self.a_open_ticket,
             "edit_ticket": self.a_edit_ticket,
@@ -813,16 +818,17 @@ class App:
                                          if root_changed else ""))
 
     def a_quit(self) -> None:
+        """F10, Ctrl-C and Exit: always asked first, No the default, so a
+        stray key does not end the session."""
         live = self.engine.live()
+        text = "Quit yardarm?"
         if live:
-            if not dialogs.confirm(
-                    self.stdscr, "Quit",
-                    f"{plural(len(live), 'agent run')} going. Quitting stops "
+            text = (f"{plural(len(live), 'agent run')} going. Quitting stops "
                     f"{'it' if len(live) == 1 else 'them'};\nthe work is "
                     f"picked up again the next time yardarm runs.\n\n"
-                    f"Quit yardarm?"):
-                return
-        self.running = False
+                    + text)
+        if dialogs.confirm(self.stdscr, "Quit", text):
+            self.running = False
 
     # -- projects ---------------------------------------------------------------
     def a_new_project(self) -> None:
@@ -1133,18 +1139,49 @@ class App:
         self.say(f"{project.name}: up to "
                  f"{plural(self.engine.limit_for(project), 'run')} at once.")
 
+    def a_auto_approve(self) -> None:
+        """Turn the project's auto-approve on (asked first) or off."""
+        project = self.project()
+        assert project is not None
+        if project.auto_approve:
+            self.engine.set_auto_approve(project, False)
+            self.say(f"{project.name}: auto-approve off; tickets that pass "
+                     f"testing wait in Review for you.")
+            return
+        if not dialogs.confirm(
+                self.stdscr, "Auto-approve",
+                f"Let {project.name} approve its own tickets?\n\n"
+                f"A ticket the AI tester passes is merged into the workspace\n"
+                f"and put in Done without waiting for you in Review: the\n"
+                f"tester's PASS is the approval. Tickets in Review now are\n"
+                f"merged too, while the project runs. A ticket that will not\n"
+                f"merge goes back to be fixed, and to Blocked after "
+                f"{plural(self.settings.max_attempts, 'try', 'tries')}.\n\n"
+                f"Turn auto-approve on?"):
+            return
+        self.engine.set_auto_approve(project, True)
+        waiting = "" if project.state == model.RUNNING else \
+            " (s starts the project)"
+        self.say(f"{project.name}: auto-approve on; tickets that pass testing "
+                 f"go to Done{waiting}.")
+
     # -- running it and the shell ---------------------------------------------------
     def _workspace(self, project: Project) -> str:
         os.makedirs(project.workspace_dir, exist_ok=True)
         return project.workspace_dir
 
-    def _child_env(self, project: Project) -> Dict[str, str]:
+    def _child_env(self, project: Project,
+                   directory: str = "") -> Dict[str, str]:
+        """The environment of a program or shell started for ``project``;
+        ``YARDARM_WORKSPACE`` is the code it works on: ``directory`` (a
+        ticket's worktree, say) or the project's workspace."""
         env = dict(os.environ)
+        workspace = directory or project.workspace_dir
         env["YARDARM_PROJECT"] = project.path
-        env["YARDARM_WORKSPACE"] = project.workspace_dir
+        env["YARDARM_WORKSPACE"] = workspace
         # The old names too, for scripts written when yardarm was dropbuild.
         env["DROPBUILD_PROJECT"] = project.path
-        env["DROPBUILD_WORKSPACE"] = project.workspace_dir
+        env["DROPBUILD_WORKSPACE"] = workspace
         return env
 
     def a_shell(self) -> None:
@@ -1171,35 +1208,80 @@ class App:
             return here
         return self._workspace(project)
 
+    def run_places(self, project: Project
+                   ) -> List[Tuple[str, str, str, str]]:
+        """Where the project can be run, the default first: (key, what it
+        is, the choice's label, directory).
+
+        A ticket that is not Done has its work only in its own worktree, on
+        its own branch, until it is merged into the workspace.  So the
+        ticket in view comes first when it has one; then the ticket whose
+        run said how to start the project, which wrote the files that
+        command names; then the workspace, which holds what is Done.
+        """
+        places: List[Tuple[str, str, str, str]] = []
+        wanted: List[str] = []
+        ticket = self.ticket()
+        if ticket is not None:
+            wanted.append(ticket.id)
+        if project.run_from and project.run_from not in wanted:
+            wanted.append(project.run_from)
+        for ticket_id in wanted:
+            found = project.tickets.get(ticket_id)
+            path = project.worktree_dir(ticket_id)
+            if found is None or found.column == model.DONE \
+                    or not os.path.isdir(path):
+                continue
+            places.append(("r" if not places else "t",
+                           f"{ticket_id}'s own work "
+                           f"({model.column_title(found.column)}, not Done "
+                           f"yet)", f"Run {ticket_id}'s work instead", path))
+        places.append(("r" if not places else "w",
+                       "the workspace: what is Done",
+                       "Run the workspace instead (what is Done)",
+                       project.workspace_dir))
+        return places
+
     def a_run(self) -> None:
         project = self.project()
         assert project is not None
         with self.ws.lock:
-            found = launch.resolve(project)
+            places = self.run_places(project)
+            _key, where, _label, directory = places[0]
+            found = launch.resolve(project, directory)
         if found is None:
             self._no_run_command(project)
             return
+        options = [("r", "Run it", directory)]
+        for key, _what, label, path in places[1:]:
+            options.append((key, label, path))
+        options += [("c", "Change the command...", ""),
+                    ("a", "Ask the agent how to start it", "")]
         choice = dialogs.menu(
             self.stdscr, f"Run {project.name}",
-            ["Run it", "Change the command...", "Ask the agent how to start it"],
-            keys=["r", "c", "a"],
+            [label for _key, label, _path in options],
+            keys=[key for key, _label, _path in options],
             text=f"$ {found.command}\n\nFrom {found.why}.\nRuns in "
-                 f"{project.workspace_dir}")
-        if choice == 1:
+                 f"{directory}\n-- {where}.")
+        if choice is None:
+            return
+        key, _label, path = options[choice]
+        if key == "c":
             self.a_run_command()
-            return
-        if choice == 2:
+        elif key == "a":
             self._ask_how_to_run(project)
-            return
-        if choice != 0:
-            return
-        self.run_project(project, found.command)
+        else:
+            self.run_project(project, found.command, path)
 
-    def run_project(self, project: Project, command: str) -> None:
-        directory = self._workspace(project)
+    def run_project(self, project: Project, command: str,
+                    directory: str = "") -> None:
+        """Run ``command`` on the terminal in ``directory`` (a ticket's
+        worktree), or in the project's workspace."""
+        if not directory or directory == project.workspace_dir:
+            directory = self._workspace(project)
         code, error = self.outside(
             [RUN_SHELL, "-c", command], cwd=directory,
-            env=self._child_env(project), pause=True,
+            env=self._child_env(project, directory), pause=True,
             banner=f"yardarm: running {project.name}\n  $ {command}\n"
                    f"  in {directory}\n  Ctrl-C stops it.\n")
         said = f"could not start: {error}" if error else f"exit status {code}"
@@ -1237,7 +1319,8 @@ class App:
         with self.ws.lock:
             found = launch.resolve(project)
             agents = project.run_command
-        notes = ["It runs with /bin/sh in the project's workspace.",
+        notes = ["It runs with /bin/sh in the project's workspace, or in",
+                 "a ticket's own folder while that ticket is not Done.",
                  "Blank: use the agent's command, or yardarm's guess."]
         if agents:
             notes.insert(0, f"The agent's: {agents}")
@@ -1584,7 +1667,7 @@ class App:
 # ---------------------------------------------------------------------------
 
 def _main(stdscr, workspace: Workspace, engine: Engine,
-          settings: Settings) -> None:
+          settings: Settings, notes: Optional[List[str]] = None) -> None:
     if curses.has_colors():
         curses.start_color()
         try:
@@ -1600,6 +1683,8 @@ def _main(stdscr, workspace: Workspace, engine: Engine,
     # Raw mode: flow control would otherwise eat Ctrl-S, the editor's save.
     curses.raw()
     app = App(stdscr, workspace, engine, settings)
+    if notes:
+        app.say("; ".join(notes))
     settings.scheme = app.apply_scheme(settings.scheme)
     app.run()
 
@@ -1631,6 +1716,8 @@ def main(argv: List[str] | None = None) -> int:
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
+    # yardarm was called dropbuild: its folders move to yardarm's names.
+    notes = oldnames.move_from_dropbuild(root_given=bool(args.root))
     config.ensure_config()
     settings = config.load()
     if args.root:
@@ -1653,6 +1740,9 @@ def main(argv: List[str] | None = None) -> int:
               file=sys.stderr)
         return 1
     workspace.load()
+    for project in workspace.projects.values():
+        for note in notes:
+            project.log("", LOG_EVENT, note)
     engine = Engine(workspace, settings)
 
     try:
@@ -1663,7 +1753,7 @@ def main(argv: List[str] | None = None) -> int:
         signal.signal(sig, _exit_on_signal)
     engine.start()
     try:
-        curses.wrapper(_main, workspace, engine, settings)
+        curses.wrapper(_main, workspace, engine, settings, notes)
     except KeyboardInterrupt:
         pass
     finally:

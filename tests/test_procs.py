@@ -298,7 +298,10 @@ def test_freezing_beats_a_process_that_keeps_starting_more(tmp_path,
     # Starts a new sleeper every few milliseconds, for ever.
     leftovers.append(spawn_marked(
         mark, "while :; do sleep 30 & sleep 0.01; done"))
-    wait_for(lambda: len(procs.find(mark)) > 10, what="it to multiply")
+    # One more than the 10 asserted below: the count can include the
+    # foreground "sleep 0.01", gone by the time of the freeze, so only
+    # more than 11 promises the shell and at least ten sleepers.
+    wait_for(lambda: len(procs.find(mark)) > 11, what="it to multiply")
     record = str(tmp_path / "snap.txt")
     assert procs.stop(mark, freeze=True, record=record) > 10
     time.sleep(0.3)
@@ -311,12 +314,14 @@ def test_the_wrapper_caps_and_lowers_and_execs(tmp_path):
     script = ("import os, resource, sys; open(sys.argv[1], 'w').write("
               "'%d %d' % (os.nice(0), resource.getrlimit("
               "resource.RLIMIT_NPROC)[0]))")
+    # Counted once: threads other tests leave can end before a second count.
+    cap = procs.user_tasks() + 500
     argv = procs.wrap([sys.executable, "-c", script, str(out)], nice=3,
-                      limit=procs.user_tasks() + 500)
+                      limit=cap)
     assert subprocess.run(argv).returncode == 0
     nice, limit = map(int, out.read_text().split())
     assert nice >= min(19, os.nice(0) + 3)
-    assert 0 < limit <= procs.user_tasks() + 500
+    assert 0 < limit <= cap
     assert procs.wrap(["true"]) == ["true"]
     missing = subprocess.run(procs.wrap(["yardarm-no-such-agent"], nice=1),
                              capture_output=True, text=True)

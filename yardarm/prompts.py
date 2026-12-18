@@ -6,10 +6,13 @@ There are four stages:
 
 * **design** -- write the ticket up as a design document, every field of
   :data:`yardarm.model.DESIGN_FIELDS`, as one JSON object.  Read-only.
-* **implement** -- build the ticket as designed; end with a
+* **implement** -- build the ticket as designed, writing down and
+  installing what it needs (:func:`_dependencies`); end with a
   ``YARDARM-RESULT: DONE`` or ``BLOCKED: <why>`` line.
 * **test** -- check the ticket against its acceptance criteria and test
-  plan; end with ``YARDARM-RESULT: PASS`` or ``FAIL: <why>``.
+  plan, passing what the program does only on seeing it done
+  (:func:`_evidence`); end with ``YARDARM-RESULT: PASS`` or
+  ``FAIL: <why>``.
 * **plan** -- propose tickets from the requirements, as one JSON object.
   Read-only.
 * **motif** -- propose looks for the project's manual, as one JSON object.
@@ -144,6 +147,43 @@ def _how_to_run() -> str:
             "yet.")
 
 
+def _dependencies() -> str:
+    return ("# What it needs to run\n"
+            "- Write down every library and tool the project needs, in the "
+            "usual place for its language (requirements.txt or "
+            "pyproject.toml, package.json, ...).\n"
+            "- Install them where you can, inside the project's directory: "
+            "for Python, a virtual environment in .venv, listed in "
+            ".gitignore so it is never committed, and the run command then "
+            "uses .venv/bin/python. Do not install into the system or the "
+            "owner's own Python.\n"
+            "- Run the program yourself and see that it starts and does what "
+            "the ticket asks.\n"
+            "- If something it needs cannot be installed here (no network, "
+            "no permission), do not pretend the program runs: say what is "
+            "missing and the exact command that installs it. If the ticket "
+            "cannot be finished without it, end BLOCKED, naming it.")
+
+
+def _evidence() -> str:
+    return ("# What counts as evidence\n"
+            "- A criterion about what the program does or makes -- a file it "
+            "writes, what it prints or shows, how it answers -- passes only "
+            "if you ran the program in a way that does that and saw the "
+            "result yourself: the file there afterwards, the output it "
+            "printed. Reading the code is not evidence of it, and neither is "
+            "a test that mocks or stubs out the thing the criterion is about "
+            "(the library that draws the image, the file that is written).\n"
+            "- If the program cannot run -- a library or tool it needs is "
+            "missing and cannot be installed here -- every criterion that "
+            "needs it running FAILS. Say what is missing and the exact "
+            "command that installs it.\n"
+            "- A criterion you could not check is a FAIL, never a PASS. "
+            "Only something no program can observe -- how a window looks, "
+            "a sound -- may pass on what you could check short of it, and "
+            "then say exactly what is left for the owner to look at.")
+
+
 def _join(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part and part.strip()) + "\n"
 
@@ -243,8 +283,10 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "- If the discussion reports failed tests or review feedback, fix "
         "exactly that.\n"
         + _sharing(own_branch),
+        _dependencies(),
         _how_to_run(),
-        "# Your answer\nSummarise what you changed and how you checked it. "
+        "# Your answer\nSummarise what you changed and how you checked it, "
+        "and anything the project needs that you could not install. "
         "Then end your final message with one line of its own, exactly:\n"
         f"{RESULT_MARK} DONE\n"
         "or, if you cannot finish without a decision or information from "
@@ -268,12 +310,17 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         "- Run the project's tests. Write the tests the test plan calls for "
         "if they are missing, and run them.\n"
         "- Check every acceptance criterion, one by one, with evidence.\n"
+        "- If a library the project needs is not installed, install it "
+        "inside the project's directory (for Python, into .venv) and run "
+        "the program with it.\n"
         "- You may add or fix tests. Do not implement missing behaviour "
         "yourself: report it, so the ticket goes back to be built.",
+        _evidence(),
         _how_to_run(),
         "# Your answer\nList each acceptance criterion with PASS or FAIL and "
-        "the evidence. Then end your final message with one line of its "
-        "own, exactly:\n"
+        "the evidence: for one about what the program does, the command you "
+        "ran and what you saw. Then end your final message with one line of "
+        "its own, exactly:\n"
         f"{RESULT_MARK} PASS\n"
         "or\n"
         f"{RESULT_MARK} FAIL: <what is wrong, specifically enough to fix>",

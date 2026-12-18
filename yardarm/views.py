@@ -292,7 +292,9 @@ class ProjectsView(View):
                            if not t.discard])
             label, state_role = state_label(project)
             base = "cursor" if selected else "panel"
-            segs: DocRow = [(ljust(" " + project.name, name_w),
+            name = " " + project.name + (" (auto-approve)"
+                                         if project.auto_approve else "")
+            segs: DocRow = [(ljust(name, name_w),
                              "cursorbright" if selected else "panelbright"),
                             (ljust(" " + label, 10),
                              base if selected else state_role)]
@@ -521,6 +523,12 @@ class BoardView(View):
                     f"{duration(now - task.started)} with {task.agent} "
                     f"(run {task.number}).", "busy")
         if ticket.column == model.REVIEW:
+            if self.project.auto_approve:
+                if self.project.state != model.RUNNING:
+                    return ("Auto-approve: merged and put in Done once the "
+                            "project runs (s starts it).", "paused")
+                return ("Auto-approve: being merged and put in Done.",
+                        "panel")
             return ("Waiting for you to review it: d marks it done, c "
                     "comments, m moves it back.", "attention")
         if ticket.column == model.BLOCKED:
@@ -624,8 +632,11 @@ class BoardView(View):
                 ("9", "Done"), ("10", "Quit")]
 
     def hint(self, app: "App") -> str:
-        return ("n new  c comment  a note  m move  < > shift  d done  "
+        keys = ("n new  c comment  a note  m move  < > shift  d done  "
                 "Enter open  x run  ! shell  Bksp back  Esc menu")
+        if self.project.auto_approve:
+            return "Auto-approve on  " + keys
+        return keys
 
 
 # ---------------------------------------------------------------------------

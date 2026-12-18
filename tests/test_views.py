@@ -151,6 +151,21 @@ def test_a_narrow_board(app, project):
     assert "Back" in text and "Done" in text
 
 
+def test_auto_approve_shows_on_the_board_and_the_list(app, project):
+    review = put(project, model.REVIEW, "In review")
+    project.auto_approve = True
+    text = detail(app, project, review)
+    assert "Waiting for you to review it" not in text
+    assert "Auto-approve: merged and put in Done once the project runs" \
+        in text
+    project.state = model.RUNNING
+    text = detail(app, project, review)
+    assert "Auto-approve: being merged and put in Done." in text
+    assert "Auto-approve on  n new" in text          # the board's hint line
+    app.views[1:] = []
+    assert f"{project.name} (auto-approve)" in shot(app)
+
+
 def test_the_projects_list_and_its_log(app, ws, project):
     for n in range(40):
         project.log("TA-001", LOG_AGENT if n % 2 else LOG_EVENT,

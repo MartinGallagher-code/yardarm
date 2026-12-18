@@ -19,7 +19,7 @@ from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
-                     with_curses_screen)
+                     script_keys, with_curses_screen)
 
 
 @pytest.fixture
@@ -233,6 +233,26 @@ def test_agent_and_parallel(app, monkeypatch, settings):
     app.act("parallel")
     assert "not a number" in app.message
     assert project.parallel == 3
+
+
+def test_auto_approve_asks_before_it_goes_on(app, monkeypatch, settings):
+    project = project_with_board(app)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    app.act("auto_approve")
+    assert not project.auto_approve                 # No keeps it off
+    assert "tester's PASS is the approval" in str(scripted.seen[0])
+    app.act("auto_approve")
+    assert project.auto_approve
+    assert "auto-approve on" in app.message
+    assert "(s starts the project)" in app.message
+    entry = [i for i in app._menu_items(1) if i.get("name") == "auto_approve"]
+    assert entry and entry[0]["checked"]
+    # Off needs no question; it is saved with the project either way.
+    app.act("auto_approve")
+    assert not project.auto_approve
+    assert "auto-approve off" in app.message
+    assert len(scripted.seen) == 2
+    assert type(project)(project.path).load().auto_approve is False
 
 
 def test_projects_list_moves_and_opens(app, ws):
@@ -471,7 +491,7 @@ def test_views_and_navigation(app, monkeypatch):
 
 
 def test_fkeys_and_quit(app, monkeypatch, engine, script):
-    scripted = ScriptedDialogs(monkeypatch)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[True, True])
     app.handle_key(curses.KEY_F1)
     assert scripted.seen[-1][0] == "help"
     app.handle_key(curses.KEY_F10)
@@ -479,6 +499,30 @@ def test_fkeys_and_quit(app, monkeypatch, engine, script):
     app.running = True
     app.handle_key(3)
     assert not app.running
+    assert scripted.kinds() == ["help", "confirm", "confirm"]
+
+
+def test_quitting_always_asks_first(app, monkeypatch):
+    """With nothing running, F10, Ctrl-C and Exit still ask; No stays."""
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, False, False])
+    app.handle_key(curses.KEY_F10)
+    app.handle_key(3)
+    app.act("quit")
+    assert app.running
+    assert [entry[0] for entry in scripted.seen] == ["confirm"] * 3
+    assert all("Quit yardarm?" in str(entry) for entry in scripted.seen)
+
+
+def test_the_quit_question_defaults_to_no(monkeypatch):
+    """Enter alone, Esc, N or Ctrl-C in the question keep yardarm open."""
+    from yardarm import dialogs
+    for keys in ([10], [27], ["n"], [3]):
+        script_keys(monkeypatch, keys)
+        assert not with_curses_screen(
+            30, 100, lambda s: dialogs.confirm(s, "Quit", "Quit yardarm?"))
+    script_keys(monkeypatch, ["y"])
+    assert with_curses_screen(
+        30, 100, lambda s: dialogs.confirm(s, "Quit", "Quit yardarm?"))
 
 
 def test_quitting_with_runs_going_asks(app, monkeypatch, engine, script):
@@ -575,6 +619,32 @@ def test_the_menu_bar(app, monkeypatch):
     assert scripted.seen[0][2] == app_module.menu_layout()[3][0]
 
 
+def test_the_ticket_menu_answers_the_arrows_with_no_ticket(app, monkeypatch):
+    """From the projects list no ticket is chosen, so only New ticket can be
+    used; the arrows still walk the whole Ticket menu."""
+    project_with_board(app)
+    app.views.pop()                         # back to the projects list
+    assert app.ticket() is None
+    items = app._menu_items(2)
+    assert [i["name"] for i in items if "name" in i
+            and not i.get("disabled")] == ["new_ticket"]
+    drawn: list = []
+    real = app_module.dialogs.theme.paint_caption
+
+    def caption(win, y, x, text, role, hot):
+        drawn.append((text, role))
+        return real(win, y, x, text, role, hot)
+
+    monkeypatch.setattr(app_module.dialogs.theme, "paint_caption", caption)
+    keys = [curses.KEY_DOWN] * 4 + [10, curses.KEY_HOME, 10]
+    script_keys(monkeypatch, keys)
+    chosen = with_curses_screen(
+        36, 120, lambda s: app_module.dialogs.dropdown(s, items, 1, 10))
+    assert chosen == "new_ticket"
+    under_cursor = [text for text, role in drawn if role == "menuseldim"]
+    assert under_cursor[:4] == [i["label"] for i in items[1:5]]
+
+
 # ---------------------------------------------------------------------------
 # On a real screen
 # ---------------------------------------------------------------------------
@@ -659,7 +729,7 @@ def test_a_terminal_too_small(app):
 def test_the_loop_runs_until_quit(app, monkeypatch):
     def run(stdscr):
         app.stdscr = stdscr
-        script = ScriptedDialogs(monkeypatch)
+        script = ScriptedDialogs(monkeypatch, confirm=[True])
         keys = iter([-1, curses.KEY_RESIZE, curses.KEY_F10])
         monkeypatch.setattr(app_module, "read_key", lambda win: next(keys))
         app.run()
@@ -691,7 +761,7 @@ def test_main_refuses_an_unknown_agent(tmp_path):
 def test_main_starts_and_stops(tmp_path, monkeypatch):
     seen = {}
 
-    def wrapper(fn, workspace, engine, settings):
+    def wrapper(fn, workspace, engine, settings, notes):
         seen["root"] = workspace.root
         seen["agent"] = settings.agent
 
@@ -826,6 +896,73 @@ def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
     ScriptedDialogs(monkeypatch, menu=[None])
     key(app, "x")
     assert no_screen == [True]                 # Esc ran nothing
+
+
+def test_run_on_a_ticket_not_done_runs_its_own_work(app, monkeypatch,
+                                                     no_screen):
+    """A ticket's work stays in its own worktree until it is Done: x on it
+    runs there, and W runs the workspace instead."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    project.set_run_command('pwd -P > ran.txt; echo "$YARDARM_WORKSPACE" '
+                            '>> ran.txt', ticket.id)
+    app.view.select(ticket.id)
+    assert app.ticket() is ticket
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    _kind, _title, options, text = scripted.seen[0]
+    assert f"Runs in {tree}" in text
+    assert f"{ticket.id}'s own work (Review, not Done yet)" in text
+    assert options == ["Run it",
+                       "Run the workspace instead (what is Done)",
+                       "Change the command...",
+                       "Ask the agent how to start it"]
+    with open(os.path.join(tree, "ran.txt"), encoding="utf-8") as handle:
+        assert handle.read().split() == [os.path.realpath(tree), tree]
+    assert not os.path.exists(os.path.join(project.workspace_dir, "ran.txt"))
+    # The workspace instead: what is Done.
+    ScriptedDialogs(monkeypatch, menu=[1])
+    key(app, "x")
+    ran = os.path.join(project.workspace_dir, "ran.txt")
+    with open(ran, encoding="utf-8") as handle:
+        assert handle.read().split() == [
+            os.path.realpath(project.workspace_dir), project.workspace_dir]
+    # Change the command and ask the agent are still where their keys say.
+    ScriptedDialogs(monkeypatch, menu=[2], prompt=[None])
+    key(app, "x")
+    assert project.run_override == ""
+
+
+def test_run_follows_the_ticket_that_said_how(app, monkeypatch, no_screen):
+    """Away from the ticket -- the projects list -- x runs the work of the
+    ticket whose run gave the command while it is not Done, and the
+    workspace once it is; a guess looks where the command will run."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    with open(os.path.join(tree, "run.sh"), "w") as handle:
+        handle.write("pwd -P > ran.txt\n")
+    project.run_from = ticket.id                 # said by its run, then
+    app.views.pop()                              # back to the projects list
+    assert app.ticket() is None
+    # No command known: the guess finds run.sh in the ticket's worktree.
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert "run.sh" in scripted.seen[0][3]
+    assert f"Runs in {tree}" in scripted.seen[0][3]
+    assert os.path.exists(os.path.join(tree, "ran.txt"))
+    # Once the ticket is Done its work is the workspace's.
+    project.move(ticket, model.DONE, model.AUTHOR_SYSTEM)
+    project.set_run_command("pwd -P > ran.txt", ticket.id)
+    scripted = ScriptedDialogs(monkeypatch, menu=[0])
+    key(app, "x")
+    assert scripted.seen[0][2] == ["Run it", "Change the command...",
+                                   "Ask the agent how to start it"]
+    assert f"Runs in {project.workspace_dir}" in scripted.seen[0][3]
+    assert os.path.exists(os.path.join(project.workspace_dir, "ran.txt"))
 
 
 def test_ctrl_c_reaches_the_program_not_yardarm(app, monkeypatch,

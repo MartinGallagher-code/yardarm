@@ -15,11 +15,18 @@ every running project's tickets are worked on, several at once:
    estimate. Every field has a minimum bar (length, number of items, no
    placeholders). A design that falls short goes back to the agent with the
    list of gaps, until it clears every bar or needs a person.
-2. **Build.** The agent implements the ticket in the project's workspace.
+2. **Build.** The agent implements the ticket in the project's workspace,
+   writes down the libraries it needs and installs them in the project's
+   own directory where it can (a `.venv` for Python).
 3. **Test.** The agent checks the work against the ticket's acceptance
-   criteria and test plan. A failure sends it back to be built again.
+   criteria and test plan. A criterion about what the program does or makes
+   passes only if the tester ran it and saw the result, never on reading
+   the code or on a test that mocks it; a program that cannot run (a
+   library missing, say) fails, naming what to install. A failure sends it
+   back to be built again.
 4. **Review.** Passing tickets wait for you. Only you move a ticket from
-   Review to Done.
+   Review to Done, unless you let a project approve its own (below,
+   "Auto-approve").
 
 Anything the agent cannot finish goes to **Blocked** with a comment saying
 why. You answer with a comment or a note and send it back.
@@ -39,7 +46,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.7.1   20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.8.0   20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -113,8 +120,9 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), and choose
-its agent and how many of its tickets run at once.
+(`P`), **run** it (`x`), open a **shell** in its workspace (`!`), choose
+its agent and how many of its tickets run at once, and let it **approve its
+own tickets** (Project → Auto-approve tickets).
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
 (`a`, instructions the agent reads every time) and **comments** (`c`, the
@@ -127,14 +135,43 @@ output (`o`).
 Everything else the system does itself. A person moving a ticket stops any
 run on it and resets its retry counts.
 
-Esc opens the menu bar, and Alt+letter opens a menu directly. F1 lists
-every key.
+Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
+menu the arrow keys move through every item, the greyed-out ones too: those
+need something that is not there yet (a ticket chosen on the board, say),
+and Enter on one does nothing. F1 lists every key. F10, Ctrl-C and
+Project → Exit always ask before yardarm closes; No is the default, so Y
+quits.
+
+## Auto-approve
+
+Project → Auto-approve tickets lets one project approve its own work: a
+ticket that passes testing goes on to Done without waiting for you in
+Review. The tester's PASS is the approval, so turn it on for a project
+whose acceptance criteria you trust the tester to check. Turning it on asks
+first; turning it off does not. While it is on, the menu item is checked,
+the projects list shows "(auto-approve)" after the project's name, the
+board's hint line starts "Auto-approve on", and a ticket in Review says it
+is being merged.
+
+The ticket still passes through Review, and is landed just as `d` would
+land it: merged if it was tested on the workspace as it is, or else tested
+again on top of the workspace first and merged when it passes. A ticket
+that will not merge goes back to be fixed and counts as an attempt, so
+after `max_attempts` it goes to Blocked rather than round for ever. Nothing
+is approved while the project is paused; tickets already in Review when you
+turn it on go once the project runs. Each such move says "auto-approved" in
+the ticket's history and in the activity log.
 
 ## Running the project
 
 `x` starts the project the way a person would try it: yardarm puts its
 screen away, runs the command on the terminal in the project's `workspace/`,
-and comes back when you press Enter after it ends. Ctrl-C stops the program
+and comes back when you press Enter after it ends. A ticket's work stays in
+its own folder (`worktrees/<id>`, on its own branch) until it is Done, so
+`x` on a ticket that is not Done yet -- one in Review, say -- runs that
+ticket's work there; anywhere else it runs the work of the ticket whose
+build said how to start it, while that ticket is not Done. The run dialog
+says which, and `W` runs the workspace (what is Done) instead. Ctrl-C stops the program
 and not yardarm. You never have to say how to start it; the command comes
 from, in order:
 
@@ -182,7 +219,7 @@ Everything about a project stays in its directory:
 ~/yardarm-projects/
   todo-app/
     project.json         name, ticket key, running or paused, agent, limits,
-                         how to run it
+                         auto-approve, how to run it
     requirements.md      what the project is for; every run reads it
     activity.log         the running log, tab-separated
     tickets/TA-001.json  one file per ticket: design, notes, comments, history
@@ -343,6 +380,14 @@ permission settings decide which tools it may use without asking, but
 Claude Code on projects and machines where that is acceptable, or narrow
 `write_args` in the settings.
 
+codex's sandbox also has no network by default, so neither the build nor
+the test can download a library the project needs. They are told to say
+so and name the command that installs it, rather than pass without running
+the program: the ticket fails testing, or goes to Blocked, and says what to
+install. Install it yourself (in the ticket's worktree, or the workspace),
+or let codex's writing runs reach the network with `network_access = true`
+under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
+
 The agent reports how a build or test went on a line of its own:
 `YARDARM-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
 the project is started on another: `YARDARM-RUN: <command>`. A design
@@ -356,7 +401,17 @@ why.
 
 `~/.config/yardarm/config.ini` is created with every setting and a
 comment on each the first time yardarm runs. You can edit it from inside
-yardarm (≡ → Settings file).
+yardarm (≡ → Settings file). It is never rewritten after that, so a file
+made by an older yardarm has no line for a setting added since: such a
+setting has its default (below) until you add the line yourself.
+
+yardarm was called dropbuild. The first time it starts it moves
+dropbuild's settings (`~/.config/dropbuild`) and projects
+(`~/dropbuild-projects`) to yardarm's places, and changes the settings'
+`root` to match. It leaves them where they are, and says why on the hint
+line, when another yardarm is using the old folder, when
+`~/yardarm-projects` already has something in it, when you gave `--root`,
+or when the settings name a projects folder of your own.
 
 ```ini
 [workspace]
@@ -475,6 +530,7 @@ too). The parts most worth knowing:
 | `logtime`, `logagent`, `logevent` | the activity log: times, agents' output, events |
 | `hint`, `hintkey` | the hint line above the key bar |
 | `menu`, `menuhot`, `menusel` | the menu bar, its hot letters, the open item |
+| `menudim`, `menuseldim` | a greyed-out menu item, and one under the cursor |
 | `keybar`, `keybarkey` | the F-key bar |
 | `dialog`, `dialogdim`, `input` | dialogs, their notes, the text you type |
 | `cursor`, `sel` | the line under the cursor, in lists and in menus |

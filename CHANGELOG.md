@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.8.0 — 2026-12-18
+
+- dropbuild's folders move to yardarm's: the first time yardarm starts it
+  moves `~/.config/dropbuild` to `~/.config/yardarm` and
+  `~/dropbuild-projects` to `~/yardarm-projects`, changes the settings'
+  `root` to match (the rest of the file stays as it was) and repairs each
+  project's ticket worktrees. Nothing moves while another yardarm is using
+  the old folder, over a `~/yardarm-projects` that already has something
+  in it, with `--root`, or when the settings name a folder of your own;
+  the hint line says why.
+- The arrow keys move through every item of a menu, the greyed-out ones
+  too, as in Turbo Vision. The Ticket menu, mostly greyed out until a
+  ticket is chosen on the board, would not move at all. A greyed item under
+  the cursor has its own colour, `menuseldim`; Enter on it does nothing.
+- `x` runs a ticket's own work while it is not Done. Until then its code
+  is only in its worktree, but `x` always ran in `workspace/`, so trying a
+  ticket in Review failed with "No such file or directory". On a ticket
+  that is not Done, `x` runs in its worktree; elsewhere, in the worktree of
+  the ticket whose build said how to start it, while that one is not Done.
+  The run dialog says where, `W` runs the workspace instead, and a guess
+  from the files looks in the same place.
+- Auto-approve, a project at a time (Project → Auto-approve tickets): a
+  ticket that passes testing is merged and put in Done without waiting for
+  you in Review; the tester's PASS is the approval. It is landed as `d`
+  would land it, tested again first if the workspace has moved on; one that
+  will not merge goes back to be fixed and, after `max_attempts`, to
+  Blocked. Turning it on asks first. It is kept in `project.json`; the
+  projects list, the board's hint line and each ticket in Review show it.
+- The tester passes what the program does only on seeing it done. A
+  criterion about a file it makes, what it prints or how it answers passes
+  only if the tester ran the program and saw the result, never on reading
+  the code or on a test that mocks the thing the criterion is about; a
+  program that cannot run, for a missing library say, fails and names the
+  command that installs it; a criterion it could not check is a FAIL. A
+  ticket that should have made a PNG passed with Pillow not installed. The
+  builder now writes down what the project needs and installs it in the
+  project's own directory (`.venv` for Python, kept out of git), and says
+  what it could not install. With auto-approve the tester's PASS is the
+  only check, so this matters more. The README says codex's sandbox has no
+  network by default and how to allow it.
+- F10, Ctrl-C and Project → Exit always ask before yardarm closes, not
+  only while agents are running. No is the default; Y quits.
+- The README says that a settings file from an older yardarm has no line
+  for a setting added since, and that such a setting has its default.
+- The package's links name the yardarm repository.
+- Two process tests no longer hang on timing: the wrapper test counts
+  the user's threads once, and the freezing test waits for one more
+  process than it asserts, since its count can include a `sleep` that
+  is gone by the freeze.
+
 ## 0.7.1 — 2026-12-18
 
 - A `CLAUDE.md` for sessions that work on yardarm: every task is a ticket in

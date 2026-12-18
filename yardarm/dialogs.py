@@ -278,7 +278,7 @@ def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
             choice = not choice
         elif k in (ord("y"), ord("Y")):
             return True
-        elif k in (ord("n"), ord("N"), 27):
+        elif k in (ord("n"), ord("N"), 27, 3):        # 3: Ctrl-C
             return False
         elif k in (10, 13, curses.KEY_ENTER):
             return choice
@@ -460,12 +460,21 @@ PREVIOUS_MENU = "<prev>"
 NEXT_MENU = "<next>"
 
 
-def _first_selectable(items: List[dict], start: int, step: int) -> int:
+def _next_item(items: List[dict], start: int, step: int,
+               enabled: bool = False) -> int:
+    """The next item after ``start`` going ``step`` (and wrapping round) that
+    is not a separator -- nor greyed out, with ``enabled``; ``start`` when
+    there is none.
+
+    The cursor moves over greyed-out items, as Turbo Vision's does: they
+    cannot be chosen, but a menu of them still answers the arrow keys.
+    """
     n = len(items)
     i = start
     for _ in range(n):
         i = (i + step) % n
-        if not items[i].get("sep") and not items[i].get("disabled"):
+        if not items[i].get("sep") and not (enabled
+                                            and items[i].get("disabled")):
             return i
     return start
 
@@ -476,7 +485,8 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     Each item is a dict of ``label`` (with a ``~H~ot`` marker), ``name``, and
     optionally ``key`` (shortcut text), ``sep``, ``disabled`` and ``checked``.
     Returns None when the user gives up, or one of the sentinels above when
-    they arrow off the sides.
+    they arrow off the sides.  The arrow keys move over greyed-out items
+    too; Enter on one does nothing.
     """
     entries = list(items)
     if not entries:
@@ -496,7 +506,9 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     win.keypad(True)
     theme.background(win, "menu")
 
-    sel = _first_selectable(entries, -1, 1)
+    sel = _next_item(entries, -1, 1, enabled=True)
+    if sel < 0:                     # all greyed out: the cursor still shows
+        sel = _next_item(entries, -1, 1)
     while True:
         win.erase()
         h, w = win.getmaxyx()
@@ -510,7 +522,7 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
                 continue
             chosen = i == sel
             if item.get("disabled"):
-                role = hot = "menudim"
+                role = hot = "menuseldim" if chosen else "menudim"
             else:
                 role = "menusel" if chosen else "menu"
                 hot = "menuselhot" if chosen else "menuhot"
@@ -528,19 +540,19 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
         if k in (27, 3):
             return None
         if k == curses.KEY_UP:
-            sel = _first_selectable(entries, sel, -1)
+            sel = _next_item(entries, sel, -1)
         elif k == curses.KEY_DOWN:
-            sel = _first_selectable(entries, sel, 1)
+            sel = _next_item(entries, sel, 1)
         elif k == curses.KEY_HOME:
-            sel = _first_selectable(entries, -1, 1)
+            sel = _next_item(entries, -1, 1)
         elif k == curses.KEY_END:
-            sel = _first_selectable(entries, len(entries), -1)
+            sel = _next_item(entries, len(entries), -1)
         elif k == curses.KEY_LEFT:
             return PREVIOUS_MENU
         elif k == curses.KEY_RIGHT:
             return NEXT_MENU
         elif k in (10, 13, curses.KEY_ENTER, ord(" ")):
-            item = entries[sel]
+            item = entries[sel] if sel >= 0 else {"sep": True}
             if not item.get("sep") and not item.get("disabled"):
                 return item.get("name", "")
         elif typed_char(k) is not None:

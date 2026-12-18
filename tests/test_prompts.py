@@ -55,6 +55,34 @@ def test_build_and_test_prompts_carry_the_design():
     assert "PASS" in check and "FAIL" in check
 
 
+def test_the_tester_passes_what_the_program_does_only_on_seeing_it():
+    """A criterion about what the program makes passes only when the tester
+    ran it and saw the result; a program that cannot run fails (DB-012)."""
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    check = prompts.test_prompt("Todo", "Reqs.", t, [t])
+    assert "passes only if you ran the program" in check
+    assert "Reading the code is not evidence" in check
+    assert "mocks or stubs out the thing the criterion is about" in check
+    assert "every criterion that needs it running FAILS" in check
+    assert "the exact command that installs it" in check
+    assert "could not check is a FAIL, never a PASS" in check
+    assert "the command you ran and what you saw" in check
+    # The builder's part is not the tester's, and the other way round.
+    assert "What it needs to run" not in check
+
+
+def test_the_builder_writes_down_and_installs_what_it_needs():
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    build = prompts.implement_prompt("Todo", "Reqs.", t, [t])
+    assert "Write down every library and tool the project needs" in build
+    assert "virtual environment in .venv" in build
+    assert ".gitignore" in build
+    assert "Do not install into the system" in build
+    assert "end BLOCKED, naming it" in build
+    assert "could not install" in build
+    assert "What counts as evidence" not in build
+
+
 def test_the_plan_prompt():
     text = prompts.plan_prompt("Todo", "Lists.", [ticket()])
     assert '"tickets"' in text

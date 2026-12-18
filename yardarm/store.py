@@ -141,6 +141,9 @@ class Project:
         self.run_from = ""
         #: The project owner's own command, which wins over the agent's.
         self.run_override = ""
+        #: Whether the project approves its own tickets: one that passes
+        #: testing is landed (merged, Done) without waiting in Review.
+        self.auto_approve = False
         self.tickets: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
@@ -226,6 +229,7 @@ class Project:
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
         self.run_override = str(data.get("run_override") or "")
+        self.auto_approve = data.get("auto_approve") is True
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -284,6 +288,7 @@ class Project:
             "run_command": self.run_command,
             "run_from": self.run_from,
             "run_override": self.run_override,
+            "auto_approve": self.auto_approve,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:

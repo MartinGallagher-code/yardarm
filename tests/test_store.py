@@ -41,6 +41,7 @@ def test_projects_and_tickets_read_back(ws):
     project.agent = "claude"
     project.parallel = 3
     project.state = model.RUNNING
+    project.auto_approve = True
     project.save()
     ticket = project.new_ticket("Add dates", "Words", "high")
     project.note(ticket, "A note")
@@ -48,8 +49,9 @@ def test_projects_and_tickets_read_back(ws):
     project.move(ticket, model.BLOCKED, model.AUTHOR_HUMAN, "stuck")
     again = Workspace(ws.root).load()
     copy = again.projects["todo-app"]
-    assert (copy.name, copy.key, copy.agent, copy.parallel, copy.state) == \
-        ("Todo app", "TA", "claude", 3, model.RUNNING)
+    assert (copy.name, copy.key, copy.agent, copy.parallel, copy.state,
+            copy.auto_approve) == \
+        ("Todo app", "TA", "claude", 3, model.RUNNING, True)
     loaded = copy.tickets["TA-001"]
     assert loaded.to_dict() == ticket.to_dict()
     assert loaded.column == model.BLOCKED
