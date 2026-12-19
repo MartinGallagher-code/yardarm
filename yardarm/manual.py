@@ -448,6 +448,22 @@ class _Chapter:
     marks: int = 0
 
 
+def fence_info(line: str) -> Tuple[str, List[str]]:
+    """A code fence's language and classes: ```` ```bash {.run} ```` and
+    ```` ```{.bash .run} ```` are both ``("bash", ["run"])``."""
+    info = line.strip()[3:].strip()
+    classes: List[str] = []
+    attrs = re.search(r"\{([^}]*)\}", info)
+    if attrs:
+        classes = [word[1:] for word in attrs.group(1).split()
+                   if word.startswith(".") and len(word) > 1]
+        info = info[:attrs.start()] + info[attrs.end():]
+    words = info.split()
+    if words:
+        return words[0].lstrip("."), classes
+    return (classes[0], classes[1:]) if classes else ("", [])
+
+
 def _scan(directory: str, kind: str, path: str) -> _Chapter:
     text = _read(os.path.join(directory, path))
     out = _Chapter(kind, path, text)
@@ -725,7 +741,7 @@ class _Renderer:
             stripped = line.strip()
             if stripped.startswith("```"):
                 flush()
-                lang = stripped[3:].strip(" {}.")
+                lang = fence_info(stripped)[0]
                 body = []
                 i += 1
                 while i < len(lines) and not lines[i].strip().startswith(
@@ -1060,16 +1076,38 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
 # From the shell
 # ---------------------------------------------------------------------------
 
+def _run_command(directory: str) -> str:
+    """How the program beside the manual in ``directory`` is started: the
+    project's own command (``project.json``, two folders up), else a guess
+    from the program's files."""
+    from . import launch
+    program = os.path.dirname(os.path.abspath(directory))
+    data = _read_json(os.path.join(os.path.dirname(program),
+                                   "project.json")) or {}
+    for key in ("run_override", "run_command"):
+        if str(data.get(key) or "").strip():
+            return str(data[key]).strip()
+    found = launch.guess(program)
+    return found.command if found else ""
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    run = ""
+    if "--run" in args:
+        at = args.index("--run")
+        run = args[at + 1] if at + 1 < len(args) else ""
+        del args[at:at + 2]
     if len(args) < 2 or args[0] not in ("check", "build"):
-        print("usage: python -m yardarm.manual check DIR\n"
+        print("usage: python -m yardarm.manual check DIR [--run COMMAND]\n"
               "       python -m yardarm.manual build DIR [OUT.html]",
               file=sys.stderr)
         return 2
     directory = args[1]
     if args[0] == "check":
-        problems = check(directory)
+        from . import runcheck
+        problems = check(directory) + runcheck.check_commands(
+            directory, run_command=run or _run_command(directory))
         for problem in problems:
             print(problem)
         return 1 if problems else 0

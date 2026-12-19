@@ -31,7 +31,7 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, oldnames, textedit, theme)
+               manual, model, oldnames, runcheck, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -1277,10 +1277,19 @@ class App:
         if not self.engine.has_manual(project):
             self.say("No manual yet: Manual > Start a manual.")
             return
-        problems = manual.check(project.manual_dir)
+        self.say("Checking the manual, and trying its commands on the "
+                 "program...")
+        self.draw()
+        found = launch.resolve(project)
+        problems = manual.check(project.manual_dir) + \
+            runcheck.check_commands(project.manual_dir,
+                                    project.workspace_dir,
+                                    found.command if found else "")
+        self.say("")
         if not problems:
             dialogs.message(self.stdscr, "Check the manual",
-                            "The manual passes its check.")
+                            "The manual passes its check, and what it shows "
+                            "of the program holds.")
             return
         shown = "\n".join(f"- {p}" for p in problems[:30])
         more = f"\n...and {len(problems) - 30} more" \

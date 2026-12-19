@@ -154,7 +154,9 @@ SECTIONS = (
         ("Build", "The book as one page: title, copyright, contents, "
                   "chapters, index. Print it to PDF for paper."),
         ("Check", "What the book's frame is missing: listed chapters, ids, "
-                  "links, index marks."),
+                  "links, index marks. And what it shows of the program "
+                  "that is not so: flags --help does not list, {.run} "
+                  "blocks that print something else."),
         ("Docs tickets", "Marked 'manual' on the board. Each merged code "
                          "ticket leaves one behind to bring the manual up "
                          "to date; they skip the design."),

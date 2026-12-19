@@ -63,7 +63,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import branches, guard, manual, model, procs, prompts
+from . import (branches, guard, launch, manual, model, procs, prompts,
+               runcheck)
 from .agent import AgentRun, RunResult
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -222,6 +223,9 @@ class Task:
     #: testers changed (yardarm.guard).
     snapshot: Optional[guard.Snapshot] = None
     changes: Optional[guard.Changes] = None
+    #: What the manual says of the program that is not so, tried on it
+    #: after a docs ticket's reviewer passed it (yardarm.runcheck).
+    manual_problems: List[str] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -874,6 +878,12 @@ class Engine:
                 task.project.log(task.ticket_id, LOG_ERROR,
                                  f"Could not run the project's checks: "
                                  f"{exc!r}")
+            try:
+                self._try_manual(task, result)
+            except Exception as exc:
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"Could not try the manual's commands: "
+                                 f"{exc!r}")
         after: Optional[Callable[[], None]] = None
         with self.lock:
             try:
@@ -891,6 +901,24 @@ class Engine:
                 task.project.log(task.ticket_id, LOG_ERROR,
                                  f"After the run: {exc!r}")
         self.wake()
+
+    def _try_manual(self, task: Task, result: RunResult) -> None:
+        """After a docs ticket's reviewer passed it, try the commands the
+        manual shows on the program (yardarm.runcheck).  Not under the
+        lock: it runs the program."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if ticket is None or not ticket.is_docs or task.discard or \
+                    not result.ok:
+                return
+            if prompts.parse_result(result.final)[0] != "PASS":
+                return
+            directory = task.cwd or project.workspace_dir
+            found = launch.resolve(project, directory)
+        task.manual_problems = runcheck.check_commands(
+            os.path.join(directory, manual.MANUAL_DIR), directory,
+            found.command if found else "")
 
     def _take_snapshot(self, task: Task) -> None:
         """Before a code ticket's test, note its files, so that what the
@@ -1256,7 +1284,7 @@ class Engine:
         if ticket.is_docs and verdict == "PASS":
             folder = os.path.join(task.cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
-            problems = manual.check(folder)
+            problems = manual.check(folder) + task.manual_problems
             if ticket.title.startswith(manual.COVER_TITLE):
                 problems += [p for p in manual.check_cover(folder, True)
                              if p not in problems]

@@ -10,6 +10,37 @@ import os
 from yardarm import manual
 
 
+#: The program good_files() describes, beside its manual (DB-025).
+TODO_PROGRAM = """\
+import argparse
+import sys
+
+parser = argparse.ArgumentParser(prog="todo")
+commands = parser.add_subparsers(dest="command")
+add = commands.add_parser("add", help="add a todo")
+add.add_argument("text")
+add.add_argument("--due", metavar="DATE")
+add.add_argument("--list", metavar="NAME")
+add.add_argument("-q", "--quiet", action="store_true")
+commands.add_parser("list", help="list the todos")
+args = parser.parse_args()
+if args.command == "add":
+    print("added 1")
+elif args.command == "list":
+    print("1  milk")
+    print("2  bread")
+else:
+    parser.print_help()
+    sys.exit(2)
+"""
+
+
+def todo_run_command() -> str:
+    import shlex
+    import sys
+    return f"{shlex.quote(sys.executable)} todo.py"
+
+
 def good_files(name: str = "Todo") -> dict:
     """A small manual that passes the check, as {path: text} under manual/."""
     book = {
@@ -54,6 +85,7 @@ def good_files(name: str = "Todo") -> dict:
         "manual/chapters/03-glossary.md":
             "# Glossary {#glossary}\n\n**due date**: when it is due.\n",
         "manual/motif.json": json.dumps(manual.MOTIFS[0].to_dict()),
+        "todo.py": TODO_PROGRAM,
     }
 
 

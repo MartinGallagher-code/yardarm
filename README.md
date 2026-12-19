@@ -414,7 +414,8 @@ files or runs commands, and an SVG with no script and no outside links.
 
 **Docs tickets** keep the manual current. They skip the design stage: the
 agent writes, a reviewer checks the manual against the code, and the
-manual's own check must pass before the ticket goes to Review. Every code
+manual's own check must pass before the ticket goes to Review, and so must
+what it shows of the program (below). Every code
 ticket merged at Done leaves a docs ticket behind it; merges collect in one
 docs ticket while it waits in the Backlog. **Update it all against the
 code** adds a ticket for a full pass.
@@ -427,12 +428,44 @@ numbered, and the index. It needs nothing but Python; print it from a
 browser for a PDF. **Check the manual** lists what the frame is missing:
 chapters listed but absent or present but unlisted, headings without ids,
 links that land nowhere, chapters without index marks, placeholders left
-in. The same from the shell:
+in; and what the book says of the program that is not so (next). The
+same from the shell (`--run` gives the command that starts the program,
+when it is not the project's own):
 
 ```bash
 python -m yardarm.manual check ~/yardarm-projects/todo-app/workspace/manual
+python -m yardarm.manual check DIR --run "python3 -m todo"
 python -m yardarm.manual build ~/yardarm-projects/todo-app/workspace/manual todo.html
 ```
+
+**What the manual shows is tried on the program**, as doctest tries the
+examples in code. Every shell command in a chapter's `bash`, `sh` or
+`console` block that runs the program (by `software.command` in
+`book.json`, else the software's name, or by the project's run command)
+may use only the flags that the program's `--help` lists, and for a
+subcommand `PROGRAM SUBCOMMAND --help`; one it lacks is a problem naming
+the chapter, the line and the flag. A block marked `{.run}`,
+
+````
+```bash {.run}
+todo list
+```
+
+```
+1  milk
+2  bread
+```
+````
+
+is run, and what it prints must be what the block right after it shows,
+line for line (trailing spaces and blank lines at either end aside).
+Everything runs in the project's directory (a docs ticket's worktree),
+`--help` for 20 seconds at most and a `{.run}` block for 30. When the
+manual calls the program by a name that is not installed, a small script
+of that name runs the project's run command (`x`) in its place. A program
+that cannot be run at all is one problem, not a pass. A docs ticket's
+reviewer is told all this; its problems send the ticket back as the
+frame's do, after the reviewer passes it.
 
 The text is CC BY-SA 4.0 unless `book.json`'s `licence` says otherwise
 (CC BY 4.0, CC BY-NC-SA 4.0 or CC0 1.0).

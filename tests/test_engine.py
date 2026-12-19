@@ -744,6 +744,9 @@ def _manual_project(ws, engine, settings, git=False):
         with open(os.path.join(project.workspace_dir, "todo.py"), "w") as f:
             f.write("print('todo')\n")
     engine.start_manual(project, "Martin", manual.MOTIFS[0])
+    # How the program the manual shows (test_manual.TODO_PROGRAM) runs.
+    from test_manual import todo_run_command
+    project.run_override = todo_run_command()
     return project
 
 
@@ -768,6 +771,29 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
     assert "design" not in stages
     prompt = script.calls()[0]["prompt"]
     assert "technical author" in prompt and "[]{.ix" in prompt
+
+
+def test_a_manual_that_says_what_the_program_does_not_goes_back(
+        ws, engine, script, settings):
+    """The commands the manual shows are tried on the program after the
+    reviewer passes it (DB-025)."""
+    from test_manual import good_files
+    project = _manual_project(ws, engine, settings)
+    ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    with ws.lock:
+        project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
+    wrong = dict(good_files())
+    wrong["manual/chapters/02-commands.md"] += (
+        "\n```bash\ntodo add milk --colour red\n```\n")
+    script.add("implement", {"final": "YARDARM-RESULT: DONE", "write": wrong},
+               {"final": "YARDARM-RESULT: DONE", "write": good_files()})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.IN_PROCESS
+          and ticket.attempts == 1)
+    text = ticket.comments[-1]["text"]
+    assert "the reviewer passed it, but the manual's check does not" in text
+    assert "`todo add milk --colour red` uses --colour, which `" in text
+    drive(engine, lambda: ticket.column == model.REVIEW)
 
 
 @needs_git

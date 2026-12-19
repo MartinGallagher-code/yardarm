@@ -687,6 +687,11 @@ How it is written:
 - Plain, exact prose for a capable reader. Every command shown is one the
   program really accepts; every output shown is what it really prints (run
   it when you can). Never invent a flag or a behaviour: read the code.
+- yardarm checks this itself. Every flag in a `bash`, `sh` or `console`
+  block that runs the program must be one its `--help` lists. Mark a shell
+  block `{.run}` (```` ```bash {.run} ````) when the block right after it
+  shows exactly what it prints: yardarm runs it in the project's directory
+  and compares. Use it for the output a reader will check theirs against.
 - No placeholders: no TODO, TBD or "coming soon". Leave a thing out rather
   than promise it."""
 

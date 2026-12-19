@@ -2,6 +2,18 @@
 
 ## 0.10.0 — 2026-12-19
 
+- The manual's commands are tried on the program. Every flag in a
+  `bash`, `sh` or `console` block that runs the program (by
+  `software.command` or the software's name in `book.json`, or by the run
+  command) must be one its `--help` lists, or its subcommand's; a block
+  marked `{.run}` is run in the project's directory and must print what
+  the block after it shows. A program that cannot run is one problem.
+  These problems send a docs ticket back after its reviewer passes it, and
+  Manual → Check the manual and `python -m yardarm.manual check DIR
+  [--run COMMAND]` report them. The writer is told about `{.run}`. Before,
+  only the reviewer agent judged whether the commands were true.
+- A code block's language is read from ```` ```bash {.run} ```` and
+  ```` ```{.bash .run} ```` alike when the book is built.
 - Questions before planning. `P` first has the agent read the
   requirements, and any code, and ask up to ten questions about what they
   leave open, each with why it matters. They open in a dialog on the
