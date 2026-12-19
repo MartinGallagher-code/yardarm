@@ -144,6 +144,14 @@ class Project:
         self.run_from = ""
         #: The project owner's own command, which wins over the agent's.
         self.run_override = ""
+        #: How the project's own checks are run (tests, linter, type
+        #: checker): the first command an agent said, on a YARDARM-CHECK:
+        #: line.  yardarm runs it after every tester's PASS.
+        self.check_command = ""
+        #: Which ticket said so.
+        self.check_from = ""
+        #: The owner's own check command, which wins over the agent's.
+        self.check_override = ""
         #: Whether the project approves its own tickets: one that passes
         #: testing is landed (merged, Done) without waiting in Review.
         self.auto_approve = False
@@ -234,6 +242,9 @@ class Project:
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
         self.run_override = str(data.get("run_override") or "")
+        self.check_command = str(data.get("check_command") or "")
+        self.check_from = str(data.get("check_from") or "")
+        self.check_override = str(data.get("check_override") or "")
         self.auto_approve = data.get("auto_approve") is True
         self.load_tickets()
         self._load_log_tail()
@@ -294,6 +305,9 @@ class Project:
             "run_command": self.run_command,
             "run_from": self.run_from,
             "run_override": self.run_override,
+            "check_command": self.check_command,
+            "check_from": self.check_from,
+            "check_override": self.check_override,
             "auto_approve": self.auto_approve,
         })
 
@@ -334,6 +348,35 @@ class Project:
         self.log(said_by if said_by != "launch" else "", LOG_EVENT,
                  f"How to run it: {command}{note}")
         return True
+
+    @property
+    def checks(self) -> str:
+        """The command that runs the project's checks: the owner's, else the
+        agent's; blank for none."""
+        return self.check_override or self.check_command
+
+    def set_check_command(self, command: str, said_by: str) -> bool:
+        """Keep the first check command an agent gives; whether it was kept.
+        Once the owner has set one, or an agent has, it is not replaced."""
+        command = command.strip()
+        if not command or self.check_command or self.check_override:
+            return False
+        self.check_command = command
+        self.check_from = said_by
+        self.save()
+        self.log(said_by, LOG_EVENT, f"How to check it: {command}")
+        return True
+
+    def set_check_override(self, command: str) -> None:
+        """The owner's own check command; blank hands the choice back."""
+        self.check_override = command.strip()
+        self.save()
+        self.log("", LOG_EVENT,
+                 f"Check command set by you: {self.check_override}"
+                 if self.check_override else
+                 "Check command cleared: the agent's is used"
+                 + (f" ({self.check_command})" if self.check_command else
+                    ", once one says it"))
 
     def set_run_override(self, command: str) -> None:
         """The owner's own command; blank hands the choice back."""

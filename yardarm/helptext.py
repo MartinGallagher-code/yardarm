@@ -114,8 +114,11 @@ SECTIONS = (
     HelpSection("The columns", (
         ("Backlog", "Waiting. The design document is written here first."),
         ("In Process", "Being built by the agent."),
-        ("Testing", "Being checked against its acceptance criteria. A "
-                    "failure sends it back to In Process."),
+        ("Testing", "Being checked against its acceptance criteria, by "
+                    "several testers side by side with fan_out above 1; "
+                    "then yardarm runs the project's own checks (Project > "
+                    "Check command). A failure sends it back to In "
+                    "Process."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment. Or it "
                     "waits for the tickets it depends on, and goes back by "

@@ -887,6 +887,27 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  f"{event.get('actor', '?')}{why}", "text", 2,
                  first=[(f"{stamp(event.get('time'))}  ", "logtime")])
 
+    if not ticket.is_docs:
+        doc.heading(f"Checks ({len(ticket.checks)})")
+        if not ticket.checks:
+            doc.para(
+                (f"No checks were run yet. yardarm runs {project.checks} "
+                 f"itself once the tester passes the ticket.")
+                if project.checks else
+                ("No checks were run: the project has no check command. "
+                 "Project > Check command sets one, or an agent gives one "
+                 "on a YARDARM-CHECK: line."), "textdim")
+        for check in reversed(ticket.checks):
+            passed = check.get("outcome") == "passed"
+            code = check.get("exit")
+            doc.para(f"{check.get('command', '?')}  "
+                     f"{'exit ' + str(code) if code is not None else 'stopped'}"
+                     f"  {duration(float(check.get('seconds') or 0))}"
+                     f"  after {check.get('after', 'testing')}"
+                     + (f" ({check['runs']})" if check.get("runs") else ""),
+                     "good" if passed else "bad", 2,
+                     first=[(f"{stamp(check.get('time'))}  ", "logtime")])
+
     doc.heading(f"Runs ({len(ticket.runs)}; "
                 f"{usage_text(app.settings, ticket)})")
     if not ticket.runs:

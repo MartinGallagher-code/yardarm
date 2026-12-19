@@ -1114,6 +1114,32 @@ def test_the_owners_run_command(app, monkeypatch, no_screen):
     assert project.run_override == ""
 
 
+def test_the_owners_check_command(app, monkeypatch):
+    project = project_with_board(app)
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "check_command"]
+    assert entry, "Project > Check command is in the menu"
+    scripted = ScriptedDialogs(monkeypatch, prompt=["pytest -q && ruff ."])
+    app.act("check_command")
+    assert project.check_override == "pytest -q && ruff ."
+    assert project.checks == "pytest -q && ruff ."
+    assert "After every PASS, yardarm runs: pytest -q && ruff ." \
+        in app.message
+    assert "join them with &&" in str(scripted.seen[0])
+    # The agent's is named, and is what blank goes back to.
+    project.check_command = "make check"
+    scripted = ScriptedDialogs(monkeypatch, prompt=[""])
+    app.act("check_command")
+    assert "The agent's: make check" in str(scripted.seen[0])
+    assert project.check_override == "" and project.checks == "make check"
+    assert "the agent's is used: make check" in app.message
+    # Offered back unchanged, or cancelled: nothing changes.
+    ScriptedDialogs(monkeypatch, prompt=["make check"])
+    app.act("check_command")
+    ScriptedDialogs(monkeypatch, prompt=[None])
+    app.act("check_command")
+    assert project.check_override == ""
+
 
 # ---------------------------------------------------------------------------
 # Holding a ticket, and cancelling one

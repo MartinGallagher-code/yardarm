@@ -266,7 +266,7 @@ class ScriptedDialogs:
         return answer
 
     def _prompt(self, stdscr, title, label, default="", notes=None):
-        self.seen.append(("prompt", title, label, default))
+        self.seen.append(("prompt", title, label, default, list(notes or [])))
         answer = self._take(self.prompts, "prompt", title)
         return default if answer is ... else answer
 

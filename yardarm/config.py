@@ -106,6 +106,9 @@ design_attempts = 3
 ; A run that takes longer than this many minutes is stopped and counted as
 ; a failure.
 timeout_minutes = 60
+; How long the project's own checks (its check command, run by yardarm
+; after a tester's PASS) may take before they are stopped and fail.
+check_minutes = 15
 ; The most tokens (read and written, not counting cached reads) one ticket
 ; may use before it is moved to Blocked for a person to look at; 0 for no
 ; cap.  Moving the ticket on again gives it the same allowance afresh.
@@ -210,6 +213,7 @@ class Settings:
     max_attempts: int = 3
     design_attempts: int = 3
     timeout_minutes: float = 60.0
+    check_minutes: float = 15.0
     ticket_tokens: int = 0
     usd_per_million_input: float = 0.0
     usd_per_million_output: float = 0.0
@@ -382,6 +386,11 @@ def load() -> Settings:
             1.0, parser.getfloat("agent", "timeout_minutes", fallback=60.0))
     except ValueError:
         settings.timeout_minutes = 60.0
+    try:
+        settings.check_minutes = max(
+            1.0, parser.getfloat("agent", "check_minutes", fallback=15.0))
+    except ValueError:
+        settings.check_minutes = 15.0
     settings.ticket_tokens = _int(parser, "agent", "ticket_tokens", 0, low=0)
     for key in ("usd_per_million_input", "usd_per_million_output"):
         try:

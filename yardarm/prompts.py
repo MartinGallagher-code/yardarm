@@ -26,7 +26,10 @@ project's manual (:func:`docs_write_prompt`) and its test stage reviews it
 
 Build and test answers may carry a ``YARDARM-RUN:`` line too, and do
 whenever the project can be started: that is how yardarm knows how to run
-it without being told (:mod:`yardarm.launch`).
+it without being told (:mod:`yardarm.launch`).  They may carry a
+``YARDARM-CHECK:`` line as well: the command that runs the project's own
+checks (its tests, linter, type checker), which yardarm itself runs after a
+tester's PASS (:func:`parse_check`).
 
 The answer is read from the agent's *final message*.  The prompt itself is
 often echoed in an agent's output, so every reader here takes the **last**
@@ -51,6 +54,8 @@ _RESULT = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RESULT:\s*\**\s*"
 RUN_MARK = "YARDARM-RUN:"
 _RUN = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RUN:\s*\**\s*"
                   r"(.*?)\s*$")
+CHECK_MARK = "YARDARM-CHECK:"
+_CHECK = re.compile(r"^\s*[*`>#-]*\s*YARDARM-CHECK:\s*\**\s*(.*?)\s*$")
 #: What a launch answer says when there is nothing to start.
 RUN_NONE = "NONE"
 _NOTHING = re.compile(r"(?i)^(none|n/a|nothing)\b|^-+$")
@@ -145,6 +150,24 @@ def _how_to_run() -> str:
             "For a library with nothing to start, give the command that runs "
             "its demo, or its tests. Leave the line out if nothing can run "
             "yet.")
+
+
+def _how_to_check(command: str = "") -> str:
+    """Ask for the project's own checks; or say which yardarm will run."""
+    if command:
+        return ("# The project's checks\nOnce the tester passes this ticket, "
+                f"yardarm itself runs the project's checks:\n    {command}\n"
+                "from the project's directory, and the ticket goes back to be "
+                "built if they fail. Run them yourself before you finish.")
+    return ("# The project's checks\nIf the project has tests, a linter or a "
+            "type checker, also put one line of its own in your final "
+            "message, before the result line:\n"
+            f"{CHECK_MARK} <one shell command, run from the project's "
+            "directory, that runs them all and exits non-zero if any fails>\n"
+            "yardarm runs it itself after every tester's PASS, so it must "
+            "need no person and finish in minutes (for Python, say, "
+            "`.venv/bin/python -m pytest -q && .venv/bin/ruff check .`). "
+            "Leave the line out if there is nothing to check yet.")
 
 
 def _dependencies() -> str:
@@ -263,7 +286,8 @@ def _sharing(own_branch: bool) -> str:
 
 
 def implement_prompt(name: str, requirements: str, ticket: Ticket,
-                     others: List[Ticket], own_branch: bool = False) -> str:
+                     others: List[Ticket], own_branch: bool = False,
+                     check: str = "") -> str:
     return _join(
         f"You are a software engineer working on the project \"{name}\". "
         "Its code is in the current directory; you may create and change "
@@ -285,6 +309,7 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         + _sharing(own_branch),
         _dependencies(),
         _how_to_run(),
+        _how_to_check(check),
         "# Your answer\nSummarise what you changed and how you checked it, "
         "and anything the project needs that you could not install. "
         "Then end your final message with one line of its own, exactly:\n"
@@ -323,7 +348,8 @@ def _share(ticket: Ticket, share: Share) -> str:
 
 
 def test_prompt(name: str, requirements: str, ticket: Ticket,
-                others: List[Ticket], share: Optional[Share] = None) -> str:
+                others: List[Ticket], share: Optional[Share] = None,
+                check: str = "") -> str:
     """Ask for the ticket to be tested: every acceptance criterion, or with
     ``share`` only this tester's part of them, others testing beside it."""
     if share is None:
@@ -378,6 +404,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         todo,
         _evidence(),
         _how_to_run(),
+        _how_to_check(check),
         f"# Your answer\n{answer} with PASS or FAIL and "
         "the evidence: for one about what the program does, the command you "
         "ran and what you saw. Then end your final message with one line of "
@@ -660,10 +687,21 @@ def parse_run(text: str) -> Tuple[str, Optional[str]]:
     The command is None when there is no such line, and "" when the line
     says there is nothing to run.  Backticks around the command go.
     """
+    return _take_marked(text, _RUN)
+
+
+def parse_check(text: str) -> Tuple[str, Optional[str]]:
+    """The ``YARDARM-CHECK:`` line of ``text``, taken out of it, read as
+    :func:`parse_run` reads a ``YARDARM-RUN:`` line."""
+    return _take_marked(text, _CHECK)
+
+
+def _take_marked(text: str, marker: "re.Pattern[str]"
+                 ) -> Tuple[str, Optional[str]]:
     kept: List[str] = []
     command: Optional[str] = None
     for line in text.split("\n"):
-        match = _RUN.match(line)
+        match = marker.match(line)
         if match is None:
             kept.append(line)
             continue

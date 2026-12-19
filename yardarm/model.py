@@ -312,6 +312,9 @@ class Ticket:
     comments: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
     runs: List[Dict[str, Any]] = field(default_factory=list)
+    #: Every run of the project's own checks on this ticket: {time,
+    #: command, exit, seconds, outcome, after, log}.
+    checks: List[Dict[str, Any]] = field(default_factory=list)
     #: The run going on right now -- {stage, started, run} -- or None.  Kept
     #: on disk so a crash shows what was interrupted; cleared on load.
     active: Optional[Dict[str, Any]] = None
@@ -379,6 +382,7 @@ class Ticket:
             "comments": list(self.comments),
             "history": list(self.history),
             "runs": list(self.runs),
+            "checks": list(self.checks),
             "active": self.active,
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
@@ -413,6 +417,8 @@ class Ticket:
         ticket.comments = list(data.get("comments") or [])
         ticket.history = list(data.get("history") or [])
         ticket.runs = list(data.get("runs") or [])
+        ticket.checks = [c for c in data.get("checks") or []
+                         if isinstance(c, dict)]
         active = data.get("active")
         ticket.active = active if isinstance(active, dict) else None
         kind = data.get("kind", KIND_CODE)

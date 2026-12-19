@@ -260,6 +260,30 @@ def test_a_ticket_with_runs_shows_them(app, project, engine, script):
     assert "Runs" in text and "design" in text and "complete" in text
 
 
+def test_a_ticket_says_which_checks_ran(app, project):
+    ticket = put(project, model.REVIEW, "Checked")
+    app.views[1:] = [TicketView(project, ticket.id)]
+    text = shot(app, [curses.KEY_END])
+    assert "Checks (0)" in text
+    assert "No checks were run: the project has no check command" in text
+    project.set_check_override("make check")
+    assert "yardarm runs make check itself" in shot(app, [curses.KEY_END])
+    ticket.checks = [
+        {"time": 1, "command": "make check", "exit": 2, "seconds": 3.0,
+         "outcome": "failed", "after": "testing", "runs": "run 3"},
+        {"time": 2, "command": "make check", "exit": 0, "seconds": 75.0,
+         "outcome": "passed", "after": "the re-test before merging",
+         "runs": "run 6"}]
+    text = shot(app, [curses.KEY_END])
+    assert "Checks (2)" in text
+    assert "make check  exit 2" in text and "after testing (run 3)" in text
+    assert "after the re-test before merging (run 6)" in text
+    # A docs ticket has the manual's check instead.
+    docs = put(project, model.REVIEW, "Manual", kind=model.KIND_DOCS)
+    app.views[1:] = [TicketView(project, docs.id)]
+    assert "Checks (" not in shot(app, [curses.KEY_END])
+
+
 def test_the_run_log(app, project, tmp_path):
     ticket = put(project, model.BACKLOG, "One")
     path = tmp_path / "run.log"

@@ -91,6 +91,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "R~u~n the project...", "name": "run", "key": "x"},
         {"label": "Run comman~d~...", "name": "run_command"},
+        {"label": "Chec~k~ command...", "name": "check_command"},
         {"label": "S~h~ell in the workspace", "name": "shell", "key": "!"},
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
@@ -153,8 +154,8 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
-                 "run_command", "shell", "files", "view_file", "edit_file",
-                 "auto_approve"}
+                 "run_command", "check_command", "shell", "files",
+                 "view_file", "edit_file", "auto_approve"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -496,6 +497,7 @@ class App:
             "manual_refresh": self.a_manual_refresh,
             "open_file": self.a_open_file,
             "run": self.a_run, "run_command": self.a_run_command,
+            "check_command": self.a_check_command,
             "shell": self.a_shell, "files": self.a_files,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
@@ -1399,6 +1401,38 @@ class App:
             project.set_run_override(answer)
         self.say(f"x now runs: {answer}" if answer else
                  "Your command is cleared; x uses the agent's, or a guess.")
+
+    def a_check_command(self) -> None:
+        """The owner's own command for the project's checks."""
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            agents = project.check_command
+            mine = project.check_override
+        notes = ["yardarm runs it with /bin/sh in the ticket's own folder",
+                 "after every tester's PASS, and sends the ticket back if",
+                 "it fails. Several: join them with &&.",
+                 "Blank: use the agent's command (YARDARM-CHECK:)."]
+        if agents:
+            notes.insert(0, f"The agent's: {agents}")
+        answer = dialogs.prompt(
+            self.stdscr, f"Check command {theme.glyph('dot')} {project.name}",
+            "Command that runs the project's checks:",
+            default=mine or agents, notes=notes)
+        if answer is None:
+            return
+        answer = answer.strip()
+        if answer == (mine or agents):
+            return                                # left as it was offered
+        with self.ws.lock:
+            project.set_check_override(answer)
+        if answer:
+            self.say(f"After every PASS, yardarm runs: {answer}")
+        elif agents:
+            self.say(f"Your command is cleared; the agent's is used: {agents}")
+        else:
+            self.say("Your command is cleared; no checks run until an agent "
+                     "gives one.")
 
     # -- files ----------------------------------------------------------------------
     def a_files(self) -> None:

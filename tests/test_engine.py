@@ -1450,3 +1450,205 @@ def test_the_token_cap_counts_every_tester(ws, engine, script, settings):
         ["passed", "stopped", "stopped"]
     assert ticket.usage.tokens == 30000
     assert "over its cap" in ticket.comments[-1]["text"]
+
+
+# ---------------------------------------------------------------------------
+# The project's own checks (DB-020)
+# ---------------------------------------------------------------------------
+
+def _check_comment(ticket) -> str:
+    return next(c["text"] for c in reversed(ticket.comments)
+                if c["text"].startswith("Checks failed"))
+
+
+def test_failing_checks_send_a_passed_ticket_back(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("echo checking; echo 'E501 line too long' "
+                               ">&2; exit 3")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.attempts == 1
+    text = _check_comment(ticket)
+    assert "the tester passed it, but the project's checks did not" in text
+    assert "`echo checking; echo 'E501 line too long' >&2; exit 3` exited 3" \
+        in text
+    assert "    E501 line too long" in text            # the output's tail
+    assert "All acceptance criteria verified." in text  # the tester's word
+    assert ticket.comments[-1]["author"] == model.AUTHOR_SYSTEM
+    check = ticket.checks[0]
+    assert check["exit"] == 3 and check["outcome"] == "failed"
+    assert check["after"] == "testing" and check["runs"] == "run 3"
+    assert check["seconds"] < 10
+    assert os.path.exists(os.path.join(project.path, check["log"]))
+    # The tester's own run passed; the checks are what failed.
+    assert ticket.runs[-1]["outcome"] == "passed"
+    # The builder is told what will be run next time.
+    script.add("implement", {"final": "YARDARM-RESULT: DONE"})
+    drive(engine, lambda: len(ticket.checks) == 2)
+    build = [c for c in script.calls() if c["stage"] == "implement"][-1]
+    assert "yardarm itself runs the project's checks" in build["prompt"]
+    assert "exit 3" in build["prompt"]
+
+
+def test_passing_checks_let_the_ticket_reach_review(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("test -f built.txt")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert len(ticket.checks) == 1
+    assert ticket.checks[0]["exit"] == 0
+    assert ticket.checks[0]["outcome"] == "passed"
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "running the project's checks: test -f built.txt" in log
+    assert "The project's checks passed (test -f built.txt" in log
+
+
+def test_no_check_command_runs_no_checks(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert ticket.checks == []
+    assert project.checks == ""
+    test = [c for c in script.calls() if c["stage"] == "test"][-1]
+    assert "YARDARM-CHECK: <one shell command" in test["prompt"]
+
+
+def test_the_first_check_command_an_agent_gives_is_kept(ws, engine, script):
+    script.add("implement",
+               {"final": "Built.\nYARDARM-CHECK: `test -f built.txt`\n"
+                         "YARDARM-RESULT: DONE", "write": {"built.txt": "b"}},
+               {"final": "YARDARM-CHECK: false\nYARDARM-RESULT: DONE"})
+    script.add("test",
+               {"final": "YARDARM-CHECK: exit 9\nYARDARM-RESULT: PASS"})
+    project = make(ws)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    assert project.check_command == "test -f built.txt"
+    assert project.check_from == first.id
+    assert [c["command"] for c in first.checks + second.checks] == \
+        ["test -f built.txt"] * 2
+    # The line is taken out of the comment, as YARDARM-RUN: is.
+    assert not any("YARDARM-CHECK" in c["text"] for c in first.comments)
+    with ws.lock:
+        reread = Project(project.path).load()
+    assert reread.check_command == "test -f built.txt"
+
+
+def test_the_owners_check_command_is_not_replaced(ws, engine, script):
+    script.add("implement",
+               {"final": "YARDARM-CHECK: false\nYARDARM-RESULT: DONE"})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert project.check_command == "" and project.checks == "true"
+    assert ticket.checks[0]["command"] == "true"
+    project.set_check_override("")
+    assert project.checks == ""
+
+
+def test_a_hanging_check_is_stopped_and_fails(ws, engine, script, settings):
+    settings.check_minutes = 0.02                     # 1.2 seconds
+    project = make(ws)
+    project.set_check_override("sleep 30")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    began = time.monotonic()
+    drive(engine, lambda: ticket.checks)
+    assert time.monotonic() - began < 20
+    assert ticket.column == model.IN_PROCESS
+    assert "`sleep 30` took too long and was stopped after" in \
+        _check_comment(ticket)
+    assert ticket.checks[0]["outcome"] == "failed"
+
+
+def test_stopping_a_ticket_stops_its_checks(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("sleep 30")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.TESTING)
+    engine.tick()
+    wait_for(lambda: any(t.checker is not None
+                         for t in list(engine.tasks.values())),
+             what="the checks to start")
+    task = engine.task_for(project, ticket.id)
+    assert "the project's checks are running" in task.what()
+    began = time.monotonic()
+    engine.pause_project(project, stop_running=True)
+    settle(engine)
+    assert time.monotonic() - began < 15
+    assert ticket.column == model.TESTING
+    assert ticket.checks == []
+    assert ticket.runs[-1]["outcome"] == "stopped"
+
+
+def test_side_by_side_testers_share_one_check(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    project = make(ws)
+    project.set_check_override("exit 1")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert len(ticket.checks) == 1
+    assert ticket.checks[0]["runs"] == "runs 3-5"
+    assert ticket.column == model.IN_PROCESS
+    assert "Tester 2 of 3 (criteria 3-4):" in _check_comment(ticket)
+
+
+def test_a_failing_tester_runs_no_checks(ws, engine, script):
+    script.add("test", {"final": "YARDARM-RESULT: FAIL: broken"})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.checks == []
+
+
+def test_a_build_with_no_result_line_is_tried_again(ws, engine, script):
+    script.add("implement", {"final": "I made some changes."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.runs[-1]["outcome"] == "failed"
+    assert "had no YARDARM-RESULT: line" in ticket.comments[-1]["text"]
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+
+@needs_git
+def test_the_re_test_before_merging_runs_the_checks(ws, engine, script,
+                                                    settings):
+    script.add("implement",
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"}})
+    project = git_project(ws, settings)
+    # Fails only once both tickets' work is in one tree.
+    project.set_check_override("! { test -f a.txt && test -f b.txt; }")
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    engine.move_ticket(project, second, model.DONE)
+    assert second.column == model.TESTING and second.land_on_pass
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.IN_PROCESS)
+    assert not second.land_on_pass
+    assert second.checks[-1]["after"] == "the re-test before merging"
+    assert second.checks[-1]["outcome"] == "failed"
+    assert "Nothing was merged" in _check_comment(second)
+    assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))

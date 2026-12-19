@@ -25,7 +25,8 @@ every running project's tickets are worked on, several at once:
    library missing, say) fails, naming what to install. A failure sends it
    back to be built again. With `fan_out` above 1, the criteria are shared
    out among that many testers working side by side (below, "Testers side
-   by side").
+   by side"). Once the tester passes it, yardarm runs the project's own
+   checks itself (below, "The project's checks").
 4. **Review.** Passing tickets wait for you. Only you move a ticket from
    Review to Done, unless you let a project approve its own (below,
    "Auto-approve").
@@ -466,6 +467,7 @@ nice = 10
 max_attempts = 3
 design_attempts = 3
 timeout_minutes = 60
+check_minutes = 15
 ticket_tokens = 0
 usd_per_million_input = 0
 usd_per_million_output = 0
@@ -500,6 +502,8 @@ opener =
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
+- `check_minutes`: how long the project's checks may take; longer, they are
+  stopped and fail.
 - `ticket_tokens`: the most tokens one ticket may use before it is held in
   Blocked; 0 for no cap (below, "Tokens").
 - `usd_per_million_input`, `usd_per_million_output`: a price to show
@@ -523,6 +527,34 @@ With git on, several runs on one project work on separate branches, so
 meet as a merge conflict when the second goes to Done. With `git = no` they
 share the workspace and can touch the same files at once; set
 `project_parallel` to 1 for such a project (Project → Parallel work).
+
+### The project's checks
+
+A tester's PASS is the agent's word. Before a ticket goes to Review, yardarm
+also runs the project's own checks -- its tests, and its linter and type
+checker where it has them -- itself, in the ticket's worktree, as it runs an
+agent: at low priority, under the process limits, and stopped after
+`check_minutes`. If they fail (exit with anything but 0, or take too long),
+the ticket goes back to In Process with the command and the last lines of
+its output as a comment, and it counts as a failed attempt. The re-test
+before merging runs them too.
+
+The command comes from, in order:
+
+1. **Your own** (Project → Check command), one shell command; join several
+   with `&&`, as in `.venv/bin/python -m pytest -q && .venv/bin/ruff
+   check .`. Blank hands the choice back.
+2. **The agent's**: builders and testers are asked to give one on a line of
+   its own, `YARDARM-CHECK: <command>`. yardarm keeps the first it is given
+   and is not talked out of it by a later one.
+
+A project with neither runs no checks, as before, and the ticket's page
+says so. Every check run is listed under Checks on the ticket's page: the
+command, its exit status, how long it took and what it followed; its whole
+output is in the ticket's runs folder (`NN-check.log`).
+
+A build whose answer has no `YARDARM-RESULT:` line is a failed run, tried
+again, never taken as done: the agent may have stopped half way.
 
 ### Testers side by side
 
