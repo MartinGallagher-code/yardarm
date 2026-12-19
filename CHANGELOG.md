@@ -25,6 +25,19 @@
   own (Project → Check command) or the first an agent gives on a
   `YARDARM-CHECK:` line; every check run is listed under Checks on the
   ticket's page. Before, a tester's PASS was taken on its word.
+- An agent for each stage. Project → Agent → By stage chooses the agent
+  for design, build or test on one project, and `use_design`,
+  `use_implement`, `use_test` and `use_review` in the settings for every
+  project, so the agent that judges a ticket need not be the one that built
+  it. Nothing changes until you choose one. Each run, and each line of the
+  ticket's history, names the agent.
+- The tester keeps to the tests. yardarm notes a ticket's files before a
+  test run (in a private git store, with or without git on) and compares
+  afterwards: a change outside `test_files` (`tests/`, `test_*.py`,
+  `*.spec.ts`, ...) is undone and sends the ticket back, naming the files;
+  a change to an existing test is named in the comment so a weakened test
+  is seen. Testers are told so. Before, a tester could change the program
+  it was judging.
 - A build answer with no `YARDARM-RESULT:` line is a failed run, tried
   again. Before, a clean exit without one was taken as DONE, though the
   agent may have stopped half way.

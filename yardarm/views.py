@@ -919,7 +919,8 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         outcome = run.get("outcome", "?")
         role = {"running": "busy", "done": "good", "passed": "good",
                 "complete": "good"}.get(outcome, "textdim")
-        if outcome in ("failed", "failed tests", "blocked", "short",
+        if outcome in ("failed", "failed tests", "changed the program",
+                       "blocked", "short",
                        "could not start"):
             role = "bad"
         used = Usage.from_dict(run.get("usage"))

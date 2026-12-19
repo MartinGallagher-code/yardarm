@@ -61,6 +61,10 @@ COMMENT_HINT = ("A comment joins the ticket's discussion. The agent reads the "
                 "discussion the next time it works on the ticket.")
 #: The shell a run command is given to.
 RUN_SHELL = "/bin/sh"
+#: The Agent dialog's last choice: an agent for each stage.
+BY_STAGE = "\0by stage"
+#: The stages that can have an agent of their own, in the dialog.
+AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_IMPLEMENT, model.STAGE_TEST)
 
 # ---------------------------------------------------------------------------
 # The menu bar
@@ -875,18 +879,23 @@ class App:
         self.say(f"{name} created. n adds a ticket, P plans tickets from the "
                  f"requirements, s starts processing.")
 
-    def _choose_agent(self, project: Optional[Project]) -> Optional[str]:
+    def _choose_agent(self, project: Optional[Project],
+                      by_stage: bool = False) -> Optional[str]:
         names = sorted(self.settings.profiles,
                        key=lambda n: (n != self.settings.agent, n))
         current = (project.agent or self.settings.agent) if project \
             else self.settings.agent
         labels = [name + ("  (the default)" if name == self.settings.agent
                           else "") for name in names]
+        if by_stage:
+            labels.append("By stage...")
         choice = dialogs.menu(self.stdscr, "Agent", labels,
                               text="Which agent works on this project?",
                               start=names.index(current)
                               if current in names else 0)
-        return None if choice is None else names[choice]
+        if choice is None:
+            return None
+        return BY_STAGE if choice == len(names) else names[choice]
 
     def a_requirements(self) -> None:
         project = self.project()
@@ -1115,14 +1124,64 @@ class App:
     def a_agent(self) -> None:
         project = self.project()
         assert project is not None
-        agent = self._choose_agent(project)
+        agent = self._choose_agent(project, by_stage=True)
         if agent is None:
+            return
+        if agent == BY_STAGE:
+            self._stage_agents(project)
             return
         with self.ws.lock:
             project.agent = "" if agent == self.settings.agent else agent
             project.save()
             project.log("", LOG_EVENT, f"Agent set to {agent}")
-        self.say(f"{project.name} now works with {agent}.")
+        own = sorted(stage for stage in project.stage_agents
+                     if stage in AGENT_STAGES)
+        self.say(f"{project.name} now works with {agent}"
+                 + (f", except where a stage has its own ({', '.join(own)})"
+                    if own else "") + ".")
+
+    def _stage_agents(self, project: Project) -> None:
+        """Choose an agent for each of a project's stages, until Esc."""
+        start = 0
+        while True:
+            with self.ws.lock:
+                rows = []
+                for stage in AGENT_STAGES:
+                    name = self.engine.agent_for(project, stage)
+                    own = project.stage_agents.get(stage)
+                    whose = ("this project's choice" if own else
+                             "the settings' use_" + stage
+                             if self.settings.stage_agents.get(stage) else
+                             "the project's agent")
+                    rows.append(f"{stage.capitalize():<10} {name}  ({whose})")
+            choice = dialogs.menu(
+                self.stdscr, f"Agent by stage {theme.glyph('dot')} "
+                f"{project.name}", rows,
+                text="Which stage? A stage of its own can be judged by an "
+                     "agent other than the one that built it.", start=start)
+            if choice is None:
+                return
+            start = choice
+            stage = AGENT_STAGES[choice]
+            names = sorted(self.settings.profiles)
+            current = project.stage_agents.get(stage, "")
+            labels = ["(no choice of its own)"] + names
+            picked = dialogs.menu(
+                self.stdscr, f"Agent for {stage}", labels,
+                text=f"Which agent does {stage} on {project.name}?",
+                start=labels.index(current) if current in names else 0)
+            if picked is None:
+                continue
+            with self.ws.lock:
+                if picked == 0:
+                    project.stage_agents.pop(stage, None)
+                else:
+                    project.stage_agents[stage] = names[picked - 1]
+                project.save()
+                name = self.engine.agent_for(project, stage)
+                project.log("", LOG_EVENT,
+                            f"Agent for {stage} set to {name}")
+            self.say(f"{project.name}: {stage} now runs with {name}.")
 
     def a_parallel(self) -> None:
         project = self.project()

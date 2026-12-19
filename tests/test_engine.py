@@ -1652,3 +1652,148 @@ def test_the_re_test_before_merging_runs_the_checks(ws, engine, script,
     assert second.checks[-1]["outcome"] == "failed"
     assert "Nothing was merged" in _check_comment(second)
     assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
+
+
+# ---------------------------------------------------------------------------
+# An agent for each stage, and the tester held to the tests (DB-021)
+# ---------------------------------------------------------------------------
+
+def _judge(settings) -> None:
+    settings.profiles["judge"] = stub_profile("judge")
+
+
+def _agents(ticket) -> dict:
+    return {run["stage"]: run["agent"] for run in ticket.runs}
+
+
+def test_a_stage_can_have_an_agent_of_its_own(ws, engine, script, settings):
+    _judge(settings)
+    project = make(ws)
+    project.stage_agents["test"] = "judge"
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert _agents(ticket) == {"design": "stub", "implement": "stub",
+                               "test": "judge"}
+    whys = [event.get("why") for event in ticket.history]
+    assert "implemented by stub" in whys
+    assert "passed testing by judge" in whys
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Testing started with judge" in log
+
+
+def test_the_settings_give_every_project_a_stage_agent(ws, engine, script,
+                                                       settings):
+    _judge(settings)
+    settings.profiles["other"] = stub_profile("other")
+    settings.stage_agents["design"] = "judge"
+    settings.stage_agents["test"] = "judge"
+    project = make(ws)
+    project.stage_agents["test"] = "other"       # the project's own wins
+    ticket = project.new_ticket("Add due dates")
+    assert engine.agent_for(project, "implement") == "stub"
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert _agents(ticket) == {"design": "judge", "implement": "stub",
+                               "test": "other"}
+    with ws.lock:
+        reread = Project(project.path).load()
+    assert reread.stage_agents == {"test": "other"}
+
+
+@needs_git
+def test_a_tester_that_changes_the_program_fails_and_is_undone(
+        ws, engine, script):
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "write": {"app.py": "print('built')\n",
+                                       "old.py": "x = 1\n"}})
+    script.add("test", {"final": "Fixed a bug on the way.\n"
+                                 "YARDARM-RESULT: PASS",
+                        "write": {"app.py": "print('fixed by the tester')\n",
+                                  "helper.py": "y = 2\n",
+                                  "tests/test_app.py": "def test(): pass\n"},
+                        "delete": ["old.py"]})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    text = next(c["text"] for c in reversed(ticket.comments)
+                if c["text"].startswith("Testing failed"))
+    assert "the tester changed files outside the tests" in text
+    assert "app.py (changed)" in text and "helper.py (added)" in text
+    assert "old.py (deleted)" in text
+    assert "tests/test_app.py" not in text.split(";")[0]
+    assert "put them back as the build left them" in text
+    folder = project.workspace_dir
+    assert open(os.path.join(folder, "app.py")).read() == "print('built')\n"
+    assert open(os.path.join(folder, "old.py")).read() == "x = 1\n"
+    assert not os.path.exists(os.path.join(folder, "helper.py"))
+    # A test it added is kept.
+    assert os.path.exists(os.path.join(folder, "tests", "test_app.py"))
+    test_run = [r for r in ticket.runs if r["stage"] == "test"][-1]
+    assert test_run["outcome"] == "changed the program"
+    assert sorted(test_run["changed"]["outside"]) == \
+        ["app.py", "helper.py", "old.py"]
+    assert ticket.checks == []                 # no checks on a broken rule
+
+
+@needs_git
+def test_a_changed_test_file_is_named_for_the_owner(ws, engine, script):
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "write": {"tests/test_app.py": "assert 1 == 2\n",
+                                       "app.py": "pass\n"}})
+    script.add("test", {"final": "All good.\nYARDARM-RESULT: PASS",
+                        "write": {"tests/test_app.py": "assert True\n",
+                                  "tests/test_more.py": "assert True\n",
+                                  ".coverage": "data",
+                                  "pkg/__pycache__/app.cpython.pyc": "x"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    text = ticket.comments[-1]["text"]
+    assert text.startswith("All good.")
+    assert "check that no test was weakened: tests/test_app.py (changed)" \
+        in text
+    assert "test_more" not in text and ".coverage" not in text
+    test_run = [r for r in ticket.runs if r["stage"] == "test"][-1]
+    assert test_run["changed"] == {"outside": [],
+                                   "tests_changed": ["tests/test_app.py"],
+                                   "tests_added": ["tests/test_more.py"]}
+
+
+@needs_git
+def test_which_files_are_tests_is_a_setting(ws, engine, script, settings):
+    settings.test_files = ("checks/",)
+    script.add("test", {"final": "YARDARM-RESULT: PASS",
+                        "write": {"tests/test_app.py": "x\n",
+                                  "checks/check_app.py": "x\n"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    text = ticket.comments[-1]["text"]
+    assert "tests/test_app.py (added)" in text
+    assert "check_app" not in text
+    test = [c for c in script.calls() if c["stage"] == "test"][-1]
+    assert "Change nothing but test files (checks/)" in test["prompt"]
+
+
+@needs_git
+def test_testers_side_by_side_are_held_to_the_tests(ws, engine, script,
+                                                     settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(2),
+                 {"final": "YARDARM-RESULT: PASS",
+                  "write": {"built.txt": "changed by a tester\n"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert "built.txt (changed)" in ticket.comments[-1]["text"]
+    assert open(os.path.join(project.workspace_dir, "built.txt")).read() \
+        == "built\n"

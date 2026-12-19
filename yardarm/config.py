@@ -19,7 +19,9 @@ import os
 import re
 import shlex
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Tuple
+
+from .guard import DEFAULT_TEST_FILES
 
 DEFAULT_ROOT = "~/yardarm-projects"
 #: Where the projects lived when yardarm was called dropbuild: used when it
@@ -57,6 +59,9 @@ DEFAULT_AGENT = "codex"
 #: The most parallel runs one ticket's stage may be fanned out into.
 MAX_FAN_OUT = 8
 
+#: The stages that can have an agent of their own (``use_<stage>``).
+STAGE_AGENT_KEYS = ("design", "implement", "test", "review")
+
 #: How an agent's output is read: plain text, or Claude Code's JSON events.
 OUTPUT_KINDS = ("text", "claude-stream-json")
 
@@ -74,6 +79,18 @@ git = yes
 ; Which agent does the work: codex (the default) or claude, or the name of an
 ; [agent:<name>] section of your own.  A project can choose its own.
 use = codex
+; An agent for one stage of every project, so that the agent that judges a
+; ticket need not be the one that built it: use_design, use_implement,
+; use_test, use_review.  Blank uses the project's agent.  A project can set
+; its own per stage (Project > Agent > By stage).
+use_design =
+use_implement =
+use_test =
+use_review =
+; Which files a tester may change: the tests.  A pattern ending in / is a
+; directory anywhere in the path; any other is matched against the file's
+; name.  A tester's change to any other file is undone and fails the ticket.
+test_files = tests/, test/, __tests__/, spec/, test_*.py, *_test.py, conftest.py, *_test.go, *.test.js, *.test.ts, *.spec.js, *.spec.ts, *_spec.rb
 ; How many agent runs may go at once, across every project.  Each run is
 ; many processes -- the agent, a shell per command, builds, installs, tests --
 ; so keep this small on a laptop.
@@ -207,6 +224,10 @@ class Settings:
     project_parallel: int = 1
     #: How many parallel runs one ticket's fanned-out stage may use.
     fan_out: int = 1
+    #: An agent for one stage of every project: stage -> profile name.
+    stage_agents: Dict[str, str] = field(default_factory=dict)
+    #: Which files a tester may change (see yardarm.guard.matches).
+    test_files: Tuple[str, ...] = DEFAULT_TEST_FILES
     max_processes: int = 300
     max_memory: int = 50
     nice: int = 10
@@ -374,6 +395,15 @@ def load() -> Settings:
     settings.max_parallel = _int(parser, "agent", "max_parallel", 2)
     settings.project_parallel = _int(parser, "agent", "project_parallel", 1)
     settings.fan_out = min(MAX_FAN_OUT, _int(parser, "agent", "fan_out", 1))
+    for stage in STAGE_AGENT_KEYS:
+        name = parser.get("agent", f"use_{stage}", fallback="").strip()
+        if name:
+            settings.stage_agents[stage] = name
+    files = parser.get("agent", "test_files", fallback="")
+    patterns = tuple(p.strip() for p in files.replace("\n", ",").split(",")
+                     if p.strip())
+    if patterns:
+        settings.test_files = patterns
     settings.max_processes = _int(parser, "agent", "max_processes", 300,
                                   low=0)
     settings.nice = min(19, _int(parser, "agent", "nice", 10, low=0))

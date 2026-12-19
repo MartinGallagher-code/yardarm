@@ -135,6 +135,8 @@ class Project:
         #: How many parallel runs one ticket's stage may use; 0 for the
         #: default.
         self.fan_out = 0
+        #: An agent for one stage of this project: stage -> profile name.
+        self.stage_agents: Dict[str, str] = {}
         #: Tokens used by runs that belong to no ticket: planning, motifs.
         self.other_usage: Dict[str, Any] = {}
         #: How a person starts the project, as the agent last said it: a
@@ -239,6 +241,9 @@ class Project:
         except (TypeError, ValueError):
             self.parallel = 0
             self.fan_out = 0
+        agents = data.get("stage_agents")
+        self.stage_agents = {str(k): str(v) for k, v in agents.items()
+                             if v} if isinstance(agents, dict) else {}
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
         self.run_override = str(data.get("run_override") or "")
@@ -301,6 +306,7 @@ class Project:
             "agent": self.agent,
             "parallel": self.parallel,
             "fan_out": self.fan_out,
+            "stage_agents": dict(self.stage_agents),
             "other_usage": self.other_usage,
             "run_command": self.run_command,
             "run_from": self.run_from,

@@ -126,8 +126,8 @@ running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
 (`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
-its agent, how many of its tickets run at once and how many testers check
-each one, and let it **approve its
+its agent (or one for each stage), how many of its tickets run at once and
+how many testers check each one, and let it **approve its
 own tickets** (Project → Auto-approve tickets).
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
@@ -426,6 +426,34 @@ install. Install it yourself (in the ticket's worktree, or the workspace),
 or let codex's writing runs reach the network with `network_access = true`
 under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 
+### An agent for each stage
+
+A project works with one agent unless you say otherwise, but the agent that
+judges a ticket need not be the one that built it. Project → Agent → By
+stage chooses an agent for design, build (implement) or test on that
+project alone; `use_design`, `use_implement`, `use_test` and `use_review`
+in the settings do it for every project. A stage runs with the project's
+own choice for it, else the settings', else the project's agent. Every run
+in a ticket's history names its agent, and the history's lines say which
+agent built it and which tested it.
+
+### The tester keeps to the tests
+
+A tester may add and fix tests, never the program: a tester that changes
+the code it is judging can make anything pass. Before a test run yardarm
+notes the state of the ticket's files (in a git store of its own, whether
+or not the project uses git, and leaving the project's repository alone);
+afterwards it looks at what changed. A change outside the test files --
+`test_files` in the settings: `tests/`, `test_*.py`, `*.spec.ts` and the
+like -- is undone, and the ticket goes back to In Process with the files
+named. A change to a test file that was already there is named in the
+ticket's comment, so that you see any test that was weakened; new test
+files are fine. What git does not see (files the project ignores, `.venv`,
+`node_modules`, coverage data, caches) is not counted. Without git
+installed, the tester's changes are not checked, and the log says so.
+
+### What the agent answers
+
 The agent reports how a build or test went on a line of its own:
 `YARDARM-RESULT: DONE`, `BLOCKED: <why>`, `PASS` or `FAIL: <why>`, and how
 the project is started on another: `YARDARM-RUN: <command>`. A design
@@ -458,6 +486,11 @@ git = yes
 
 [agent]
 use = codex
+use_design =
+use_implement =
+use_test =
+use_review =
+test_files = tests/, test/, __tests__/, spec/, test_*.py, *_test.py, conftest.py, *_test.go, *.test.js, *.test.ts, *.spec.js, *.spec.ts, *_spec.rb
 max_parallel = 2
 project_parallel = 1
 fan_out = 1
@@ -485,6 +518,12 @@ opener =
 ```
 
 - `use`: the default agent. A project can choose its own.
+- `use_design`, `use_implement`, `use_test`, `use_review`: an agent for one
+  stage of every project; blank uses the project's agent (above, "An agent
+  for each stage").
+- `test_files`: which files a tester may change. A pattern ending in `/` is
+  a directory anywhere in the path; any other is matched against the
+  file's name (above, "The tester keeps to the tests").
 - `max_parallel`: agent runs at once, across every project. Each run is
   many processes, so keep it small on a laptop. Every tester of a ticket
   tested side by side counts as a run.

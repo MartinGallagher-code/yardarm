@@ -118,7 +118,10 @@ SECTIONS = (
                     "several testers side by side with fan_out above 1; "
                     "then yardarm runs the project's own checks (Project > "
                     "Check command). A failure sends it back to In "
-                    "Process."),
+                    "Process, and so does a tester's change to anything "
+                    "but the tests (test_files), which is undone. Project "
+                    "> Agent > By stage gives testing an agent of its "
+                    "own."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment. Or it "
                     "waits for the tickets it depends on, and goes back by "

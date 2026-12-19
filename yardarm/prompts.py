@@ -40,9 +40,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import model
+from .guard import DEFAULT_TEST_FILES
 from .model import DESIGN_FIELDS, Ticket
 from .util import stamp
 
@@ -347,9 +348,17 @@ def _share(ticket: Ticket, share: Share) -> str:
             "document's list. The other testers check the rest.\n" + listed)
 
 
+def _test_files_only(test_files: Sequence[str]) -> str:
+    return ("- Change nothing but test files ("
+            + ", ".join(test_files) + "). yardarm undoes a tester's change to "
+            "any other file, and the ticket fails; a change to a test that "
+            "was already there is shown to the project owner.\n")
+
+
 def test_prompt(name: str, requirements: str, ticket: Ticket,
                 others: List[Ticket], share: Optional[Share] = None,
-                check: str = "") -> str:
+                check: str = "",
+                test_files: Sequence[str] = DEFAULT_TEST_FILES) -> str:
     """Ask for the ticket to be tested: every acceptance criterion, or with
     ``share`` only this tester's part of them, others testing beside it."""
     if share is None:
@@ -363,7 +372,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
                 "and run the program with it.\n"
                 "- You may add or fix tests. Do not implement missing "
                 "behaviour yourself: report it, so the ticket goes back to be "
-                "built.")
+                "built.\n" + _test_files_only(test_files).rstrip("\n"))
         answer = "List each acceptance criterion"
     else:
         part = share[0]
@@ -382,7 +391,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
                 "and try again.\n"
                 "- You may add or fix tests. Do not implement missing "
                 "behaviour yourself: report it, so the ticket goes back to be "
-                "built.\n"
+                "built.\n" + _test_files_only(test_files) +
                 "- The other testers work in this directory at the same time. "
                 "Do not change or delete the files the build made, or a test "
                 "another tester may be running. Put any test you add in a new "

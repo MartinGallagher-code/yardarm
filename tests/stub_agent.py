@@ -92,9 +92,12 @@ def main() -> int:
     if answer.get("sleep"):
         time.sleep(float(answer["sleep"]))
     for name, content in answer.get("write", {}).items():
-        with open(os.path.join(os.getcwd(), name), "w",
-                  encoding="utf-8") as handle:
+        path = os.path.join(os.getcwd(), name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
             handle.write(content)
+    for name in answer.get("delete", []):
+        os.remove(os.path.join(os.getcwd(), name))
     final = answer.get("final", "")
     if final and not answer.get("no_file"):
         with open(last_message, "w", encoding="utf-8") as handle:

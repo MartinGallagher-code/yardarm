@@ -248,6 +248,34 @@ def test_agent_and_parallel(app, monkeypatch, settings):
     assert project.fan_out == 8
 
 
+def test_an_agent_for_each_stage(app, monkeypatch, settings):
+    settings.profiles["zzz"] = settings.profiles["stub"]
+    project = project_with_board(app)
+    # By stage... is the last choice; then test, then zzz; Esc, Esc.
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 4, None])
+    app.act("agent")
+    assert project.stage_agents == {"test": "zzz"}
+    assert "test now runs with" in app.message
+    stages = scripted.seen[1][2]
+    assert stages[2].startswith("Test") and "the project's agent" in stages[2]
+    assert "(no choice of its own)" in scripted.seen[2][2][0]
+    # The list now says the project chose it; the no-choice entry clears it.
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 0, None])
+    app.act("agent")
+    assert "this project's choice" in scripted.seen[1][2][2]
+    assert project.stage_agents == {}
+    # A stage of the settings' is named as such.
+    settings.stage_agents["design"] = "zzz"
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, None])
+    app.act("agent")
+    assert "the settings' use_design" in scripted.seen[1][2][0]
+    # Choosing the project's agent says which stages keep their own.
+    project.stage_agents["test"] = "zzz"
+    ScriptedDialogs(monkeypatch, menu=[0])
+    app.act("agent")
+    assert "except where a stage has its own (test)" in app.message
+
+
 def test_auto_approve_asks_before_it_goes_on(app, monkeypatch, settings):
     project = project_with_board(app)
     scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])

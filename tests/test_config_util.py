@@ -82,6 +82,22 @@ def test_testers_a_ticket_are_read_and_kept_in_bounds():
         assert config.load().fan_out == kept
 
 
+def test_stage_agents_and_test_files_are_read():
+    config.ensure_config()
+    settings = config.load()
+    assert settings.stage_agents == {}
+    assert "tests/" in settings.test_files and "*.spec.ts" in \
+        settings.test_files
+    assert config.save_value("agent", "use_test", "claude")
+    assert config.save_value("agent", "use_review", " ")
+    assert config.save_value("agent", "test_files", "checks/, *_check.py,")
+    settings = config.load()
+    assert settings.stage_agents == {"test": "claude"}
+    assert settings.test_files == ("checks/", "*_check.py")
+    assert config.save_value("agent", "test_files", "")
+    assert "tests/" in config.load().test_files
+
+
 def test_save_value_without_a_file(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "ensure_config",
                         lambda: str(tmp_path / "missing" / "config.ini"))

@@ -63,7 +63,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import branches, manual, model, procs, prompts
+from . import branches, guard, manual, model, procs, prompts
 from .agent import AgentRun, RunResult
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -197,6 +197,10 @@ class Task:
     #: (so that stopping the task stops it), then how it went.
     checker: Optional[AgentRun] = None
     check: Optional[CheckRun] = None
+    #: A test stage's files as they were before it ran, then what the
+    #: testers changed (yardarm.guard).
+    snapshot: Optional[guard.Snapshot] = None
+    changes: Optional[guard.Changes] = None
 
     @property
     def size(self) -> int:
@@ -436,6 +440,14 @@ class Engine:
         """How many of a project's tickets may be worked on at once."""
         return project.parallel or self.settings.project_parallel
 
+    def agent_for(self, project: Project, stage: str) -> str:
+        """The agent a ticket's stage runs with: the project's own for that
+        stage, else the settings' for that stage, else the project's agent,
+        else the settings' default."""
+        name = project.stage_agents.get(stage) \
+            or self.settings.stage_agents.get(stage) or project.agent
+        return self.settings.profile(name).name
+
     def fan_out_for(self, project: Project) -> int:
         """How many runs side by side one ticket's stage may use."""
         return max(1, min(MAX_FAN_OUT,
@@ -640,7 +652,8 @@ class Engine:
         if stage == model.STAGE_TEST:
             return prompts.test_prompt(project.name, requirements, ticket,
                                        others, share=share,
-                                       check=project.checks)
+                                       check=project.checks,
+                                       test_files=self.settings.test_files)
         return prompts.design_prompt(project.name, requirements, ticket,
                                      others)
 
@@ -675,7 +688,9 @@ class Engine:
         if writes and ticket is not None:
             cwd, own_branch = self._worktree(
                 project, ticket, sync=stage == model.STAGE_IMPLEMENT)
-        profile = self.settings.profile(project.agent)
+        profile = self.settings.profile(
+            self.agent_for(project, stage) if ticket is not None
+            else project.agent)
         shares = self._shares(project, ticket, stage, room)
         now = time.time()
         if ticket is not None and stage == model.STAGE_IMPLEMENT and \
@@ -778,6 +793,8 @@ class Engine:
 
     def _execute(self, task: Task) -> None:
         """A stage's thread: run it, then settle the result under the lock."""
+        if task.stage == model.STAGE_TEST and task.ticket_id:
+            self._take_snapshot(task)
         if task.parts:
             self._run_parts(task)
             result = RunResult()              # each part keeps its own
@@ -787,6 +804,13 @@ class Engine:
                 result = task.run.run()
             except Exception as exc:          # the runner itself broke
                 result = RunResult(error=f"run failed: {exc!r}")
+        if task.snapshot is not None:
+            if task.discard:
+                task.snapshot.close()
+            else:
+                task.changes = guard.check_tester(task.snapshot,
+                                                  self.settings.test_files)
+            task.snapshot = None
         if task.stage == model.STAGE_TEST and task.ticket_id:
             try:
                 self._run_checks(task, result)
@@ -812,6 +836,22 @@ class Engine:
                                  f"After the run: {exc!r}")
         self.wake()
 
+    def _take_snapshot(self, task: Task) -> None:
+        """Before a code ticket's test, note its files, so that what the
+        testers change can be told apart afterwards.  Not under the lock."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if ticket is None or ticket.is_docs or task.discard:
+                return
+            directory = task.cwd or project.workspace_dir
+        try:
+            task.snapshot = guard.Snapshot(directory).take()
+        except guard.GuardError as exc:
+            with self.lock:
+                project.log(task.ticket_id, LOG_ERROR,
+                            f"The tester's changes cannot be checked: {exc}")
+
     def _run_checks(self, task: Task, result: RunResult) -> None:
         """Once every tester has passed a code ticket, run the project's own
         checks in its worktree, as an agent is run: at low priority, under
@@ -819,7 +859,8 @@ class Engine:
         project = task.project
         with self.lock:
             ticket = project.tickets.get(task.ticket_id)
-            if ticket is None or ticket.is_docs or task.discard:
+            if ticket is None or ticket.is_docs or task.discard \
+                    or (task.changes is not None and task.changes.outside):
                 return
             results = [p.result for p in task.parts] if task.parts \
                 else [result]
@@ -1135,7 +1176,7 @@ class Engine:
                 project.comment(ticket, model.AUTHOR_AGENT, summary,
                                 stage=task.stage)
             project.move(ticket, model.TESTING, model.AUTHOR_SYSTEM,
-                         "implemented")
+                         f"implemented by {task.agent}")
             return
         # No DONE, not even after a clean exit, is a failed run: the agent
         # may have stopped half way.
@@ -1165,6 +1206,13 @@ class Engine:
                 verdict = "FAIL"
                 detail = ("the reviewer passed it, but the manual's check "
                           "does not: " + "; ".join(problems[:12]))
+        summary = self._note_changes(project, ticket, task, summary)
+        if task.changes is not None and task.changes.outside:
+            self._close_run(ticket, task.number, "changed the program")
+            self._tester_overstepped(project, ticket, task,
+                                     detail if verdict == "FAIL" else "",
+                                     summary)
+            return None
         if verdict == "PASS" and result.exit_code in (0, None):
             self._close_run(ticket, task.number, "passed")
             if self._checks_failed(project, ticket, task, summary):
@@ -1205,7 +1253,7 @@ class Engine:
                 return None
         ticket.land_on_pass = False
         project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
-                     "passed testing")
+                     f"passed testing by {task.agent}")
         if not self.settings.git or task.own_branch:
             return None
         directory = project.workspace_dir
@@ -1238,7 +1286,7 @@ class Engine:
                          f"{plural(ticket.attempts, 'time')}")
             return
         project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                     "failed testing")
+                     f"failed testing by {task.agent}")
 
     def _settle_parts(self, project: Project, ticket: Ticket, task: Task
                       ) -> Optional[Callable[[], None]]:
@@ -1296,23 +1344,81 @@ class Engine:
                         "Testing stopped before every tester finished: "
                         + ", ".join(stopped))
             return None
+        notes = self._note_changes(project, ticket, task, "")
+        if task.changes is not None and task.changes.outside:
+            self._tester_overstepped(
+                project, ticket, task,
+                "; ".join(f"{who}: {what or 'no detail given'}"
+                          for who, what, _ in failed),
+                "\n\n".join([f"{who}:\n{text}" for who, _, text in failed
+                             if text] + ([notes] if notes else [])))
+            return None
         if failed:
             detail = "; ".join(f"{who}: {what or 'no detail given'}"
                                for who, what, _ in failed)
             if broken:
                 detail += "; and " + "; ".join(broken)
-            summary = "\n\n".join(f"{who}:\n{text}"
-                                   for who, _, text in failed if text)
+            summary = "\n\n".join([f"{who}:\n{text}" for who, _, text
+                                    in failed if text]
+                                   + ([notes] if notes else []))
             self._test_failed(project, ticket, task, detail, summary)
             return None
         if broken:
             self._fail(project, ticket, task, "; ".join(broken))
             return None
-        summary = "\n\n".join(f"{who}:\n{text}" if text else
-                               f"{who}: passed" for who, text in passed)
+        summary = "\n\n".join([f"{who}:\n{text}" if text else
+                                f"{who}: passed" for who, text in passed]
+                               + ([notes] if notes else []))
         if self._checks_failed(project, ticket, task, summary):
             return None
         return self._test_passed(project, ticket, task, summary)
+
+    def _note_changes(self, project: Project, ticket: Ticket, task: Task,
+                      summary: str) -> str:
+        """Keep what the testers changed on their runs, and add to
+        ``summary`` the test files that were there before and changed, so
+        that a weakened test is seen."""
+        changes = task.changes
+        if changes is None:
+            return summary
+        kept = guard.summary(changes)
+        numbers = [p.number for p in task.parts] or [task.number]
+        for run in ticket.runs:
+            if run.get("n") in numbers and any(kept.values()):
+                run["changed"] = kept
+        if changes.error:
+            project.log(ticket.id, LOG_ERROR,
+                        f"The tester's changes could not be checked: "
+                        f"{changes.error}")
+        if not changes.tests_changed:
+            return summary
+        note = ("The tester changed test files that were already there; "
+                "check that no test was weakened: "
+                + guard.Changes.describe(changes.tests_changed) + ".")
+        return f"{summary}\n\n{note}" if summary else note
+
+    def _tester_overstepped(self, project: Project, ticket: Ticket,
+                            task: Task, failed: str, summary: str) -> None:
+        """The testers changed files outside the tests: undone, and the
+        ticket back to be built."""
+        changes = task.changes
+        assert changes is not None
+        what = ("yardarm put them back as the build left them"
+                if changes.undone else
+                f"they could not be put back ({changes.error}), so look at "
+                f"the ticket's folder")
+        detail = (f"the tester changed files outside the tests, which a "
+                  f"tester may not do: "
+                  f"{guard.Changes.describe(changes.outside)}; {what}")
+        if failed:
+            detail += f". It also reported: {failed}"
+        project.log(ticket.id, LOG_ERROR,
+                    f"The tester changed {plural(len(changes.outside), 'file')}"
+                    f" outside the tests"
+                    + ("; undone" if changes.undone else ""))
+        self._test_failed(project, ticket, task, detail, summary,
+                          heading="Testing failed",
+                          author=model.AUTHOR_SYSTEM)
 
     def _checks_failed(self, project: Project, ticket: Ticket, task: Task,
                        summary: str) -> bool:
