@@ -757,6 +757,9 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
     ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
     assert ticket.is_docs and "first edition" in ticket.title
     assert cover.is_docs and cover.title.startswith("Manual: draw the cover")
+    # One run writes it, as a follow-up docs ticket is written (the whole
+    # manual's three steps are below).
+    ticket.whole_manual = False
     with ws.lock:
         project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
     # The first go leaves the manual short of its check: back it comes.
@@ -780,6 +783,7 @@ def test_a_manual_that_says_what_the_program_does_not_goes_back(
     from test_manual import good_files
     project = _manual_project(ws, engine, settings)
     ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    ticket.whole_manual = False                  # one writer, as before
     with ws.lock:
         project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
     wrong = dict(good_files())
@@ -794,6 +798,113 @@ def test_a_manual_that_says_what_the_program_does_not_goes_back(
     assert "the reviewer passed it, but the manual's check does not" in text
     assert "`todo add milk --colour red` uses --colour, which `" in text
     drive(engine, lambda: ticket.column == model.REVIEW)
+
+
+def _whole_manual(ws, engine, settings):
+    project = _manual_project(ws, engine, settings)
+    ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    with ws.lock:
+        project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
+    assert ticket.whole_manual
+    return project, ticket
+
+
+def test_a_whole_manual_is_outlined_written_side_by_side_then_edited(
+        ws, engine, script, settings):
+    """DB-026: an outline, a writer for each chapter side by side, one
+    editor, then the review as ever; review feedback goes to the editor."""
+    from yardarm import manual
+    settings.fan_out = 3
+    settings.max_parallel = 3
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.add("test", {"final": "The glossary misses 'list'.\n"
+                                 "YARDARM-RESULT: FAIL: the glossary misses "
+                                 "'list'"})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [c["stage"] for c in script.calls()]
+    assert stages == ["outline", "chapter", "chapter", "chapter", "edit",
+                      "test", "edit", "test"]
+    calls = script.calls()
+    assert calls[0]["argv"] == ["--read-only"]
+    assert "plan the whole book" in calls[0]["prompt"]
+    # Each writer has its own chapter, and the whole outline.
+    writers = [c["prompt"] for c in calls if c["stage"] == "chapter"]
+    for name in ("01-first-steps", "02-commands", "03-glossary"):
+        mine = [p for p in writers if f"Write `manual/chapters/{name}.md`"
+                in p]
+        assert len(mine) == 1
+        assert f"chapters/{name}.md: " in mine[0] and "<- yours" in mine[0]
+        assert "Ann keeps her shopping in todo." in mine[0]
+    assert all(c["argv"] == ["--write"] for c in calls
+               if c["stage"] in ("chapter", "edit"))
+    # yardarm listed the outline in book.json.
+    book = manual.load_book(project.manual_dir)
+    assert [p["chapters"] for p in book["parts"]] == [
+        ["chapters/01-first-steps.md"],
+        ["chapters/02-commands.md", "chapters/03-glossary.md"]]
+    assert ticket.chapters_done == [c["file"] for c in
+                                    model.outline_chapters(ticket.outline)]
+    writing = [r for r in ticket.runs if r["stage"] == "chapter"]
+    assert [r["part"] for r in writing] == [1, 2, 3]
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Writing chapters started with stub (runs 2-4, 3 writers side " \
+        "by side)" in log
+    assert "3 chapters written: " in log and "; the editor is next" in log
+    # The second editor read the review's feedback; the outline stood.
+    edits = [c["prompt"] for c in calls if c["stage"] == "edit"]
+    assert "Make it one book" in edits[0]
+    assert "the glossary misses 'list'" in edits[1]
+    assert [h["why"] for h in ticket.history
+            if h.get("to") == model.TESTING][-1] == "edited by stub"
+    assert "Outline: 3 chapters in 2 parts." in ticket.comments[0]["text"]
+
+
+def test_a_failing_chapter_is_written_again_alone(ws, engine, script,
+                                                  settings):
+    settings.fan_out = 3
+    settings.max_parallel = 3
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.match("chapter", "Write `manual/chapters/02-commands.md`",
+                 {"final": "I lost my place.", "exit": 1})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    writers = [c["prompt"] for c in script.calls() if c["stage"] == "chapter"]
+    assert len(writers) == 3 + 1 + 1            # max_attempts is 3
+    assert all("chapters/02-commands.md`, whole" in p for p in writers[3:])
+    assert ticket.chapters_done == ["chapters/01-first-steps.md",
+                                    "chapters/03-glossary.md"]
+    failed = [c["text"] for c in ticket.comments if "failed" in c["text"]]
+    assert "chapters/02-commands.md (run 3): " in failed[0]
+    assert "only that chapter is written again" in failed[0]
+
+
+def test_one_writer_at_a_time_and_follow_ups_stay_one_run(ws, engine, script,
+                                                          settings):
+    project, ticket = _whole_manual(ws, engine, settings)    # fan_out 1
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [c["stage"] for c in script.calls()]
+    assert stages == ["outline", "chapter", "chapter", "chapter", "edit",
+                      "test"]
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "1 chapter written: chapters/01-first-steps.md; 2 to go" in log
+    again = engine.refresh_manual(project)
+    assert again.whole_manual
+    small = project.new_ticket("Manual: cover dates", kind=model.KIND_DOCS)
+    assert not small.whole_manual
+    assert Engine.stage_for(small) == model.STAGE_IMPLEMENT
+
+
+def test_an_outline_with_no_chapters_fails_the_run(ws, engine, script,
+                                                   settings):
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.add("outline", "A book about todo.")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.outline == {}
+    assert "the answer held no outline" in ticket.comments[-1]["text"]
+    assert Engine.stage_for(ticket) == model.STAGE_OUTLINE
 
 
 @needs_git

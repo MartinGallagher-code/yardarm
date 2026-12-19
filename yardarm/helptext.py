@@ -160,5 +160,9 @@ SECTIONS = (
         ("Docs tickets", "Marked 'manual' on the board. Each merged code "
                          "ticket leaves one behind to bring the manual up "
                          "to date; they skip the design."),
+        ("Whole manual", "The first edition and Update it all: an outline, "
+                         "then a writer for each chapter (up to fan_out side "
+                         "by side; a failed chapter is written again alone), "
+                         "then one editor, then the review."),
     )),
 )

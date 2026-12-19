@@ -2,6 +2,18 @@
 
 ## 0.10.0 — 2026-12-19
 
+- The whole manual is written in three steps. A first edition, or Update
+  it all against the code, starts with a read-only outline (the parts,
+  each chapter's file, title, id and what it covers, and the Guide's
+  worked story), kept on the ticket and listed in `book.json`; then a
+  writer for each chapter, up to `fan_out` side by side, each told to
+  write only its own; then one editor over the whole book. The review and
+  the checks follow as before, and what they send back goes to the
+  editor. A failed writer fails the step and only its chapter is written
+  again. The ticket's page shows the outline and which chapters are
+  written. A follow-up docs ticket is still one run. Before, a whole
+  manual was one agent run, and a long book's later chapters came out
+  thin.
 - The manual's commands are tried on the program. Every flag in a
   `bash`, `sh` or `console` block that runs the program (by
   `software.command` or the software's name in `book.json`, or by the run

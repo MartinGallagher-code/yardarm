@@ -204,3 +204,18 @@ def test_a_cover_that_reaches_outside_itself_is_refused(tmp_path):
     assert "holds a <script>" in problems
     path, _ = manual.build_html(directory, str(tmp_path / "out.html"))
     assert "<script>" not in open(path, encoding="utf-8").read()
+
+
+def test_an_outline_is_listed_in_the_book(tmp_path):
+    """DB-026: yardarm lists a whole manual's outline in book.json."""
+    directory = str(tmp_path / "manual")
+    manual.create(directory, "Todo", "Martin", manual.MOTIFS[0])
+    manual.apply_outline(directory, {"story": "", "parts": [
+        {"title": "Using It", "file": "parts/1-using-it.md", "chapters": [
+            {"file": "chapters/01-a.md"}, {"file": "chapters/02-b.md"}]}]})
+    book = manual.load_book(directory)
+    assert book["front"] == ["chapters/00-preface.md"]
+    assert book["parts"] == [{"file": "parts/1-using-it.md", "chapters": [
+        "chapters/01-a.md", "chapters/02-b.md"]}]
+    with open(os.path.join(directory, "parts", "1-using-it.md")) as handle:
+        assert handle.read() == "# Using It {.part}\n"

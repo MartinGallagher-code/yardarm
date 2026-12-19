@@ -89,3 +89,24 @@ def test_keys_and_slugs():
     assert model.project_key("!!!") == "DB"
     assert model.slugify("My Great App!") == "my-great-app"
     assert model.slugify("   ") == "project"
+
+
+def test_a_whole_manual_ticket_keeps_its_outline():
+    """DB-026."""
+    outline = {"story": "s", "parts": [{"title": "P", "file": "parts/1.md",
+                                        "chapters": [{"file": "chapters/1.md",
+                                                      "title": "One"},
+                                                     {"file": "chapters/2.md",
+                                                      "title": "Two"}]}]}
+    ticket = model.Ticket(id="TA-001", title="Manual", kind=model.KIND_DOCS,
+                          whole_manual=True, outline=outline,
+                          chapters_done=["chapters/1.md"])
+    again = model.Ticket.from_dict(ticket.to_dict())
+    assert again.whole_manual and again.outline == outline
+    assert model.chapters_to_write(again) == [2]
+    assert [c["title"] for c in model.outline_chapters(outline)] == \
+        ["One", "Two"]
+    old = model.Ticket.from_dict({"id": "TA-002", "title": "x",
+                                  "outline": "nonsense"})
+    assert not old.whole_manual and old.outline == {} and \
+        model.chapters_to_write(old) == []

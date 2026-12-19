@@ -409,7 +409,8 @@ class ProjectsView(View):
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
                model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
                model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start",
-               model.STAGE_QUESTIONS: "ask"}
+               model.STAGE_QUESTIONS: "ask", model.STAGE_OUTLINE: "outline",
+               model.STAGE_CHAPTER: "write", model.STAGE_EDIT: "edit"}
 
 
 class BoardView(View):
@@ -933,6 +934,28 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                             (f"{where}  " if where else "", "panelbright")])
             if finding.get("focus"):
                 doc.para(f"({finding['focus']})", "textdim", 4)
+
+    if ticket.whole_manual:
+        chapters = model.outline_chapters(ticket.outline)
+        done = set(ticket.chapters_done)
+        doc.heading(f"Outline ({len(done & {c['file'] for c in chapters})} "
+                    f"of {plural(len(chapters), 'chapter')} written)"
+                    if chapters else "Outline")
+        if not chapters:
+            doc.para("Not outlined yet: the first step plans the book, then "
+                     "a writer for each chapter writes it and an editor "
+                     "makes it one book.", "textdim")
+        if ticket.outline.get("story"):
+            doc.para(f"Worked story: {ticket.outline['story']}", "text", 2)
+        for part in ticket.outline.get("parts") or []:
+            doc.para(str(part.get("title", "")), "subheading", 2)
+            for chapter in part.get("chapters") or []:
+                mark = theme.glyph("check") if chapter["file"] in done \
+                    else theme.glyph("dot")
+                doc.para(f"{chapter.get('title', '')}  ({chapter['file']})",
+                         "text", 6,
+                         first=[(f"    {mark} ", "good" if chapter["file"]
+                                 in done else "label")])
 
     if not ticket.is_docs:
         doc.heading(f"Checks ({len(ticket.checks)})")

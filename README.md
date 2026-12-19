@@ -412,13 +412,36 @@ page. The check holds the cover to that contract: every slot the build
 needs and none it does not fill, braces that balance, nothing that writes
 files or runs commands, and an SVG with no script and no outside links.
 
+**The whole manual** -- the first edition, and **Update it all against
+the code** -- is written in three steps rather than by one agent run, so
+that a long book's later chapters are written as carefully as its first:
+
+1. **Outline.** An editor run reads the code (and the chapters there are)
+   and plans the book: its parts, each chapter's file, title, id and what
+   it covers, and the Guide's worked story. It changes nothing; yardarm
+   keeps the outline on the ticket (shown on its page) and lists it in
+   `book.json`.
+2. **Chapters.** A writer for each chapter, each given the rules, the
+   outline and its own chapter, and told to change no other file: as many
+   side by side as `fan_out` and `max_parallel` allow, the rest in later
+   rounds. A writer that fails fails the step, as any run does; the
+   chapters written are kept and only the failed ones are written again.
+3. **Editor.** One run with the whole book makes it read as one: the
+   worked story carried from chapter to chapter, one word for one thing,
+   links that land, index marks spelled alike, nothing said twice.
+
+Then the reviewer and the checks below gate it as they gate any docs
+ticket; what the review sends back goes to the editor, the outline and
+chapters standing. Each step runs with the agent chosen for building.
+
 **Docs tickets** keep the manual current. They skip the design stage: the
 agent writes, a reviewer checks the manual against the code, and the
 manual's own check must pass before the ticket goes to Review, and so must
 what it shows of the program (below). Every code
 ticket merged at Done leaves a docs ticket behind it; merges collect in one
-docs ticket while it waits in the Backlog. **Update it all against the
-code** adds a ticket for a full pass.
+docs ticket while it waits in the Backlog, and each is written in one run.
+**Update it all against the code** adds a ticket for a full pass, in the
+three steps above.
 
 **Build the book** makes `build/<project>-manual.html`: the title page, the
 copyright page (the edition, © year and author, the Creative Commons

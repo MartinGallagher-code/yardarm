@@ -164,6 +164,51 @@ def test_the_questions_prompt_and_its_answer():
     assert parsed[1] == {"question": "Q0? more", "why": "Because."}
 
 
+def test_a_whole_manual_is_planned_written_and_edited_from_an_outline():
+    """DB-026."""
+    t = ticket(id="TA-009", title="Manual: write the first edition",
+               kind=model.KIND_DOCS)
+    answer = json.dumps({"story": "Ann  plans a trip.", "parts": [
+        {"title": "Getting Started", "chapters": [
+            {"file": "chapters/01-first.md", "title": "First  Steps",
+             "covers": "Installing."},
+            {"file": "chapters/00-preface.md", "title": "Preface"},
+            {"file": "../etc/passwd", "title": "Bad"},
+            {"file": "chapters/01-first.md", "title": "Again"}]},
+        {"title": "Empty", "chapters": []},
+        {"title": "Reference", "file": "parts/3-reference.md", "chapters": [
+            {"file": "chapters/02-commands.md", "title": "Commands",
+             "id": "The Commands"}]}]})
+    outline = prompts.parse_outline("Here it is.\n" + answer)
+    assert outline == {"story": "Ann plans a trip.", "parts": [
+        {"title": "Getting Started", "file": "parts/1-getting-started.md",
+         "chapters": [{"file": "chapters/01-first.md", "title": "First Steps",
+                       "id": "first-steps", "covers": "Installing."}]},
+        {"title": "Reference", "file": "parts/3-reference.md",
+         "chapters": [{"file": "chapters/02-commands.md", "title": "Commands",
+                       "id": "the-commands", "covers": ""}]}]}
+    assert prompts.parse_outline('{"parts": []}') is None
+    assert prompts.parse_outline("no JSON") is None
+    plan = prompts.outline_prompt("Todo", "R.", t, [t], ["a problem"])
+    assert "plan the whole book" in plan and "a problem" in plan
+    assert "Do not create, change or delete any file" in plan
+    assert '"story": "..."' in plan
+    chapter = model.outline_chapters(outline)[1]
+    write = prompts.chapter_prompt("Todo", "R.", t, outline, chapter,
+                                   own_branch=True)
+    assert "Write `manual/chapters/02-commands.md`, whole: its first line " \
+        "is `# Commands {#the-commands}`" in write
+    assert "chapters/02-commands.md: Commands {#the-commands} --    <- yours" \
+        in write
+    assert "The Guide's worked story: Ann plans a trip." in write
+    assert "Change no other file" in write and "worktree" in write
+    assert prompts.RESULT_MARK + " DONE" in write
+    edit = prompts.edit_prompt("Todo", "R.", t, [t], [], outline)
+    assert "Make it one book" in edit and "<- yours" not in edit
+    assert "1. chapters/01-first.md: First Steps {#first-steps}" in edit
+    assert "The manual's check passes" in edit
+
+
 def test_parse_result():
     assert prompts.parse_result("Did it.\nYARDARM-RESULT: DONE") == \
         ("DONE", "", "Did it.")

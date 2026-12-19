@@ -780,6 +780,206 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: The most chapters a whole manual's outline may have.
+MAX_CHAPTERS = 40
+_PART_FILE = re.compile(r"^parts/[\w.-]+\.md$")
+_CHAPTER_FILE = re.compile(r"^chapters/[\w.-]+\.md$")
+
+
+def outline_text(outline: Dict[str, Any], mark: str = "") -> str:
+    """A manual's outline as the writers read it; ``mark`` is the file of
+    the chapter the reader writes."""
+    lines = []
+    if outline.get("story"):
+        lines += ["The Guide's worked story: " + str(outline["story"]), ""]
+    number = 0
+    for part in outline.get("parts") or []:
+        lines.append(f"Part: {part.get('title', '')} ({part.get('file', '')})")
+        for chapter in part.get("chapters") or []:
+            number += 1
+            you = "   <- yours" if chapter.get("file") == mark else ""
+            lines.append(f"  {number}. {chapter.get('file')}: "
+                         f"{chapter.get('title')} {{#{chapter.get('id')}}} -- "
+                         f"{chapter.get('covers', '')}{you}")
+    return "\n".join(lines)
+
+
+def outline_prompt(name: str, requirements: str, ticket: Ticket,
+                   others: List[Ticket], problems: List[str],
+                   conventions: str = "") -> str:
+    """The first of a whole manual's steps: its plan, chapter by chapter."""
+    return _join(
+        f"You are the editor planning the manual for the software project "
+        f"\"{name}\". Its code is in the current directory and its manual, "
+        "as far as it goes, in `manual/`. Before anyone writes, plan the "
+        "whole book: each chapter will be written by a writer of its own, "
+        "side by side with the others, from your plan alone, so it must say "
+        "exactly what each chapter covers. Read the code first, then any "
+        "chapters there are. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The manual's check, as it stands\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Lay out the parts (usually Getting Started, Guide and Reference) "
+        "and, in reading order, their chapters: every chapter the book "
+        "needs, and the chapters there are now that it should keep (with "
+        "their files). The preface stays as front matter: leave it out.\n"
+        "- For each chapter give its file (`chapters/NN-name.md`, numbered "
+        "in reading order), its title, its id (unique, lower case, "
+        "hyphens) and what it covers: the commands, options, settings, "
+        "files and behaviour it describes, in a few sentences, so that no "
+        "two chapters cover the same thing and nothing is left out.\n"
+        "- Give the Guide's worked story: the one example a reader follows "
+        "from chapter to chapter, with the names and data it uses, so every "
+        "writer tells the same story.\n"
+        f"- At most {MAX_CHAPTERS} chapters; a glossary last.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing before or after it:\n"
+        '{"story": "...", "parts": [{"title": "Getting Started", '
+        '"file": "parts/1-getting-started.md", "chapters": [{"file": '
+        '"chapters/01-first-steps.md", "title": "First Steps", "id": '
+        '"first-steps", "covers": "..."}]}]}',
+    )
+
+
+def parse_outline(text: str) -> Optional[Dict[str, Any]]:
+    """A whole manual's outline from the editor's answer, cleaned up; None
+    when it holds no chapter."""
+    obj = extract_json(text, ("parts",))
+    if obj is None or not isinstance(obj.get("parts"), list):
+        return None
+    parts: List[Dict[str, Any]] = []
+    seen: set = set()
+    count = 0
+    for number, part in enumerate(obj["parts"], 1):
+        if not isinstance(part, dict):
+            continue
+        title = " ".join(str(part.get("title") or "").split())
+        file = str(part.get("file") or "").strip()
+        if not _PART_FILE.match(file):
+            file = f"parts/{number}-{_slug(title) or 'part'}.md"
+        chapters = []
+        for item in part.get("chapters") or []:
+            if not isinstance(item, dict) or count >= MAX_CHAPTERS:
+                continue
+            path = str(item.get("file") or "").strip()
+            heading = " ".join(str(item.get("title") or "").split())
+            if not _CHAPTER_FILE.match(path) or path in seen or not heading \
+                    or path.endswith("00-preface.md"):
+                continue
+            ident = _slug(str(item.get("id") or "")) or _slug(heading)
+            seen.add(path)
+            count += 1
+            chapters.append({"file": path, "title": heading, "id": ident,
+                             "covers": " ".join(str(item.get("covers")
+                                                    or "").split())})
+        if chapters:
+            parts.append({"title": title or "Part", "file": file,
+                          "chapters": chapters})
+    if not parts:
+        return None
+    return {"story": " ".join(str(obj.get("story") or "").split()),
+            "parts": parts}
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def chapter_prompt(name: str, requirements: str, ticket: Ticket,
+                   outline: Dict[str, Any], chapter: Dict[str, str],
+                   own_branch: bool = False, conventions: str = "") -> str:
+    """One writer of a whole manual: one chapter, from the outline."""
+    return _join(
+        f"You are one of several technical authors writing the manual for "
+        f"the software project \"{name}\" at the same time. Its code is in "
+        "the current directory and its manual in `manual/`. You write one "
+        f"chapter: `manual/{chapter['file']}`, \"{chapter['title']}\". The "
+        "others write the rest, from the same outline. Read the code your "
+        "chapter describes first: the manual says what the code does.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# The ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        "# The book's outline\n" + outline_text(outline, chapter["file"]),
+        "# What to do\n"
+        f"- Write `manual/{chapter['file']}`, whole: its first line is "
+        f"`# {chapter['title']} {{#{chapter['id']}}}`. It covers: "
+        f"{chapter.get('covers') or 'what its title says'}. If the file is "
+        "there already, bring it in step with the program rather than "
+        "starting over.\n"
+        "- Change no other file: not `book.json`, the parts, the other "
+        "chapters or the program. yardarm lists the chapters in book.json, "
+        "and an editor makes the book one after every chapter is written.\n"
+        "- Keep to the outline: what other chapters cover, link to "
+        "(`[their title](#their-id)`) rather than repeat; in the Guide, tell "
+        "the worked story with its own names and data.\n"
+        "- Index marks for everything a reader would look up in your "
+        "chapter.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSay briefly what the chapter covers. Then end your "
+        "final message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot write it without a decision from the project "
+        "owner:\n"
+        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+    )
+
+
+def edit_prompt(name: str, requirements: str, ticket: Ticket,
+                others: List[Ticket], problems: List[str],
+                outline: Dict[str, Any], own_branch: bool = False,
+                conventions: str = "") -> str:
+    """The last of a whole manual's steps: one editor over every chapter."""
+    return _join(
+        f"You are the editor of the manual for the software project "
+        f"\"{name}\". Its code is in the current directory and its manual in "
+        "`manual/`. Every chapter has just been written, each by a writer "
+        "of its own working from the outline below. Make it one book.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The book's outline\n" + outline_text(outline),
+        "# The manual's check\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Read the whole book, in order, against the code.\n"
+        "- The worked story: the same example, names and data from chapter "
+        "to chapter, each chapter carrying on where the last left off.\n"
+        "- Terms: one word for one thing throughout, as the glossary has "
+        "it, and every term a reader meets in the glossary.\n"
+        "- Cross-links: where a chapter mentions what another covers, a "
+        "link to it, and every link landing on a heading that exists.\n"
+        "- Index marks: the same term spelled the same way in every "
+        "chapter, subentries where a term has many places.\n"
+        "- Cut what two chapters both say, fill what the outline promised "
+        "and a chapter left out, and fix every problem the check lists.\n"
+        "- The preface, and book.json's subtitle, blurb, cover lines and "
+        "software facts, true to the book and the program.\n"
+        "- If the discussion reports review feedback or failed checks, fix "
+        "exactly that.\n"
+        "- Change only the manual: files under `manual/`.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSummarise what you changed. Then end your final "
+        "message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot finish without a decision from the project "
+        "owner:\n"
+        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+    )
+
+
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
                        others: List[Ticket], problems: List[str],
                        cover: str = "",

@@ -346,6 +346,23 @@ def create(directory: str, name: str, author: str, motif: Motif,
     save_motif(directory, motif)
 
 
+def apply_outline(directory: str, outline: Dict[str, Any]) -> None:
+    """List a whole manual's outline in book.json -- its parts and, in
+    order, their chapters -- and give each part its one-line file.  The
+    front matter, and part files no longer listed, are left alone."""
+    book = load_book(directory)
+    book["parts"] = [{"file": part["file"],
+                      "chapters": [c["file"] for c in part["chapters"]]}
+                     for part in outline.get("parts") or []]
+    _write_json(os.path.join(directory, "book.json"), book)
+    os.makedirs(os.path.join(directory, "chapters"), exist_ok=True)
+    for part in outline.get("parts") or []:
+        path = os.path.join(directory, part["file"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(f"# {part['title']} {{.part}}\n")
+
+
 def load_book(directory: str) -> Dict[str, Any]:
     return _read_json(os.path.join(directory, "book.json")) or {}
 

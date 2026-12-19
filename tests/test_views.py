@@ -321,6 +321,23 @@ def test_a_ticket_shows_what_the_code_review_found(app, project):
     assert "blocking tests/test_due.py  Mocks the parser." in text
 
 
+def test_a_whole_manual_ticket_shows_its_outline(app, project):
+    ticket = put(project, model.IN_PROCESS, "Manual: write the first edition")
+    ticket.kind, ticket.whole_manual = model.KIND_DOCS, True
+    app.views[1:] = [TicketView(project, ticket.id)]
+    assert "Not outlined yet" in shot(app, rows=90)
+    ticket.outline = {"story": "Ann plans a trip.", "parts": [
+        {"title": "Getting Started", "file": "parts/1.md", "chapters": [
+            {"file": "chapters/01-a.md", "title": "First Steps"},
+            {"file": "chapters/02-b.md", "title": "Lists"}]}]}
+    ticket.chapters_done = ["chapters/01-a.md"]
+    text = shot(app, rows=90)
+    assert "Outline (1 of 2 chapters written)" in text
+    assert "Worked story: Ann plans a trip." in text
+    assert "√ First Steps  (chapters/01-a.md)" in text
+    assert "· Lists  (chapters/02-b.md)" in text
+
+
 def test_the_run_log(app, project, tmp_path):
     ticket = put(project, model.BACKLOG, "One")
     path = tmp_path / "run.log"

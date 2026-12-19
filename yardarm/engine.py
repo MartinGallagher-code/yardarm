@@ -93,6 +93,13 @@ QUESTIONS_KEY = "#" + model.STAGE_QUESTIONS
 MOTIF_KEY = "#motif"
 #: The key a project's how-to-start-it run is filed under.
 LAUNCH_KEY = "#launch"
+#: A whole manual's steps run with the agent chosen for building.
+WRITES_AS_BUILD = {model.STAGE_OUTLINE: model.STAGE_IMPLEMENT,
+                   model.STAGE_CHAPTER: model.STAGE_IMPLEMENT,
+                   model.STAGE_EDIT: model.STAGE_IMPLEMENT}
+#: The stages that work on a ticket's files, in its worktree.
+WRITING_STAGES = (model.STAGE_IMPLEMENT, model.STAGE_TEST,
+                  model.STAGE_CHAPTER, model.STAGE_EDIT)
 #: The title of the docs ticket that collects merged work for the manual.
 FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
@@ -140,6 +147,8 @@ class Part:
     @property
     def who(self) -> str:
         part, parts, numbers = self.share
+        if self.stage == model.STAGE_CHAPTER:
+            return f"Writer {part} of {parts} (chapter {numbers[0]})"
         if self.stage == model.STAGE_REVIEW:
             return (f"Reviewer {part} of {parts} "
                     f"({prompts.focus_names(numbers)})")
@@ -249,7 +258,8 @@ class Task:
         side by side``."""
         if self.checker is not None and self.check is None:
             return f"{self.label} passed; the project's checks are running"
-        noun = "reviewers" if self.stage == model.STAGE_REVIEW else "testers"
+        noun = {model.STAGE_REVIEW: "reviewers",
+                model.STAGE_CHAPTER: "writers"}.get(self.stage, "testers")
         if len(self.parts) > 1:
             return f"{self.label}, {len(self.parts)} {noun} side by side"
         return self.label
@@ -475,6 +485,7 @@ class Engine:
         """The agent a ticket's stage runs with: the project's own for that
         stage, else the settings' for that stage, else the project's agent,
         else the settings' default."""
+        stage = WRITES_AS_BUILD.get(stage, stage)
         name = project.stage_agents.get(stage) \
             or self.settings.stage_agents.get(stage) or project.agent
         return self.settings.profile(name).name
@@ -521,8 +532,15 @@ class Engine:
     @staticmethod
     def stage_for(ticket: Ticket) -> str:
         if ticket.is_docs:
-            return model.STAGE_TEST if ticket.column == model.TESTING \
-                else model.STAGE_IMPLEMENT
+            if ticket.column == model.TESTING:
+                return model.STAGE_TEST
+            if not ticket.whole_manual:
+                return model.STAGE_IMPLEMENT
+            if not model.outline_chapters(ticket.outline):
+                return model.STAGE_OUTLINE
+            if model.chapters_to_write(ticket):
+                return model.STAGE_CHAPTER
+            return model.STAGE_EDIT
         if not ticket.design_complete:
             return model.STAGE_DESIGN
         if ticket.column == model.TESTING:
@@ -669,10 +687,28 @@ class Engine:
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others,
                                        conventions=rules)
+        if ticket.is_docs and stage == model.STAGE_CHAPTER:
+            chapters = model.outline_chapters(ticket.outline)
+            number = share[2][0] if share is not None else \
+                (model.chapters_to_write(ticket) or [1])[0]
+            return prompts.chapter_prompt(
+                project.name, requirements, ticket, ticket.outline,
+                chapters[number - 1], own_branch=own_branch,
+                conventions=rules)
         if ticket.is_docs:
             folder = os.path.join(cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
             problems = manual.check(folder)
+            if stage == model.STAGE_OUTLINE:
+                return prompts.outline_prompt(project.name, requirements,
+                                              ticket, others, problems,
+                                              conventions=rules)
+            if stage == model.STAGE_EDIT:
+                return prompts.edit_prompt(project.name, requirements,
+                                           ticket, others, problems,
+                                           ticket.outline,
+                                           own_branch=own_branch,
+                                           conventions=rules)
             cover = ""
             if ticket.title.startswith(manual.COVER_TITLE):
                 motif = manual.load_motif(folder) or manual.MOTIFS[0]
@@ -718,6 +754,12 @@ class Engine:
         Only a code ticket's test fans out, into no more runs than
         ``fan_out``, the room left under ``max_parallel`` and its criteria.
         """
+        if ticket is not None and stage == model.STAGE_CHAPTER:
+            # A writer for each chapter, as many at once as there is room
+            # for; the rest wait for the next round.
+            waiting = model.chapters_to_write(ticket)
+            count = max(1, min(self.fan_out_for(project), room, len(waiting)))
+            return [[number] for number in waiting[:count]]
         if ticket is not None and not ticket.is_docs \
                 and stage == model.STAGE_REVIEW:
             # Every focus is looked at, by as many reviewers as there is
@@ -742,18 +784,24 @@ class Engine:
         else:
             number = 1 + sum(1 for name in os.listdir(directory)
                              if name.endswith(".log"))
-        writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
+        writes = stage in WRITING_STAGES
         cwd, own_branch = project.workspace_dir, False
-        if (writes or stage == model.STAGE_REVIEW) and ticket is not None:
+        if ticket is not None and (writes or stage in (
+                model.STAGE_REVIEW, model.STAGE_OUTLINE)):
+            # Brought up to date with the workspace before a build, never
+            # while chapters are being written side by side.
             cwd, own_branch = self._worktree(
-                project, ticket, sync=stage == model.STAGE_IMPLEMENT)
+                project, ticket, sync=stage in (
+                    model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
+                    model.STAGE_EDIT))
         profile = self.settings.profile(
             self.agent_for(project, stage) if ticket is not None
             else project.agent)
         shares = self._shares(project, ticket, stage, room)
         now = time.time()
-        if ticket is not None and stage == model.STAGE_IMPLEMENT and \
-                ticket.column == model.BACKLOG:
+        if ticket is not None and ticket.column == model.BACKLOG and \
+                stage in (model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
+                          model.STAGE_CHAPTER, model.STAGE_EDIT):
             project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
                          "picked up")
         started: List[Tuple[int, AgentRun, Optional[prompts.Share]]] = []
@@ -1140,8 +1188,11 @@ class Engine:
         if task.stage == model.STAGE_DESIGN:
             self._finish_design(project, ticket, task, result)
             return None
-        if task.stage == model.STAGE_IMPLEMENT:
+        if task.stage in (model.STAGE_IMPLEMENT, model.STAGE_EDIT):
             self._finish_implement(project, ticket, task, result)
+            return None
+        if task.stage == model.STAGE_OUTLINE:
+            self._finish_outline(project, ticket, task, result)
             return None
         return self._finish_test(project, ticket, task, result)
 
@@ -1262,6 +1313,8 @@ class Engine:
                 project.comment(ticket, model.AUTHOR_AGENT, summary,
                                 stage=task.stage)
             project.move(ticket, model.TESTING, model.AUTHOR_SYSTEM,
+                         f"edited by {task.agent}"
+                         if task.stage == model.STAGE_EDIT else
                          f"implemented by {task.agent}")
             return
         # No DONE, not even after a clean exit, is a failed run: the agent
@@ -1413,6 +1466,9 @@ class Engine:
         if task.stage == model.STAGE_REVIEW:
             self._settle_review(project, ticket, task)
             return None
+        if task.stage == model.STAGE_CHAPTER:
+            self._settle_chapters(project, ticket, task)
+            return None
         passed: List[Tuple[str, str]] = []
         failed: List[Tuple[str, str, str]] = []
         broken: List[str] = []
@@ -1470,6 +1526,96 @@ class Engine:
         if self._checks_failed(project, ticket, task, summary):
             return None
         return self._test_passed(project, ticket, task, summary)
+
+    def _finish_outline(self, project: Project, ticket: Ticket, task: Task,
+                        result: RunResult) -> None:
+        """A whole manual's outline: kept on the ticket and listed in
+        book.json, for the chapters' writers."""
+        outline = prompts.parse_outline(result.final) if result.ok else None
+        if outline is None:
+            self._close_run(ticket, task.number, "failed")
+            reason = result.failure() if not result.ok else \
+                "the answer held no outline (one JSON object with parts " \
+                "and chapters)"
+            self._fail(project, ticket, task, reason)
+            return
+        self._close_run(ticket, task.number, "done")
+        ticket.outline = outline
+        ticket.chapters_done = []
+        ticket.retry_after = 0.0
+        manual.apply_outline(os.path.join(task.cwd or project.workspace_dir,
+                                          manual.MANUAL_DIR), outline)
+        chapters = model.outline_chapters(outline)
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        f"Outline: {plural(len(chapters), 'chapter')} in "
+                        f"{plural(len(outline['parts']), 'part')}.\n\n"
+                        + prompts.outline_text(outline), stage=task.stage)
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_OK,
+                    f"Outlined by {task.agent}: "
+                    f"{plural(len(chapters), 'chapter')}, each to be "
+                    f"written by a writer of its own")
+
+    def _settle_chapters(self, project: Project, ticket: Ticket,
+                         task: Task) -> None:
+        """A round of chapter writers: what each wrote is kept, and only the
+        chapters that failed are written again."""
+        chapters = model.outline_chapters(ticket.outline)
+        written: List[str] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        blocked: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            chapter = chapters[part.share[2][0] - 1]["file"] \
+                if part.share[2][0] <= len(chapters) else "?"
+            verdict, detail, _ = prompts.parse_result(
+                self._take_lines(project, ticket, result.final))
+            if result.cancelled:
+                stopped.append(chapter)
+                outcome = "stopped"
+            elif verdict == "DONE" and result.exit_code in (0, None) \
+                    and not result.agent_error:
+                written.append(chapter)
+                outcome = "done"
+            elif verdict == "BLOCKED":
+                blocked.append(f"{chapter}: {detail or 'no reason given'}")
+                outcome = "blocked"
+            else:
+                reason = result.failure() if not result.ok else \
+                    f"the answer had no {prompts.RESULT_MARK} DONE line"
+                broken.append(f"{chapter} (run {part.number}): {reason}")
+                outcome = "failed"
+            self._close_run(ticket, part.number, outcome)
+        ticket.chapters_done = list(dict.fromkeys(ticket.chapters_done
+                                                  + written))
+        left = len(model.chapters_to_write(ticket))
+        if written:
+            project.log(ticket.id, LOG_OK,
+                        f"{plural(len(written), 'chapter')} written: "
+                        + ", ".join(written)
+                        + (f"; {left} to go" if left else
+                           "; the editor is next"))
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Writing stopped before every "
+                        "writer finished: " + ", ".join(stopped))
+            return
+        if blocked:
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            "Blocked: " + "; ".join(blocked),
+                            stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         blocked[0])
+            return
+        if broken:
+            self._fail(project, ticket, task,
+                       "; ".join(broken) + " -- only "
+                       + ("that chapter is" if len(broken) == 1 else
+                          "those chapters are") + " written again")
+            return
+        ticket.retry_after = 0.0
+        project.save_ticket(ticket)
 
     def _settle_review(self, project: Project, ticket: Ticket,
                        task: Task) -> None:
@@ -1785,6 +1931,8 @@ class Engine:
                 "subtitle, blurb, cover lines and the software's version, "
                 "licence and repository from the project.",
                 actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+            ticket.whole_manual = True
+            project.save_ticket(ticket)
             self._cover_ticket(project, motif)
             project.log("", LOG_OK, f"Manual started, in the "
                                     f"{motif.name} motif")
@@ -1802,6 +1950,8 @@ class Engine:
                 "and the index. Fix what has drifted, add what is missing, "
                 "and take out what the program no longer does.",
                 actor=model.AUTHOR_HUMAN, kind=model.KIND_DOCS)
+            ticket.whole_manual = True
+            project.save_ticket(ticket)
         self.wake()
         return ticket
 

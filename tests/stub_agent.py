@@ -16,7 +16,21 @@ import sys
 import time
 
 
-def default_answer(stage: str, design: dict) -> dict:
+#: The outline a whole manual's first step answers by default: the
+#: chapters of test_manual.good_files().
+OUTLINE = {"story": "Ann keeps her shopping in todo.", "parts": [
+    {"title": "Getting Started", "file": "parts/1-getting-started.md",
+     "chapters": [{"file": "chapters/01-first-steps.md",
+                   "title": "First Steps", "id": "first-steps",
+                   "covers": "Installing it and a first todo."}]},
+    {"title": "Reference", "file": "parts/3-reference.md",
+     "chapters": [{"file": "chapters/02-commands.md", "title": "Commands",
+                   "id": "commands", "covers": "Every command."},
+                  {"file": "chapters/03-glossary.md", "title": "Glossary",
+                   "id": "glossary", "covers": "The terms."}]}]}
+
+
+def default_answer(stage: str, design: dict, prompt: str = "") -> dict:
     if stage == "design":
         return {"final": "Here is the design.\n" + json.dumps(design)}
     if stage == "implement":
@@ -40,6 +54,22 @@ def default_answer(stage: str, design: dict) -> dict:
     if stage == "questions":
         return {"final": "The requirements are clear.\n"
                          + json.dumps({"questions": []})}
+    if stage == "outline":
+        return {"final": "The plan.\n" + json.dumps(OUTLINE)}
+    if stage == "chapter":
+        # The chapter the prompt asks for, written whole.
+        import re
+        found = re.search(r"Write `manual/(\S+)`, whole: its first line is "
+                          r"`# (.+?) \{#([\w-]+)\}`", prompt)
+        if not found:
+            return {"final": "No chapter named.\nYARDARM-RESULT: DONE"}
+        name, title, ident = found.groups()
+        return {"final": f"Wrote {name}.\nYARDARM-RESULT: DONE",
+                "write": {f"manual/{name}":
+                          f"# {title} {{#{ident}}}\n\n"
+                          f"[]{{.ix t=\"{title.lower()}\"}}About {title}.\n"}}
+    if stage == "edit":
+        return {"final": "Made it one book.\nYARDARM-RESULT: DONE"}
     if stage == "launch":
         return {"final": "It is a Python program.\n"
                          "YARDARM-RUN: python3 main.py"}
@@ -80,7 +110,7 @@ def main() -> int:
         answer = matched[0]
     else:
         answer = queue[index] if index < len(queue) \
-            else default_answer(stage, script["design"])
+            else default_answer(stage, script["design"], prompt)
     if isinstance(answer, str):
         answer = {"final": answer}
     for line in answer.get("lines", ["thinking...", "working..."]):

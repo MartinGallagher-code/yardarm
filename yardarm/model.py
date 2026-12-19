@@ -88,6 +88,11 @@ STAGE_MOTIF = "motif"
 STAGE_REVIEW = "review"
 #: Asking the owner about the requirements, before planning.
 STAGE_QUESTIONS = "questions"
+#: A whole manual's three steps: its outline, its chapters written side by
+#: side, and one editor over the lot.
+STAGE_OUTLINE = "outline"
+STAGE_CHAPTER = "chapter"
+STAGE_EDIT = "edit"
 
 # What a ticket is for: the program, or its manual.  A docs ticket needs no
 # design document; it is written and checked against the manual's rules.
@@ -104,6 +109,9 @@ STAGE_VERBS = {
     STAGE_REVIEW: "reviewing",
     STAGE_PLAN: "planning",
     STAGE_QUESTIONS: "asking about the requirements",
+    STAGE_OUTLINE: "outlining the manual",
+    STAGE_CHAPTER: "writing chapters",
+    STAGE_EDIT: "editing the manual",
     STAGE_MOTIF: "suggesting motifs",
     STAGE_LAUNCH: "finding how to start",
 }
@@ -326,6 +334,13 @@ class Ticket:
     #: What the last code review found: {focus, file, line, problem,
     #: blocking}.
     findings: List[Dict[str, Any]] = field(default_factory=list)
+    #: A docs ticket for the whole manual, written in three steps: an
+    #: outline, a writer for each chapter, an editor.
+    whole_manual: bool = False
+    #: That outline -- {story, parts: [{title, file, chapters: [{file,
+    #: title, id, covers}]}]} -- and the chapters written so far.
+    outline: Dict[str, Any] = field(default_factory=dict)
+    chapters_done: List[str] = field(default_factory=list)
     #: The run going on right now -- {stage, started, run} -- or None.  Kept
     #: on disk so a crash shows what was interrupted; cleared on load.
     active: Optional[Dict[str, Any]] = None
@@ -396,6 +411,9 @@ class Ticket:
             "checks": list(self.checks),
             "review_pending": self.review_pending,
             "findings": list(self.findings),
+            "whole_manual": self.whole_manual,
+            "outline": dict(self.outline),
+            "chapters_done": list(self.chapters_done),
             "active": self.active,
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
@@ -435,6 +453,11 @@ class Ticket:
         ticket.review_pending = data.get("review_pending") is True
         ticket.findings = [f for f in data.get("findings") or []
                            if isinstance(f, dict)]
+        ticket.whole_manual = data.get("whole_manual") is True
+        outline = data.get("outline")
+        ticket.outline = outline if isinstance(outline, dict) else {}
+        ticket.chapters_done = [str(c) for c in data.get("chapters_done")
+                                or []]
         active = data.get("active")
         ticket.active = active if isinstance(active, dict) else None
         kind = data.get("kind", KIND_CODE)
@@ -468,3 +491,21 @@ def slugify(name: str) -> str:
     """A directory name for a project: "Todo App!" -> "todo-app"."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug[:60].strip("-") or "project"
+
+
+def outline_chapters(outline: Dict[str, Any]) -> List[Dict[str, str]]:
+    """A manual's outline's chapters, in reading order."""
+    out: List[Dict[str, str]] = []
+    for part in outline.get("parts") or []:
+        if isinstance(part, dict):
+            out += [c for c in part.get("chapters") or []
+                    if isinstance(c, dict) and c.get("file")]
+    return out
+
+
+def chapters_to_write(ticket: "Ticket") -> List[int]:
+    """Which of a whole-manual ticket's chapters are still to be written:
+    their numbers in the outline, counting from 1."""
+    done = set(ticket.chapters_done)
+    return [n for n, chapter in enumerate(outline_chapters(ticket.outline), 1)
+            if chapter["file"] not in done]
