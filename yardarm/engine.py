@@ -86,6 +86,8 @@ PROCESS_CHECK_SECONDS = 1.0
 PROCESS_IDLE_SECONDS = 10.0
 #: The key a project's planning run is filed under.
 PLAN_KEY = "#plan"
+#: The key a project's questions run, before planning, is filed under.
+QUESTIONS_KEY = "#" + model.STAGE_QUESTIONS
 #: The key a project's motif-suggesting run is filed under.
 MOTIF_KEY = "#motif"
 #: The key a project's how-to-start-it run is filed under.
@@ -657,6 +659,9 @@ class Engine:
                 self._motif_wishes.get(project.slug, ""))
         if stage == model.STAGE_LAUNCH:
             return prompts.launch_prompt(project.name, requirements)
+        if stage == model.STAGE_QUESTIONS:
+            return prompts.questions_prompt(project.name, requirements,
+                                            others, conventions=rules)
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others,
                                        conventions=rules)
@@ -1034,6 +1039,8 @@ class Engine:
         if not task.ticket_id:
             if task.stage == model.STAGE_MOTIF:
                 return self._finish_motif(task, result)
+            if task.stage == model.STAGE_QUESTIONS:
+                return self._finish_questions(task, result)
             return self._finish_plan(task, result)
         ticket = project.tickets.get(task.ticket_id)
         if ticket is None:
@@ -1643,6 +1650,40 @@ class Engine:
                        "; start the project to work on them"))
         return None
 
+    def _finish_questions(self, task: Task, result: RunResult
+                          ) -> Optional[Callable[[], None]]:
+        """The questions before planning: keep them for the owner, or, with
+        none worth asking, go on to plan."""
+        project = task.project
+        tag = model.STAGE_QUESTIONS
+        if task.discard or result.cancelled:
+            project.log(tag, LOG_EVENT, "Questions stopped; no planning")
+            return None
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(tag, LOG_ERROR, result.error)
+            return None
+        questions = prompts.parse_questions(result.final)
+        if questions is None:
+            why = result.failure() if not result.ok else \
+                "the answer held no questions"
+            project.log(tag, LOG_ERROR, f"No questions came back ({why}); "
+                                        f"planning goes ahead without them")
+        elif not questions:
+            project.log(tag, LOG_OK, "Nothing to ask about the requirements; "
+                                     "planning goes ahead")
+        else:
+            project.set_questions(questions)
+            project.log(tag, LOG_OK,
+                        f"{plural(len(questions), 'question')} about the "
+                        f"requirements before planning: P on the project "
+                        f"answers them")
+            return None
+        project.clear_questions()
+        self._begin(project, None, model.STAGE_PLAN)
+        return None
+
     def _finish_launch(self, task: Task, result: RunResult) -> None:
         project = task.project
         tag = model.STAGE_LAUNCH
@@ -1925,17 +1966,44 @@ class Engine:
                                        f"{plural(work, 'ticket')} to work on")
         self.wake()
 
-    def plan(self, project: Project) -> bool:
-        """Start a planning run; False when one is already going."""
+    def plan(self, project: Project, ask: Optional[bool] = None) -> bool:
+        """Start planning; False when it is already going.
+
+        With ``ask`` (by default the ``questions`` setting), a questions run
+        goes first: its questions wait for the owner (:meth:`answer`), and
+        with none worth asking the planning run follows by itself.
+        """
         with self.lock:
-            if (project.slug, PLAN_KEY) in self.tasks:
+            if self.planning(project):
                 return False
-            self._begin(project, None, model.STAGE_PLAN)
+            if ask is None:
+                ask = self.settings.questions
+            self._begin(project, None, model.STAGE_QUESTIONS if ask
+                        else model.STAGE_PLAN)
             return True
 
     def planning(self, project: Project) -> bool:
+        """Whether a planning run, or the questions before it, is going."""
         with self.lock:
-            return (project.slug, PLAN_KEY) in self.tasks
+            return any((project.slug, key) in self.tasks
+                       for key in (PLAN_KEY, QUESTIONS_KEY))
+
+    def answer(self, project: Project,
+               answers: List[Tuple[str, str]]) -> bool:
+        """The owner's answers to the waiting questions: added to the
+        requirements under Decisions (a blank one is left out), and the
+        planning run started.  False when planning is already going."""
+        with self.lock:
+            if self.planning(project):
+                return False
+            added = project.add_decisions(answers)
+            project.clear_questions()
+            project.log(model.STAGE_QUESTIONS, LOG_EVENT,
+                        f"{plural(added, 'answer')} added to the "
+                        f"requirements, under Decisions" if added else
+                        "Planning without answering the questions")
+            self._begin(project, None, model.STAGE_PLAN)
+            return True
 
     def launch(self, project: Project) -> bool:
         """Ask the agent how the project is started; False when that is

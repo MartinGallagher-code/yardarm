@@ -37,7 +37,10 @@ SECTIONS = (
                   "finish."),
         ("R", "Restart from the current state: stop, re-read the project "
               "from disk, clear retry counts, start again."),
-        ("P", "Plan tickets from the requirements (added to the Backlog)."),
+        ("P", "Plan tickets from the requirements (added to the Backlog). "
+              "The agent first asks about what they leave open; your "
+              "answers go into them under Decisions. P again answers "
+              "questions that wait."),
         ("K", "Stop every agent run now, everything they started with them, "
               "and pause every project. The status line counts the agents' "
               "processes; past max_processes (300) yardarm does this itself."),

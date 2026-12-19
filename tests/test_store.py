@@ -69,6 +69,44 @@ def test_a_new_project_has_a_conventions_file(ws):
     assert "## Done means" in project.conventions()
 
 
+def test_answers_go_into_the_requirements_under_decisions(ws):
+    with ws.lock:
+        project = ws.create_project(
+            "Todo", requirements="# Todo\n\nA todo app.\n\n## Later\n\n"
+            "Sync.\n", git=False)
+    assert project.add_decisions([("Q?", "  ")]) == 0
+    assert project.add_decisions([("Times too?", "Dates only."),
+                                  ("Skipped?", "")], day="2026-12-19") == 1
+    assert project.add_decisions([("Undo?", "One\nlevel.")],
+                                 day="2026-12-19") == 1
+    project.add_decisions([("Colours?", "Two.")], day="2026-12-20")
+    assert project.requirements == (
+        "# Todo\n\nA todo app.\n\n## Later\n\nSync.\n\n## Decisions\n\n"
+        + store.DECISIONS_NOTE + "\n\n### 2026-12-19\n"
+        "- **Times too?** Dates only.\n- **Undo?** One level.\n\n"
+        "### 2026-12-20\n- **Colours?** Two.\n")
+    # A Decisions section in the middle grows where it is.
+    project.set_requirements("# T\n\n## Decisions\n\n### 2026-12-01\n"
+                             "- **a** b\n## Next\nx\n")
+    project.add_decisions([("c?", "d.")], day="2026-12-19")
+    assert project.requirements == (
+        "# T\n\n## Decisions\n\n### 2026-12-01\n- **a** b\n\n"
+        "### 2026-12-19\n- **c?** d.\n\n## Next\nx\n")
+
+
+def test_waiting_questions_are_kept_with_the_project(ws):
+    with ws.lock:
+        project = ws.create_project("Todo", git=False)
+    assert project.questions() == [] and project.questions_asked() == 0
+    project.set_questions([{"question": "Times?", "why": "Zones."}])
+    again = Workspace(ws.root).load().projects["todo"]
+    assert again.questions() == [{"question": "Times?", "why": "Zones."}]
+    assert again.questions_asked() > 0
+    again.clear_questions()
+    again.clear_questions()                   # twice is fine
+    assert project.questions() == []
+
+
 def test_projects_and_tickets_read_back(ws):
     with ws.lock:
         project = ws.create_project("Todo app", git=False)

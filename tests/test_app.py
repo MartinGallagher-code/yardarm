@@ -20,7 +20,7 @@ from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
-                     script_keys, with_curses_screen)
+                     script_keys, wait_for, with_curses_screen)
 
 
 @pytest.fixture
@@ -183,6 +183,72 @@ def test_plan(app, monkeypatch, engine, script):
     key(app, "P")
     assert "already going" in app.message
     engine.shutdown(grace=10)
+
+
+QUESTIONS = [{"question": "Should a due date carry a time?",
+              "why": "Times need a time zone."},
+             {"question": "Can a todo be in two lists?", "why": ""}]
+
+
+def test_waiting_questions_are_answered_with_p(app, monkeypatch, engine,
+                                               script, settings):
+    settings.questions = True
+    project = project_with_board(app)
+    key(app, "P")
+    assert "reading Todo app's requirements" in app.message
+    wait_for(lambda: not engine.planning(project), what="planning")
+    project.set_questions(QUESTIONS)
+    scripted = ScriptedDialogs(monkeypatch, menu=[0],
+                               prompt=["Dates only.", None])
+    key(app, "P")
+    menu = scripted.seen[0]
+    assert menu[1] == "Questions · Todo app"
+    assert "2 questions" in menu[3] and "Decisions" in menu[3]
+    first = scripted.seen[1]
+    assert first[1] == "Question 1 of 2"
+    assert "Should a due date carry a time?" in first[4]
+    assert "Why it matters: Times need a time zone." in first[4]
+    assert "Blank skips it. Esc plans with the answers so far." in first[4]
+    assert app.message == ("1 answer added to the requirements; planning "
+                           "tickets for Todo app with stub.")
+    assert "Dates only." in project.requirements
+    assert project.questions() == []
+    wait_for(lambda: not engine.planning(project), what="planning")
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan",
+                                                    "plan"]
+    engine.shutdown(grace=10)
+
+
+def test_questions_can_wait_or_be_passed_over(app, monkeypatch, engine,
+                                              script):
+    project = project_with_board(app)
+    project.set_questions(QUESTIONS)
+    ScriptedDialogs(monkeypatch, menu=[None])
+    app.act("plan")
+    assert "The questions wait" in app.message
+    assert project.questions() == QUESTIONS
+    ScriptedDialogs(monkeypatch, menu=[1])
+    app.act("plan")
+    assert app.message == "Planning tickets for Todo app with stub."
+    assert project.questions() == []
+    assert "## Decisions" not in project.requirements
+    wait_for(lambda: not engine.planning(project), what="planning")
+    engine.shutdown(grace=10)
+
+
+def test_questions_that_arrive_open_by_themselves_once(app, monkeypatch):
+    project = project_with_board(app)
+    project.set_questions(QUESTIONS)
+    scripted = ScriptedDialogs(monkeypatch, menu=[2])
+    app.offer_questions()
+    assert scripted.seen[0][0] == "menu"
+    app.offer_questions()                    # not again for the same ones
+    assert len(scripted.seen) == 1
+    # Questions from before yardarm opened wait for P.
+    project.set_questions(QUESTIONS)
+    app.opened = project.questions_asked() + 1
+    app.offer_questions()
+    assert len(scripted.seen) == 1
 
 
 def test_plan_warns_about_empty_requirements(app, monkeypatch, ws, engine):

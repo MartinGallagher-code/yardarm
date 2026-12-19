@@ -408,7 +408,8 @@ class ProjectsView(View):
 
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
                model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
-               model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start"}
+               model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start",
+               model.STAGE_QUESTIONS: "ask"}
 
 
 class BoardView(View):

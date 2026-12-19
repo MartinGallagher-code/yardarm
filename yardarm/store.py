@@ -32,7 +32,8 @@ import shutil
 import subprocess
 import threading
 from datetime import datetime
-from typing import Any, Deque, Dict, List, NamedTuple, Optional, Set
+from typing import (Any, Deque, Dict, List, NamedTuple, Optional, Set,
+                    Tuple)
 
 from . import model
 from .model import Ticket
@@ -99,6 +100,11 @@ Naming, formatting, error handling, comments: what this code does.
 What must be true before a ticket is finished: tests written and passing,
 the checks clean, the README up to date.
 """
+#: Where the owner's answers to the questions asked before planning go.
+DECISIONS_HEADING = "## Decisions"
+DECISIONS_NOTE = ("The owner's answers to questions asked about these "
+                  "requirements before planning; each settles what it "
+                  "answers.")
 CLAUDE_TEMPLATE = """\
 # Claude Code
 
@@ -281,6 +287,78 @@ class Project:
     def manual_dir(self) -> str:
         """The project's manual, as merged so far (:mod:`yardarm.manual`)."""
         return os.path.join(self.workspace_dir, "manual")
+
+    @property
+    def questions_file(self) -> str:
+        """Questions about the requirements waiting for the owner's answers
+        before planning."""
+        return os.path.join(self.path, "questions.json")
+
+    def questions(self) -> List[Dict[str, str]]:
+        """The questions waiting for answers; [] when there are none."""
+        try:
+            with open(self.questions_file, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        items = data.get("questions") if isinstance(data, dict) else None
+        return [{"question": str(q.get("question", "")),
+                 "why": str(q.get("why", ""))}
+                for q in items or [] if isinstance(q, dict)
+                and q.get("question")]
+
+    def questions_asked(self) -> float:
+        """When the waiting questions were asked; 0 when none wait."""
+        try:
+            with open(self.questions_file, encoding="utf-8") as handle:
+                return float(json.load(handle).get("asked") or 0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            return 0.0
+
+    def set_questions(self, questions: List[Dict[str, str]]) -> None:
+        atomic_write(self.questions_file, json.dumps(
+            {"asked": now(), "questions": questions}, indent=2) + "\n")
+
+    def clear_questions(self) -> None:
+        try:
+            os.remove(self.questions_file)
+        except OSError:
+            pass
+
+    def add_decisions(self, answers: List[Tuple[str, str]],
+                      day: str = "") -> int:
+        """Add the owner's answers to the requirements, under Decisions and
+        a heading for ``day`` (today); how many were added."""
+        bullets = [f"- **{' '.join(q.split())}** {' '.join(a.split())}"
+                   for q, a in answers if a.strip()]
+        if not bullets:
+            return 0
+        day = day or datetime.now().strftime("%Y-%m-%d")
+        text = self.requirements.rstrip()
+        lines = text.split("\n") if text else []
+        start = next((i for i, line in enumerate(lines)
+                      if line.strip().lower() == DECISIONS_HEADING.lower()),
+                     None)
+        if start is None:
+            lines += ["", DECISIONS_HEADING, "", DECISIONS_NOTE, "",
+                      f"### {day}", *bullets]
+        else:
+            end = next((i for i in range(start + 1, len(lines))
+                        if lines[i].startswith(("# ", "## "))), len(lines))
+            at = end
+            while at > start + 1 and not lines[at - 1].strip():
+                at -= 1
+            last = next((lines[i].strip() for i in range(at - 1, start, -1)
+                         if lines[i].startswith("### ")), "")
+            block = bullets if last == f"### {day}" else \
+                ["", f"### {day}", *bullets]
+            if at < len(lines) and at == end:
+                block = block + [""]
+            lines[at:at] = block
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        self.set_requirements("\n".join(lines))
+        return len(bullets)
 
     @property
     def motifs_file(self) -> str:

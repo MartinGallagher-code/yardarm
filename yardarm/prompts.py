@@ -536,6 +536,9 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
         "# Tickets that already exist (do not repeat these)\n"
         + _others(tickets),
         "# What to do\n"
+        "Where the requirements have a Decisions section, it holds the "
+        "owner's answers to questions asked about them: each settles what "
+        "it answers.\n\n"
         f"Propose the tickets, at most {limit}, that would take the project "
         "from where it is to meeting every requirement not already covered "
         "by an existing ticket. Each ticket is one coherent piece of work "
@@ -555,6 +558,63 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
         '{"tickets": [{"title": "...", "description": "...", '
         '"priority": "normal", "depends_on": []}]}',
     )
+
+
+#: The most questions a questions run may ask before planning.
+MAX_QUESTIONS = 10
+
+
+def questions_prompt(name: str, requirements: str, tickets: List[Ticket],
+                     limit: int = MAX_QUESTIONS,
+                     conventions: str = "") -> str:
+    """Before planning: ask the owner what the requirements leave open."""
+    return _join(
+        f"You are about to plan the work on the software project \"{name}\". "
+        "Before any ticket is written, read its requirements, and the code "
+        "in the current directory if there is any, and find what they leave "
+        "open. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# Tickets that already exist\n" + _others(tickets),
+        "# What to do\n"
+        f"Ask the owner at most {limit} questions: only those whose answers "
+        "would change what gets built -- a gap (something the project "
+        "plainly needs that the requirements do not settle), an ambiguity "
+        "(words that could mean two different programs), or a "
+        "contradiction (two requirements that cannot both hold). Ask the "
+        "most important first. Each question is one sentence the owner can "
+        "answer in a line, and says why it matters: what would be built "
+        "differently depending on the answer.\n\n"
+        "Do not ask what the requirements or the code already answer, what "
+        "the Decisions section (if there is one) settles, matters of taste "
+        "a developer can choose well, or anything for its own sake. If "
+        "nothing is worth asking, ask nothing: an empty list is a good "
+        "answer.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing before or after it:\n"
+        '{"questions": [{"question": "...", "why": "..."}]}',
+    )
+
+
+def parse_questions(text: str, limit: int = MAX_QUESTIONS
+                    ) -> Optional[List[Dict[str, str]]]:
+    """The questions from a questions answer, at most ``limit``: [] when it
+    asks nothing, None when it holds no answer at all."""
+    obj = extract_json(text, ("questions",))
+    if obj is None or not isinstance(obj.get("questions"), list):
+        return None
+    out: List[Dict[str, str]] = []
+    for item in obj["questions"]:
+        if isinstance(item, str):
+            item = {"question": item}
+        if not isinstance(item, dict):
+            continue
+        question = " ".join(str(item.get("question") or "").split())
+        if not question:
+            continue
+        why = " ".join(str(item.get("why") or "").split())
+        out.append({"question": question[:500], "why": why[:500]})
+    return out[:limit]
 
 
 def launch_prompt(name: str, requirements: str) -> str:

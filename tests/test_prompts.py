@@ -142,6 +142,28 @@ def test_the_plan_prompt():
     assert '"depends_on": []' in text and "earlier tickets" in text
 
 
+def test_the_questions_prompt_and_its_answer():
+    """Questions before planning (DB-024)."""
+    text = prompts.questions_prompt("Todo", "Lists and dates.",
+                                    [ticket()], conventions="Use tabs.")
+    assert "Lists and dates." in text and "TA-001" in text
+    assert "Use tabs." in text
+    assert "at most 10 questions" in text
+    assert "Do not create, change or delete any file" in text
+    assert "an empty list is a good answer" in text
+    assert '{"questions": [{"question": "...", "why": "..."}]}' in text
+    assert prompts.parse_questions("No JSON here.") is None
+    assert prompts.parse_questions('{"questions": "none"}') is None
+    assert prompts.parse_questions('Clear.\n{"questions": []}') == []
+    many = [{"question": f"Q{n}?\n  more", "why": "Because."}
+            for n in range(14)]
+    parsed = prompts.parse_questions(json.dumps(
+        {"questions": [{"question": " "}, "Just a string?", *many]}))
+    assert len(parsed) == 10
+    assert parsed[0] == {"question": "Just a string?", "why": ""}
+    assert parsed[1] == {"question": "Q0? more", "why": "Because."}
+
+
 def test_parse_result():
     assert prompts.parse_result("Did it.\nYARDARM-RESULT: DONE") == \
         ("DONE", "", "Did it.")

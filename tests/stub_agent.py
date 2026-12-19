@@ -37,6 +37,9 @@ def default_answer(stage: str, design: dict) -> dict:
             {"title": "Write the first feature",
              "description": "The main thing.", "priority": "normal"},
         ]})}
+    if stage == "questions":
+        return {"final": "The requirements are clear.\n"
+                         + json.dumps({"questions": []})}
     if stage == "launch":
         return {"final": "It is a Python program.\n"
                          "YARDARM-RUN: python3 main.py"}

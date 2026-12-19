@@ -86,6 +86,8 @@ STAGE_PLAN = "plan"
 STAGE_MOTIF = "motif"
 #: Reviewing a code ticket's diff, after it passed testing.
 STAGE_REVIEW = "review"
+#: Asking the owner about the requirements, before planning.
+STAGE_QUESTIONS = "questions"
 
 # What a ticket is for: the program, or its manual.  A docs ticket needs no
 # design document; it is written and checked against the manual's rules.
@@ -101,6 +103,7 @@ STAGE_VERBS = {
     STAGE_TEST: "testing",
     STAGE_REVIEW: "reviewing",
     STAGE_PLAN: "planning",
+    STAGE_QUESTIONS: "asking about the requirements",
     STAGE_MOTIF: "suggesting motifs",
     STAGE_LAUNCH: "finding how to start",
 }

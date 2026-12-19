@@ -36,7 +36,7 @@ from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
-from .util import plural, read_key, truncate, typed_char
+from .util import plural, read_key, truncate, typed_char, wrap
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
                     RunLogView, TicketView, View, run_stage)
 
@@ -263,6 +263,10 @@ class App:
         self.events_only = False
         #: Whether the projects screen lists archived projects too.
         self.show_archived = False
+        #: When the questions last offered for each project were asked, so
+        #: each set opens by itself once (DB-024); and when yardarm opened.
+        self.offered: Dict[str, float] = {}
+        self.opened = time.time()
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
@@ -371,6 +375,7 @@ class App:
         while self.running:
             self.stdscr.timeout(POLL_MS)
             self.draw()
+            self.offer_questions()
             key = read_key(self.stdscr)
             if key == -1:
                 continue
@@ -1086,6 +1091,9 @@ class App:
         if self.engine.planning(project):
             self.say("Planning is already going for this project.")
             return
+        if project.questions():
+            self.answer_questions(project)
+            return
         if not project.requirements_written() and not dialogs.confirm(
                 self.stdscr, "Plan tickets",
                 "The requirements are still the empty template.\n"
@@ -1093,8 +1101,69 @@ class App:
             return
         self.engine.plan(project)
         agent = self.settings.profile(project.agent).name
-        self.say(f"Planning tickets for {project.name} with {agent}; they "
-                 f"arrive in the Backlog.")
+        if self.settings.questions:
+            self.say(f"{agent} is reading {project.name}'s requirements for "
+                     f"anything to ask you before planning.")
+        else:
+            self.say(f"Planning tickets for {project.name} with {agent}; "
+                     f"they arrive in the Backlog.")
+
+    def offer_questions(self) -> None:
+        """Questions about the requirements that arrive for the project on
+        screen open by themselves, once; those from before yardarm opened
+        wait for P."""
+        project = self.project()
+        if project is None or not os.path.exists(project.questions_file):
+            return
+        asked = project.questions_asked()
+        if self.offered.get(project.slug) == asked:
+            return
+        self.offered[project.slug] = asked
+        if asked >= self.opened:
+            self.answer_questions(project)
+
+    def answer_questions(self, project: Project) -> None:
+        """The questions asked before planning, one at a time; the answers
+        go into the requirements and planning starts."""
+        questions = project.questions()
+        if not questions:
+            return
+        self.offered[project.slug] = project.questions_asked()
+        agent = self.settings.profile(project.agent).name
+        count = len(questions)
+        intro = (f"Before planning, {agent} has "
+                 f"{plural(count, 'question')} about what the requirements "
+                 f"leave open, where the answer changes what gets built. "
+                 f"Your answers are added to requirements.md, under "
+                 f"Decisions, and planning reads them.")
+        choice = dialogs.menu(
+            self.stdscr, f"Questions {theme.glyph('dot')} {project.name}",
+            ["Answer them, one at a time", "Plan without answering",
+             "Later (P on the project asks again)"],
+            text="\n".join(wrap(intro, 60)))
+        if choice not in (0, 1):
+            self.say("The questions wait: P on the project answers them.")
+            return
+        answers: List[Tuple[str, str]] = []
+        for number, item in enumerate(questions if choice == 0 else [], 1):
+            notes = wrap(item["question"], 64)
+            if item["why"]:
+                notes += [""] + wrap(f"Why it matters: {item['why']}", 64)
+            notes += ["", "Blank skips it. Esc plans with the answers so "
+                          "far."]
+            answer = dialogs.prompt(
+                self.stdscr, f"Question {number} of {count}",
+                "Your answer to the question below:", notes=notes)
+            if answer is None:
+                break
+            answers.append((item["question"], answer))
+        if not self.engine.answer(project, answers):
+            self.say("Planning is already going for this project.")
+            return
+        given = sum(1 for _, answer in answers if answer.strip())
+        plan = f"planning tickets for {project.name} with {agent}."
+        self.say(f"{plural(given, 'answer')} added to the requirements; "
+                 f"{plan}" if given else plan[0].upper() + plan[1:])
 
     # -- the manual ------------------------------------------------------------
     def _pick_motif(self, project: Project, title: str

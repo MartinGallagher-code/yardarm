@@ -607,6 +607,103 @@ def test_plan_that_says_nothing(ws, engine, script):
     assert "produced nothing" in project.log_snapshot()[-1].text
 
 
+# ---------------------------------------------------------------------------
+# Questions before planning (DB-024)
+# ---------------------------------------------------------------------------
+
+QUESTIONS = [
+    {"question": "Should a due date carry a time as well?",
+     "why": "Times need a time zone and a different picker."},
+    {"question": "Can a todo belong to more than one list?",
+     "why": "It decides whether lists are tags or folders."},
+]
+
+
+def test_questions_wait_for_the_owner_then_planning_reads_the_answers(
+        ws, engine, script, settings):
+    settings.questions = True
+    script.add("questions", {"final": "Two things are open.\n"
+                             + json.dumps({"questions": QUESTIONS})})
+    project = make(ws)
+    assert engine.plan(project)
+    assert engine.planning(project)
+    assert not engine.plan(project)          # the questions count as going
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions"]
+    assert script.calls()[0]["argv"] == ["--read-only"]
+    prompt = script.calls()[0]["prompt"]
+    assert "A todo app with lists and due dates." in prompt
+    assert "at most 10 questions" in prompt
+    assert project.questions() == QUESTIONS
+    assert project.questions_asked() > 0
+    assert not engine.planning(project) and project.tickets == {}
+    log = [line.text for line in project.log_snapshot()]
+    assert "2 questions about the requirements before planning: P on the " \
+           "project answers them" in log
+    # The owner answers one and skips the other.
+    assert engine.answer(project, [(QUESTIONS[0]["question"], "Dates only."),
+                                   (QUESTIONS[1]["question"], " ")])
+    assert project.questions() == []
+    assert "## Decisions" in project.requirements
+    assert "- **Should a due date carry a time as well?** Dates only." \
+        in project.requirements
+    assert "more than one list" not in project.requirements
+    settle(engine)
+    plan = script.calls()[-1]
+    assert plan["stage"] == "plan"
+    assert "Dates only." in plan["prompt"]
+    assert "holds the owner's answers" in plan["prompt"]
+    assert len(project.tickets) == 2
+    log = [line.text for line in project.log_snapshot()]
+    assert "1 answer added to the requirements, under Decisions" in log
+
+
+def test_nothing_to_ask_goes_straight_to_planning(ws, engine, script,
+                                                  settings):
+    settings.questions = True
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan"]
+    assert len(project.tickets) == 2 and project.questions() == []
+    log = [line.text for line in project.log_snapshot()]
+    assert "Nothing to ask about the requirements; planning goes ahead" \
+        in log
+    assert "## Decisions" not in project.requirements
+
+
+def test_a_questions_run_with_no_answer_does_not_stop_planning(
+        ws, engine, script, settings):
+    settings.questions = True
+    script.add("questions", "I read it all.")
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan"]
+    log = [line.text for line in project.log_snapshot()]
+    assert any(text.startswith("No questions came back (the answer held "
+                               "no questions)") for text in log)
+
+
+def test_the_questions_can_be_turned_off_or_left_unanswered(
+        ws, engine, script, settings):
+    project = make(ws)
+    engine.plan(project)                     # questions = no (the default
+    settle(engine)                           # here, as in 0.9.0)
+    assert [c["stage"] for c in script.calls()] == ["plan"]
+    settings.questions = True
+    script.add("questions", json.dumps({"questions": QUESTIONS}))
+    engine.plan(project)
+    settle(engine)
+    assert engine.answer(project, [])        # plan without answering
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["plan", "questions",
+                                                    "plan"]
+    assert "## Decisions" not in project.requirements
+    log = [line.text for line in project.log_snapshot()]
+    assert "Planning without answering the questions" in log
+
+
 def test_shutdown_stops_runs(ws, settings, script):
     script.add("design", {"final": "x", "sleep": 30})
     eng = Engine(ws, settings)

@@ -128,6 +128,10 @@ timeout_minutes = 60
 ; and scope), before it goes to Review.  A blocking finding sends it back.
 ; A project can turn it on or off for itself (Project > Code review).
 review = yes
+; Whether planning (P) first has the agent read the requirements and ask
+; you about what they leave open; your answers are added to them, under
+; Decisions, before the tickets are planned.
+questions = yes
 ; How long the project's own checks (its check command, run by yardarm
 ; after a tester's PASS) may take before they are stopped and fail.
 check_minutes = 15
@@ -242,6 +246,8 @@ class Settings:
     check_minutes: float = 15.0
     #: Whether code tickets are reviewed after testing.
     review: bool = True
+    #: Whether planning first asks the owner about the requirements.
+    questions: bool = True
     ticket_tokens: int = 0
     usd_per_million_input: float = 0.0
     usd_per_million_output: float = 0.0
@@ -427,6 +433,11 @@ def load() -> Settings:
         settings.review = parser.getboolean("agent", "review", fallback=True)
     except ValueError:
         settings.review = True
+    try:
+        settings.questions = parser.getboolean("agent", "questions",
+                                               fallback=True)
+    except ValueError:
+        settings.questions = True
     try:
         settings.check_minutes = max(
             1.0, parser.getfloat("agent", "check_minutes", fallback=15.0))

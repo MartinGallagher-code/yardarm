@@ -2,6 +2,15 @@
 
 ## 0.10.0 — 2026-12-19
 
+- Questions before planning. `P` first has the agent read the
+  requirements, and any code, and ask up to ten questions about what they
+  leave open, each with why it matters. They open in a dialog on the
+  project's screen (or wait for `P`): answer some, all or none, or plan
+  without answering. The answers are added to `requirements.md` under a
+  dated `## Decisions` block, and the planning run starts and reads them.
+  With nothing to ask, or no answer, planning goes ahead by itself.
+  `questions = no` in the settings plans at once. Before, gaps in the
+  requirements became guesses in the tickets.
 - A conventions file in every project. A new project's workspace gets
   `AGENTS.md`, from a template with sections for the stack, how to run
   it, the test and lint commands, the layout, the style and what done

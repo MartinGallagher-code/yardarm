@@ -129,7 +129,9 @@ On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **edit the conventions** (`C`, below),
-**plan tickets** from the requirements (`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
+**plan tickets** from the requirements (`P`, after answering the agent's
+questions about them, below), **run** it (`x`), open a **shell** in its
+code (`!`), choose
 its agent (or one for each stage), how many of its tickets run at once and
 how many testers check each one, **archive** it (`a` on the projects
 screen, Project → Archive or unarchive), and let it **approve its
@@ -181,6 +183,29 @@ and Enter on one does nothing. A menu longer than the screen scrolls, with
 ▲ and ▼ on its frame where there is more. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
+
+## Questions before planning
+
+Every ticket is planned from the requirements, so a gap in them becomes a
+guess in a ticket. Before planning, then, `P` has the agent read the
+requirements (and the code, if there is any) and ask you about what they
+leave open: up to ten questions, each saying why it matters, and only
+those whose answers would change what gets built. The activity log shows
+it as "Asking about the requirements started with" the agent.
+
+The questions open by themselves when they arrive, if the project is on
+screen, and otherwise wait for `P` on it, from one session to the next.
+You can **answer them** one at a time (a blank answer skips a question,
+and Esc stops asking and plans with the answers so far), **plan without
+answering**, or leave them for **later**. The answers are added to
+`requirements.md` under a `## Decisions` heading, a dated block for each
+time you answer, as `- **The question?** Your answer.`; the planning run
+then starts and reads them, and so does every run after it, as part of the
+requirements. Edit them there like the rest.
+
+With nothing worth asking, the agent says so and planning goes ahead by
+itself, as it does when no questions come back. `questions = no` in the
+settings plans at once, as before 0.10.0.
 
 ## The conventions file
 
@@ -546,6 +571,7 @@ max_attempts = 3
 design_attempts = 3
 timeout_minutes = 60
 review = yes
+questions = yes
 check_minutes = 15
 ticket_tokens = 0
 usd_per_million_input = 0
@@ -589,6 +615,8 @@ opener =
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
 - `review`: whether code tickets are reviewed after testing (above, "Code
   review"); a project can turn it off or on for itself.
+- `questions`: whether planning first asks you about the requirements
+  (above, "Questions before planning").
 - `check_minutes`: how long the project's checks may take; longer, they are
   stopped and fail.
 - `ticket_tokens`: the most tokens one ticket may use before it is held in
