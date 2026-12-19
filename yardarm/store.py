@@ -157,6 +157,9 @@ class Project:
         #: Whether the project approves its own tickets: one that passes
         #: testing is landed (merged, Done) without waiting in Review.
         self.auto_approve = False
+        #: Hidden from the projects screen by its owner.  Nothing else
+        #: changes: its files, tickets and state are as they were.
+        self.archived = False
         self.tickets: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
@@ -251,6 +254,7 @@ class Project:
         self.check_from = str(data.get("check_from") or "")
         self.check_override = str(data.get("check_override") or "")
         self.auto_approve = data.get("auto_approve") is True
+        self.archived = data.get("archived") is True
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -315,6 +319,7 @@ class Project:
             "check_from": self.check_from,
             "check_override": self.check_override,
             "auto_approve": self.auto_approve,
+            "archived": self.archived,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:
@@ -372,6 +377,13 @@ class Project:
         self.save()
         self.log(said_by, LOG_EVENT, f"How to check it: {command}")
         return True
+
+    def set_archived(self, archived: bool) -> None:
+        """Hide the project from the projects screen, or show it again."""
+        self.archived = archived
+        self.save()
+        self.log("", LOG_EVENT, "Archived: hidden from the projects screen"
+                 if archived else "Unarchived: back on the projects screen")
 
     def set_check_override(self, command: str) -> None:
         """The owner's own check command; blank hands the choice back."""

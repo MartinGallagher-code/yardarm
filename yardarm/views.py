@@ -231,7 +231,15 @@ class ProjectsView(View):
         self._log_h = 1
 
     def projects(self, app: "App") -> List[Project]:
-        return app.ws.sorted_projects()
+        """The projects listed: every one with archived ones shown, else
+        those not archived."""
+        return [project for project in app.ws.sorted_projects()
+                if app.show_archived or not project.archived]
+
+    @staticmethod
+    def archived_count(app: "App") -> int:
+        return sum(1 for project in app.ws.projects.values()
+                   if project.archived)
 
     def current_project(self, app: "App") -> Optional[Project]:
         found = self.projects(app)
@@ -254,8 +262,14 @@ class ProjectsView(View):
         footer = ""
         if current is not None:
             footer = truncate(current.path, max(10, w - 10))
-        window(win, y, x, list_h, w, f"Projects ({len(projects)})",
-               self.focus == "list", footer)
+        hidden = self.archived_count(app)
+        title = f"Projects ({len(projects)})"
+        if hidden:
+            title = (f"Projects ({len(projects)}, {hidden} archived)"
+                     if app.show_archived else
+                     f"Projects ({len(projects)}; {hidden} archived, "
+                     f"H shows)")
+        window(win, y, x, list_h, w, title, self.focus == "list", footer)
         self._draw_list(app, win, projects, y + 1, x + 1, list_h - 2, w - 2)
         log_h = h - list_h
         if log_h >= 3:
@@ -286,9 +300,10 @@ class ProjectsView(View):
         body = h - 1
         self._list_h = body
         if not projects:
-            theme.paint(win, y + 2, x + 2,
-                        "No projects yet: F7 (or n) creates one."[: w - 4],
-                        "paneldim")
+            hidden = self.archived_count(app)
+            text = (f"Every project is archived ({hidden}): H shows them."
+                    if hidden else "No projects yet: F7 (or n) creates one.")
+            theme.paint(win, y + 2, x + 2, text[: w - 4], "paneldim")
             return
         self.index = max(0, min(self.index, len(projects) - 1))
         self.top = max(min(self.top, self.index), self.index - body + 1, 0)
@@ -302,9 +317,12 @@ class ProjectsView(View):
             label, state_role = state_label(project)
             base = "cursor" if selected else "panel"
             name = " " + project.name + (" (auto-approve)"
-                                         if project.auto_approve else "")
+                                         if project.auto_approve else "") \
+                + (" (archived)" if project.archived else "")
             segs: DocRow = [(ljust(name, name_w),
-                             "cursorbright" if selected else "panelbright"),
+                             "cursorbright" if selected else
+                             "paneldim" if project.archived else
+                             "panelbright"),
                             (ljust(" " + label, 10),
                              base if selected else state_role)]
             for column, _ in COUNT_COLUMNS:
@@ -364,6 +382,12 @@ class ProjectsView(View):
         if key in (10, 13, curses.KEY_ENTER):
             app.act("board")
             return True
+        if key == ord("a"):
+            app.act("archive")
+            return True
+        if key == ord("H"):
+            app.act("show_archived")
+            return True
         return False
 
     def keybar(self, app: "App") -> List[Tuple[str, str]]:
@@ -373,7 +397,9 @@ class ProjectsView(View):
 
     def hint(self, app: "App") -> str:
         return ("Enter board  n new  r requirements  s start  p pause  "
-                "x run  ! shell  R restart  P plan  Tab log  Esc menu")
+                "x run  ! shell  R restart  P plan  a archive  H "
+                + ("hide archived" if app.show_archived else "show archived")
+                + "  Tab log  Esc menu")
 
 
 # ---------------------------------------------------------------------------

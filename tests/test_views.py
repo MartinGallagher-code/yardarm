@@ -284,6 +284,26 @@ def test_a_ticket_says_which_checks_ran(app, project):
     assert "Checks (" not in shot(app, [curses.KEY_END])
 
 
+def test_archived_projects_are_hidden_until_asked_for(app, ws):
+    with ws.lock:
+        ws.create_project("Alpha", git=False)
+        beta = ws.create_project("Beta", git=False)
+    beta.set_archived(True)
+    text = shot(app, cols=160)
+    assert "Projects (1; 1 archived, H shows)" in text
+    assert "Beta" not in text.split("Activity")[0]
+    assert "a archive" in text and "H show archived" in text
+    app.show_archived = True
+    text = shot(app, cols=160)
+    assert "Projects (2, 1 archived)" in text
+    assert "Beta (archived)" in text
+    assert "H hide archived" in text
+    app.show_archived = False
+    with ws.lock:
+        ws.projects["alpha"].set_archived(True)
+    assert "Every project is archived (2): H shows them." in shot(app)
+
+
 def test_the_run_log(app, project, tmp_path):
     ticket = put(project, model.BACKLOG, "One")
     path = tmp_path / "run.log"

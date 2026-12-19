@@ -98,7 +98,7 @@ Only one yardarm runs on a given root at a time.
 - **Projects.** Every project, its state (running or paused), how many
   tickets are in each column, how many agents are working on it, and the
   running activity log of the one under the cursor. Tab moves between the
-  list and the log.
+  list and the log. Archived projects are left out until `H` shows them.
 - **Board.** One project's kanban board: Backlog, In Process, Testing,
   Review, Blocked, Done, with cancelled tickets at the foot of Done. A card
   shows what is happening to it: the stage an agent is running, a retry
@@ -127,7 +127,8 @@ running work now, or let it finish), **restart from the current state**
 **edit the requirements** (`r`), **plan tickets** from the requirements
 (`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
 its agent (or one for each stage), how many of its tickets run at once and
-how many testers check each one, and let it **approve its
+how many testers check each one, **archive** it (`a` on the projects
+screen, Project → Archive or unarchive), and let it **approve its
 own tickets** (Project → Auto-approve tickets).
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
@@ -176,6 +177,20 @@ and Enter on one does nothing. A menu longer than the screen scrolls, with
 ▲ and ▼ on its frame where there is more. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
+
+## Archiving a project
+
+A project you are not working on can be archived: `a` on the projects
+screen (or Project → Archive or unarchive) asks, then takes it off the
+list. That is all it does. Its directory, tickets and settings stay as
+they are, nothing is deleted, and a project that is running goes on
+running while it is hidden (`p` pauses it first). The list's title counts
+the archived ones.
+
+`H` on the projects screen (or View → Archived projects too) lists every
+project, archived ones too, marked "(archived)"; `a` on an archived one
+brings it back. `H` again hides them. Archiving is kept in the project's
+`project.json`, so a project stays archived from one session to the next.
 
 ## Auto-approve
 

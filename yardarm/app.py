@@ -102,6 +102,7 @@ MENUS: List[dict] = [
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
         {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
+        {"label": "Arch~i~ve or unarchive...", "name": "archive"},
         {"sep": True},
         {"label": "All pro~j~ects", "name": "projects"},
         {"label": "E~x~it", "name": "quit", "key": "F10"},
@@ -135,6 +136,8 @@ MENUS: List[dict] = [
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
+        {"label": "~A~rchived projects too", "name": "show_archived",
+         "key": "H"},
         {"label": "~C~olours...", "name": "colours"},
     ]},
     {"label": "~M~anual", "name": "manual", "items": [
@@ -159,7 +162,7 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
                  "run_command", "check_command", "shell", "files",
-                 "view_file", "edit_file", "auto_approve"}
+                 "view_file", "edit_file", "auto_approve", "archive"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -249,6 +252,8 @@ class App:
         self.views: List[View] = [ProjectsView()]
         self.running = True
         self.events_only = False
+        #: Whether the projects screen lists archived projects too.
+        self.show_archived = False
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
@@ -433,6 +438,10 @@ class App:
                 entry["disabled"] = True
             if name == "events_only":
                 entry["checked"] = self.events_only
+            if name == "show_archived":
+                entry["checked"] = self.show_archived
+            if name == "archive" and project is not None:
+                entry["checked"] = project.archived
             if name == "start" and project is not None:
                 entry["checked"] = project.state == model.RUNNING
             if name == "auto_approve" and project is not None:
@@ -502,6 +511,7 @@ class App:
             "open_file": self.a_open_file,
             "run": self.a_run, "run_command": self.a_run_command,
             "check_command": self.a_check_command,
+            "archive": self.a_archive, "show_archived": self.a_show_archived,
             "shell": self.a_shell, "files": self.a_files,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
@@ -575,6 +585,45 @@ class App:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
         self.views.append(LogView(project, ticket.id))
+
+    def a_archive(self) -> None:
+        """Hide the project from the projects screen, or bring it back."""
+        project = self.project()
+        assert project is not None
+        if project.archived:
+            with self.ws.lock:
+                project.set_archived(False)
+            self.say(f"{project.name} is back on the projects screen.")
+            return
+        notes = [f"{project.name} goes from the projects screen. Nothing "
+                 f"is deleted or changed: its files, tickets and settings "
+                 f"stay as they are."]
+        if project.state == model.RUNNING:
+            notes.append("It is running, and goes on working while it is "
+                         "hidden; p pauses it first.")
+        notes.append("H (View > Archived projects too) lists archived "
+                     "projects, and a there brings one back.")
+        if not dialogs.confirm(self.stdscr, f"Archive {project.name}?",
+                               " ".join(notes)):
+            return
+        with self.ws.lock:
+            project.set_archived(True)
+        if not self.show_archived:
+            # Its board and pages go with it: back to the projects screen.
+            while len(self.views) > 1 and not isinstance(self.view,
+                                                         ProjectsView):
+                self.views.pop()
+        self.say(f"{project.name} is archived. H shows archived projects.")
+
+    def a_show_archived(self) -> None:
+        self.show_archived = not self.show_archived
+        hidden = sum(1 for p in self.ws.projects.values() if p.archived)
+        if self.show_archived:
+            self.say(f"Archived projects shown ({hidden}); a on one brings "
+                     f"it back." if hidden else
+                     "No project is archived. a archives the one selected.")
+        else:
+            self.say("Archived projects hidden.")
 
     def a_events_only(self) -> None:
         self.events_only = not self.events_only

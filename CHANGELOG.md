@@ -38,6 +38,12 @@
   a change to an existing test is named in the comment so a weakened test
   is seen. Testers are told so. Before, a tester could change the program
   it was judging.
+- Archive a project: `a` on the projects screen (or Project → Archive or
+  unarchive) asks, then hides it from the list, and changes nothing else:
+  its files, tickets and state stay as they are, and a running project
+  goes on running. `H` (View → Archived projects too) lists every project,
+  archived ones marked, and `a` on one brings it back. The list's title
+  counts the archived projects; archiving is kept in `project.json`.
 - A build answer with no `YARDARM-RESULT:` line is a failed run, tried
   again. Before, a clean exit without one was taken as DONE, though the
   agent may have stopped half way.

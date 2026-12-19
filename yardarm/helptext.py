@@ -64,6 +64,11 @@ SECTIONS = (
         ("F4", "The activity log, full size."),
         ("F8", "Restart from the current state."),
         ("F9", "Plan tickets from the requirements."),
+        ("a", "Archive the project (asks first): it goes from this list, "
+              "and nothing else about it changes. On an archived project, "
+              "a brings it back."),
+        ("H", "Show archived projects too, marked as such, or hide them "
+              "again (also View > Archived projects too)."),
     )),
     HelpSection("Board", (
         ("Left/Right Tab", "Move between columns."),

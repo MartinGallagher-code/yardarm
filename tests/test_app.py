@@ -15,6 +15,7 @@ import pytest
 from yardarm import app as app_module
 from yardarm import config, model, theme
 from yardarm.app import App, FKEYS, LETTERS, MENUS, main
+from yardarm.store import Project
 from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
@@ -1252,3 +1253,57 @@ def test_the_ticket_page_says_held_and_cancelled(app, ws):
     app.views.pop()
     text = draw(app, TicketView(project, gone.id))
     assert "cancelled: never worked on" in text and "Cancelled" in text
+
+
+# ---------------------------------------------------------------------------
+# Archiving a project (DB-028)
+# ---------------------------------------------------------------------------
+
+def test_archiving_hides_a_project_and_H_shows_it_again(app, monkeypatch):
+    with app.ws.lock:
+        keep = app.ws.create_project("Alpha", git=False)
+        hide = app.ws.create_project("Beta", git=False)
+    projects = app.views[0]
+    projects.select(app, hide)
+    # Asked first; No keeps it.
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    key(app, "a")
+    assert not hide.archived
+    assert "Nothing is deleted" in str(scripted.seen[0])
+    key(app, "a")
+    assert hide.archived
+    assert "Beta is archived" in app.message
+    assert projects.projects(app) == [keep]
+    with app.ws.lock:
+        assert Project(hide.path).load().archived     # kept on disk
+    assert os.path.isdir(hide.path)                    # nothing deleted
+    # H lists every project, archived ones too; a brings one back.
+    key(app, "H")
+    assert app.show_archived
+    assert projects.projects(app) == [keep, hide]
+    assert "Archived projects shown (1)" in app.message
+    entry = [i for i in app._menu_items(3) if i.get("name") ==
+             "show_archived"]
+    assert entry and entry[0]["checked"]
+    projects.select(app, hide)
+    ScriptedDialogs(monkeypatch)                       # no question
+    key(app, "a")
+    assert not hide.archived
+    assert "back on the projects screen" in app.message
+    key(app, "H")
+    assert not app.show_archived
+    assert projects.projects(app) == [keep, hide]
+
+
+def test_archiving_from_its_board_goes_back_to_the_projects(app,
+                                                           monkeypatch):
+    project = project_with_board(app)
+    project.state = model.RUNNING
+    scripted = ScriptedDialogs(monkeypatch, confirm=[True])
+    app.act("archive")
+    assert "goes on working while it is hidden" in str(scripted.seen[0])
+    assert project.archived and project.state == model.RUNNING
+    assert len(app.views) == 1
+    assert app.project() is None
+    entry = [i for i in app._menu_items(1) if i.get("name") == "archive"]
+    assert entry and entry[0].get("disabled")
