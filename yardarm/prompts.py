@@ -295,8 +295,76 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: One tester's share of a fanned-out test: (its number, how many testers,
+#: the numbers of the acceptance criteria it checks, counting from 1).
+Share = Tuple[int, int, List[int]]
+
+
+def criteria_label(numbers: List[int]) -> str:
+    """``criteria 3-5`` or ``criterion 2``: which criteria a share holds."""
+    if not numbers:
+        return "no criteria"
+    if len(numbers) == 1:
+        return f"criterion {numbers[0]}"
+    if numbers == list(range(numbers[0], numbers[-1] + 1)):
+        return f"criteria {numbers[0]}-{numbers[-1]}"
+    return "criteria " + ", ".join(str(n) for n in numbers)
+
+
+def _share(ticket: Ticket, share: Share) -> str:
+    part, parts, numbers = share
+    items = model.as_items(ticket.design.get("acceptance_criteria"))
+    listed = "\n".join(f"{n}. {items[n - 1]}" for n in numbers
+                       if 0 < n <= len(items))
+    return (f"# Your share\nYou are tester {part} of {parts}, working at the "
+            "same time as the others. The acceptance criteria are shared out "
+            "among you: check only these, numbered as in the design "
+            "document's list. The other testers check the rest.\n" + listed)
+
+
 def test_prompt(name: str, requirements: str, ticket: Ticket,
-                others: List[Ticket]) -> str:
+                others: List[Ticket], share: Optional[Share] = None) -> str:
+    """Ask for the ticket to be tested: every acceptance criterion, or with
+    ``share`` only this tester's part of them, others testing beside it."""
+    if share is None:
+        todo = ("# What to do\n"
+                "- Run the project's tests. Write the tests the test plan "
+                "calls for if they are missing, and run them.\n"
+                "- Check every acceptance criterion, one by one, with "
+                "evidence.\n"
+                "- If a library the project needs is not installed, install "
+                "it inside the project's directory (for Python, into .venv) "
+                "and run the program with it.\n"
+                "- You may add or fix tests. Do not implement missing "
+                "behaviour yourself: report it, so the ticket goes back to be "
+                "built.")
+        answer = "List each acceptance criterion"
+    else:
+        part = share[0]
+        suite = ("- Run the project's whole test suite, and write the tests "
+                 "the test plan calls for if they are missing.\n"
+                 if part == 1 else
+                 "- Run the tests your criteria need; tester 1 runs the "
+                 "project's whole suite.\n")
+        todo = ("# What to do\n" + suite +
+                "- Check each of your acceptance criteria, one by one, with "
+                "evidence.\n"
+                "- If a library the project needs is not installed, install "
+                "it inside the project's directory (for Python, into .venv) "
+                "and run the program with it. Another tester may be "
+                "installing at the same moment: if the install collides, wait "
+                "and try again.\n"
+                "- You may add or fix tests. Do not implement missing "
+                "behaviour yourself: report it, so the ticket goes back to be "
+                "built.\n"
+                "- The other testers work in this directory at the same time. "
+                "Do not change or delete the files the build made, or a test "
+                "another tester may be running. Put any test you add in a new "
+                f"file of your own whose name ends in _part{part} "
+                f"(tests/test_{ticket.id.lower().replace('-', '_')}"
+                f"_part{part}.py, say), and anything else you create in a "
+                "temporary directory.")
+        answer = "List each of your acceptance criteria"
     return _join(
         f"You are the tester for the project \"{name}\". Its code is in the "
         "current directory. Ticket " + ticket.id + " has been implemented; "
@@ -306,18 +374,11 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         "## Design document\n" + render_design(ticket.design),
         _notes(ticket),
         _discussion(ticket),
-        "# What to do\n"
-        "- Run the project's tests. Write the tests the test plan calls for "
-        "if they are missing, and run them.\n"
-        "- Check every acceptance criterion, one by one, with evidence.\n"
-        "- If a library the project needs is not installed, install it "
-        "inside the project's directory (for Python, into .venv) and run "
-        "the program with it.\n"
-        "- You may add or fix tests. Do not implement missing behaviour "
-        "yourself: report it, so the ticket goes back to be built.",
+        _share(ticket, share) if share is not None else "",
+        todo,
         _evidence(),
         _how_to_run(),
-        "# Your answer\nList each acceptance criterion with PASS or FAIL and "
+        f"# Your answer\n{answer} with PASS or FAIL and "
         "the evidence: for one about what the program does, the command you "
         "ran and what you saw. Then end your final message with one line of "
         "its own, exactly:\n"

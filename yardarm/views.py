@@ -20,7 +20,7 @@ from __future__ import annotations
 import curses
 import os
 import time
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from . import files, model, theme
 from .model import Ticket
@@ -34,6 +34,15 @@ if TYPE_CHECKING:                                     # pragma: no cover
 
 #: One run of text in a row of a document: (text, role).
 Seg = Tuple[str, str]
+def run_stage(run: Dict[str, Any]) -> str:
+    """A run's stage, with which tester it was of a fanned-out test:
+    ``test 2/3``."""
+    stage = str(run.get("stage", "?"))
+    if run.get("parts"):
+        stage += f" {run.get('part', '?')}/{run.get('parts')}"
+    return stage
+
+
 #: A row of a document: its runs, left to right.
 DocRow = List[Seg]
 
@@ -553,7 +562,7 @@ class BoardView(View):
         if task is not None and not task.discard:
             return (f"{model.STAGE_VERBS[task.stage].capitalize()} for "
                     f"{duration(now - task.started)} with {task.agent} "
-                    f"(run {task.number}).", "busy")
+                    f"({task.what()}).", "busy")
         if ticket.column == model.CANCELLED:
             return ("Cancelled: never worked on, nothing merged. m moves it "
                     "back.", "paneldim")
@@ -788,7 +797,7 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.line(("Now ", "label"),
                  (f"{model.STAGE_VERBS[task.stage]} for "
                   f"{duration(now - task.started)} with {task.agent} "
-                  f"(run {task.number}) -- o shows its output", "busy"))
+                  f"({task.what()}) -- o shows its output", "busy"))
     elif ticket.waiting:
         doc.line(("Now ", "label"),
                  (f"waiting in Blocked for "
@@ -894,7 +903,7 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
             role = "bad"
         used = Usage.from_dict(run.get("usage"))
         doc.line((f"  #{run.get('n', '?'):<3}", "cardid"),
-                 (f"{run.get('stage', '?'):<10}", "panelbright"),
+                 (f"{run_stage(run):<10}", "panelbright"),
                  (f"{run.get('agent', ''):<8}", "label"),
                  (f"{stamp(started)}  {took:>7}  ", "textdim"),
                  (f"{tokens(used.tokens) if used.reported else '-':>6} tok  ",

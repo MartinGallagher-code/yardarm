@@ -130,8 +130,11 @@ class Project:
         self.next_number = 1
         #: The agent profile this project uses; blank for the default.
         self.agent = ""
-        #: How many runs at once on this project; 0 for the default.
+        #: How many tickets at once on this project; 0 for the default.
         self.parallel = 0
+        #: How many parallel runs one ticket's stage may use; 0 for the
+        #: default.
+        self.fan_out = 0
         #: Tokens used by runs that belong to no ticket: planning, motifs.
         self.other_usage: Dict[str, Any] = {}
         #: How a person starts the project, as the agent last said it: a
@@ -222,10 +225,12 @@ class Project:
         self.agent = str(data.get("agent") or "")
         try:
             self.parallel = max(0, int(data.get("parallel", 0) or 0))
+            self.fan_out = max(0, int(data.get("fan_out", 0) or 0))
             usage = data.get("other_usage")
             self.other_usage = usage if isinstance(usage, dict) else {}
         except (TypeError, ValueError):
             self.parallel = 0
+            self.fan_out = 0
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
         self.run_override = str(data.get("run_override") or "")
@@ -284,6 +289,7 @@ class Project:
             "next_number": self.next_number,
             "agent": self.agent,
             "parallel": self.parallel,
+            "fan_out": self.fan_out,
             "other_usage": self.other_usage,
             "run_command": self.run_command,
             "run_from": self.run_from,

@@ -23,7 +23,9 @@ every running project's tickets are worked on, several at once:
    passes only if the tester ran it and saw the result, never on reading
    the code or on a test that mocks it; a program that cannot run (a
    library missing, say) fails, naming what to install. A failure sends it
-   back to be built again.
+   back to be built again. With `fan_out` above 1, the criteria are shared
+   out among that many testers working side by side (below, "Testers side
+   by side").
 4. **Review.** Passing tickets wait for you. Only you move a ticket from
    Review to Done, unless you let a project approve its own (below,
    "Auto-approve").
@@ -123,7 +125,8 @@ running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
 **edit the requirements** (`r`), **plan tickets** from the requirements
 (`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
-its agent and how many of its tickets run at once, and let it **approve its
+its agent, how many of its tickets run at once and how many testers check
+each one, and let it **approve its
 own tickets** (Project → Auto-approve tickets).
 
 On the board: **create** tickets (`n`), **edit** them (`e`), add **notes**
@@ -456,6 +459,7 @@ git = yes
 use = codex
 max_parallel = 2
 project_parallel = 1
+fan_out = 1
 max_processes = 300
 max_memory = 50
 nice = 10
@@ -480,9 +484,13 @@ opener =
 
 - `use`: the default agent. A project can choose its own.
 - `max_parallel`: agent runs at once, across every project. Each run is
-  many processes, so keep it small on a laptop.
-- `project_parallel`: runs at once on one project, unless the project sets
-  its own.
+  many processes, so keep it small on a laptop. Every tester of a ticket
+  tested side by side counts as a run.
+- `project_parallel`: tickets worked on at once in one project, unless the
+  project sets its own.
+- `fan_out`: how many testers may check one ticket side by side, 1 to 8;
+  1 tests each ticket in one run. A project can set its own (Project →
+  Parallel work).
 - `max_processes`, `max_memory`: past this many processes, or this share of
   the machine's memory (percent), for all the agents together, every run is
   stopped and every project paused (below, "Keeping the machine yours");
@@ -515,6 +523,28 @@ With git on, several runs on one project work on separate branches, so
 meet as a merge conflict when the second goes to Done. With `git = no` they
 share the workspace and can touch the same files at once; set
 `project_parallel` to 1 for such a project (Project → Parallel work).
+
+### Testers side by side
+
+With `fan_out` above 1, yardarm tests a ticket with several agent runs at
+once instead of one. It shares the ticket's acceptance criteria out among
+them in order, as evenly as they go (five criteria and three testers: 1-2,
+3-4 and 5), and never makes more testers than there are criteria or than
+there is room for under `max_parallel`. Each tester is told which criteria
+are its own and checks only those. The first also runs the project's whole
+test suite; the others run only what their criteria need, and each puts any
+new test in a file of its own (ending `_part2`, `_part3`, ...) so that
+testers working in the same worktree do not write over each other.
+
+The ticket passes only if every tester passes. One FAIL sends it back to be
+built, with every failing tester's reason in one comment ("Tester 2 of 3
+(criteria 3-4): ..."); a tester that gives no PASS or FAIL counts as a
+failed run, as a single tester's would. Each tester is a run of its own in
+the ticket's history and has its own output (`o`); their lines in the log
+start `[2/3]`. Stopping the ticket, pausing the project or reaching the
+ticket's token cap stops every tester at once. Only the testing of a code
+ticket is shared out; designing, building and documentation tickets are one
+run each.
 
 ## Colours
 

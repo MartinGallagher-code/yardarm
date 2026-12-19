@@ -222,17 +222,30 @@ def test_requirements_in_an_outside_editor(app, monkeypatch, settings):
 def test_agent_and_parallel(app, monkeypatch, settings):
     settings.profiles["zzz"] = settings.profiles["stub"]
     project = project_with_board(app)
-    ScriptedDialogs(monkeypatch, menu=[3], prompt=["3"])
+    scripted = ScriptedDialogs(monkeypatch, menu=[3], prompt=["3", "2"])
     app.act("agent")
     assert project.agent == "zzz"
     app.act("parallel")
     assert project.parallel == 3
+    assert project.fan_out == 2
+    assert "tickets of" in str(scripted.seen[1])
+    assert "testers" in str(scripted.seen[2])
+    assert "up to 3 tickets at once, 2 testers a ticket" in app.message
     ScriptedDialogs(monkeypatch, menu=[0], prompt=["many"])
     app.act("agent")
     assert project.agent == ""
     app.act("parallel")
     assert "not a number" in app.message
     assert project.parallel == 3
+    # A tester count that is not a number leaves the testers as they were;
+    # one past the most is held to it.
+    ScriptedDialogs(monkeypatch, prompt=["2", "few"])
+    app.act("parallel")
+    assert project.parallel == 2 and project.fan_out == 2
+    assert "the testers were not a number" in app.message
+    ScriptedDialogs(monkeypatch, prompt=["2", "99"])
+    app.act("parallel")
+    assert project.fan_out == 8
 
 
 def test_auto_approve_asks_before_it_goes_on(app, monkeypatch, settings):

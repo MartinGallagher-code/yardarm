@@ -71,6 +71,17 @@ def test_settings_can_be_changed_and_broken():
     assert "; Colour scheme" in text
 
 
+def test_testers_a_ticket_are_read_and_kept_in_bounds():
+    config.ensure_config()
+    assert config.load().fan_out == 1
+    text = open(config.config_path(), encoding="utf-8").read()
+    assert "; fan_out = 1" in text or "fan_out = 1" in text
+    for given, kept in (("3", 3), ("20", config.MAX_FAN_OUT), ("0", 1),
+                        ("lots", 1)):
+        assert config.save_value("agent", "fan_out", given)
+        assert config.load().fan_out == kept
+
+
 def test_save_value_without_a_file(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "ensure_config",
                         lambda: str(tmp_path / "missing" / "config.ini"))

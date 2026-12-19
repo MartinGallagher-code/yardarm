@@ -81,6 +81,7 @@ class StubScript:
     def __init__(self, directory: str) -> None:
         self.path = os.path.join(directory, "stub-script.json")
         self.queues: dict = {}
+        self.matches: dict = {}
         self.save()
 
     def add(self, stage: str, *answers) -> "StubScript":
@@ -88,8 +89,18 @@ class StubScript:
         self.save()
         return self
 
+    def match(self, stage: str, contains: str, answer) -> "StubScript":
+        """Answer every run of ``stage`` whose prompt holds ``contains``
+        with ``answer``, ahead of the queue and never used up: how runs
+        going side by side are told apart."""
+        self.matches.setdefault(stage, []).append(
+            {"contains": contains, "answer": answer})
+        self.save()
+        return self
+
     def save(self) -> None:
-        data = {"queues": self.queues, "design": good_design()}
+        data = {"queues": self.queues, "match": self.matches,
+                "design": good_design()}
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump(data, handle)
 

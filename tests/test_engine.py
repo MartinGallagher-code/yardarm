@@ -12,7 +12,7 @@ import time
 import pytest
 
 from yardarm import model
-from yardarm.engine import Engine, backoff
+from yardarm.engine import Engine, backoff, share_out
 from yardarm.store import LOG_ERROR, Project, Workspace
 
 from support import good_design, stub_profile, wait_for
@@ -1241,3 +1241,212 @@ def test_set_dependencies_keeps_only_what_can_be_waited_for(
     assert b.depends_on == []
     assert any(f"Depends on {a.id}" in line.text
                for line in project.log_snapshot())
+
+
+# ---------------------------------------------------------------------------
+# Testers side by side (fan_out, DB-019)
+# ---------------------------------------------------------------------------
+
+def test_criteria_are_shared_out_evenly_and_in_order():
+    assert share_out(5, 3) == [[1, 2], [3, 4], [5]]
+    assert share_out(5, 2) == [[1, 2, 3], [4, 5]]
+    assert share_out(4, 4) == [[1], [2], [3], [4]]
+    assert share_out(7, 3) == [[1, 2, 3], [4, 5], [6, 7]]
+
+
+def _tester(part: int, parts: int = 3) -> str:
+    return f"You are tester {part} of {parts},"
+
+
+def _test_runs(ticket) -> list:
+    return [run for run in ticket.runs if run["stage"] == "test"]
+
+
+def test_testers_run_side_by_side_and_all_must_pass(ws, engine, script,
+                                                     settings):
+    settings.max_parallel = 4
+    settings.fan_out = 3
+    for part in (1, 2, 3):
+        script.match("test", _tester(part),
+                     {"final": f"Tester {part}: my criteria hold.\n"
+                               "YARDARM-RESULT: PASS", "sleep": 1})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+    tests = _test_runs(ticket)
+    assert [(r["part"], r["parts"]) for r in tests] == [(1, 3), (2, 3), (3, 3)]
+    # Five criteria, shared out as evenly as they go, neighbours together.
+    assert [r["criteria"] for r in tests] == [[1, 2], [3, 4], [5]]
+    assert [r["outcome"] for r in tests] == ["passed"] * 3
+    assert len({r["log"] for r in tests}) == 3
+    calls = [c for c in script.calls() if c["stage"] == "test"]
+    assert len(calls) == 3
+    # Each slept a second, and all three had started before any could end.
+    times = sorted(c["time"] for c in calls)
+    assert times[-1] - times[0] < 0.9
+    by_part = {part: next(c["prompt"] for c in calls
+                          if _tester(part) in c["prompt"])
+               for part in (1, 2, 3)}
+    assert "criteria 1-2" not in by_part[1]      # the prompt lists them
+    assert "\n3. Acceptance criteria item 3" in by_part[2]
+    assert "\n1. Acceptance criteria item 1" not in by_part[2]
+    assert "whole test suite" in by_part[1]
+    assert "tester 1 runs the project's whole suite" in by_part[2]
+    assert "_part3" in by_part[3]
+    # One comment carries every tester's summary.
+    summary = next(c["text"] for c in reversed(ticket.comments)
+                   if c.get("stage") == "test")
+    assert "Tester 1 of 3 (criteria 1-2):" in summary
+    assert "Tester 3 of 3 (criterion 5):" in summary
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "runs 3-5, 3 testers side by side" in log
+    assert "[2/3] " in log
+
+
+def test_one_failing_tester_fails_the_ticket(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(2),
+                 {"final": "Criterion 3 does not hold.\n"
+                           "YARDARM-RESULT: FAIL: the due date is lost on "
+                           "save"})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed tests"
+                              for r in ticket.runs))
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.attempts == 1
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "failed tests", "passed"]
+    failed = next(c["text"] for c in reversed(ticket.comments)
+                  if c["text"].startswith("Tests failed"))
+    assert failed.startswith("Tests failed: Tester 2 of 3 (criteria 3-4): "
+                             "the due date is lost on save")
+
+
+def test_a_tester_with_no_verdict_fails_the_run(ws, engine, script,
+                                                 settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(3), {"final": "I looked around."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed"
+                              for r in ticket.runs))
+    # A broken tester is a failed run, tried again, never a pass.
+    assert ticket.column == model.TESTING
+    assert ticket.attempts == 1
+    assert ticket.retry_after > time.time()
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "passed", "failed"]
+    assert any(c["text"].startswith("Runs 3-5 (test) failed: Tester 3 of 3 "
+                                    "(criterion 5) (run 5): the tester gave "
+                                    "no PASS or FAIL")
+               for c in ticket.comments)
+
+
+def test_fan_out_stays_inside_max_parallel(ws, engine, script, settings):
+    settings.max_parallel = 2
+    settings.fan_out = 3
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r["criteria"] for r in _test_runs(ticket)] == [[1, 2, 3], [4, 5]]
+
+
+def test_testers_take_room_from_other_tickets(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.project_parallel = 2
+    settings.fan_out = 2
+    project = make(ws)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    with engine.lock:
+        for ticket in (first, second):
+            ticket.design = good_design()
+            ticket.design_status = model.DESIGN_COMPLETE
+            project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+    script.add("test", *[{"final": "YARDARM-RESULT: PASS", "sleep": 1}
+                         for _ in range(4)])
+    started(engine, project)
+    engine.tick()
+    # Two testers for the first ticket leave room for one run, not two.
+    assert engine.task_for(project, first.id).size == 2
+    assert engine.task_for(project, second.id).size == 1
+    assert engine.status() == "Agents 3/3"
+    settle(engine)
+
+
+def test_a_project_sets_its_own_testers(ws, engine, script, settings):
+    settings.max_parallel = 4
+    project = make(ws)
+    project.fan_out = 2
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r["parts"] for r in _test_runs(ticket)] == [2, 2]
+
+
+def test_only_a_code_tickets_test_fans_out(ws, engine, script, settings):
+    settings.max_parallel = 4
+    settings.fan_out = 3
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r.get("parts") for r in ticket.runs
+            if r["stage"] != "test"] == [None, None]
+
+
+def test_stopping_stops_every_tester(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.add("test", *[{"final": "YARDARM-RESULT: PASS", "sleep": 30}
+                         for _ in range(3)])
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.TESTING)
+    engine.tick()
+    wait_for(lambda: len([c for c in script.calls()
+                          if c["stage"] == "test"]) == 3,
+             what="three testers to start")
+    began = time.monotonic()
+    engine.pause_project(project, stop_running=True)
+    settle(engine)
+    assert time.monotonic() - began < 15
+    assert [r["outcome"] for r in _test_runs(ticket)] == ["stopped"] * 3
+    assert ticket.column == model.TESTING
+    assert ticket.active is None
+
+
+def test_the_token_cap_counts_every_tester(ws, engine, script, settings):
+    settings.ticket_tokens = 25000
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.add("design", {"final": json.dumps(good_design()),
+                          "lines": ["tokens used: 20,000"]})
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "lines": ["tokens used: 1,000"]})
+    script.match("test", _tester(1), {"final": "YARDARM-RESULT: PASS",
+                                      "lines": ["tokens used: 9,000"]})
+    for part in (2, 3):
+        script.match("test", _tester(part),
+                     {"final": "YARDARM-RESULT: PASS", "sleep": 30})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    began = time.monotonic()
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    # The first tester took the ticket past its cap, so the others were
+    # stopped rather than left to spend more.
+    assert time.monotonic() - began < 25
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "stopped", "stopped"]
+    assert ticket.usage.tokens == 30000
+    assert "over its cap" in ticket.comments[-1]["text"]

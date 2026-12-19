@@ -9,6 +9,7 @@ the final message to LAST_MESSAGE_FILE as ``codex exec -o`` would, prints it
 too, and exits with the answer's exit code.
 """
 
+import fcntl
 import json
 import os
 import sys
@@ -45,23 +46,34 @@ def main() -> int:
     with open(path, encoding="utf-8") as handle:
         script = json.load(handle)
     counts_path = path + ".counts"
-    counts = {}
-    if os.path.exists(counts_path):
-        with open(counts_path, encoding="utf-8") as handle:
-            counts = json.load(handle)
-    index = counts.get(stage, 0)
-    counts[stage] = index + 1
-    with open(counts_path, "w", encoding="utf-8") as handle:
-        json.dump(counts, handle)
-    with open(path + ".calls", "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"stage": stage, "argv": sys.argv[3:],
-                                 "cwd": os.getcwd(), "nice": os.nice(0),
-                                 "mark": os.environ.get("YARDARM_AGENT", ""),
-                                 "prompt": prompt}) + "\n")
+    # Runs side by side (a fanned-out stage) take their places in turn.
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        counts = {}
+        if os.path.exists(counts_path):
+            with open(counts_path, encoding="utf-8") as handle:
+                counts = json.load(handle)
+        index = counts.get(stage, 0)
+        counts[stage] = index + 1
+        with open(counts_path, "w", encoding="utf-8") as handle:
+            json.dump(counts, handle)
+        with open(path + ".calls", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "stage": stage, "argv": sys.argv[3:], "cwd": os.getcwd(),
+                "nice": os.nice(0),
+                "mark": os.environ.get("YARDARM_AGENT", ""),
+                "prompt": prompt, "time": time.time()}) + "\n")
 
+    # An answer matched to the prompt goes first, and is never used up.
+    matched = [entry["answer"]
+               for entry in script.get("match", {}).get(stage, [])
+               if entry["contains"] in prompt]
     queue = script.get("queues", {}).get(stage, [])
-    answer = queue[index] if index < len(queue) \
-        else default_answer(stage, script["design"])
+    if matched:
+        answer = matched[0]
+    else:
+        answer = queue[index] if index < len(queue) \
+            else default_answer(stage, script["design"])
     if isinstance(answer, str):
         answer = {"final": answer}
     for line in answer.get("lines", ["thinking...", "working..."]):

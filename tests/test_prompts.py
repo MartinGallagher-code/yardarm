@@ -55,6 +55,27 @@ def test_build_and_test_prompts_carry_the_design():
     assert "PASS" in check and "FAIL" in check
 
 
+def test_a_tester_with_a_share_checks_only_its_criteria():
+    """Testers side by side each get their own criteria (DB-019)."""
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    whole = prompts.test_prompt("Todo", "Reqs.", t, [t])
+    assert "Your share" not in whole
+    first = prompts.test_prompt("Todo", "Reqs.", t, [t], share=(1, 2, [1, 2]))
+    second = prompts.test_prompt("Todo", "Reqs.", t, [t],
+                                 share=(2, 2, [3, 4, 5]))
+    assert "You are tester 1 of 2" in first
+    assert "\n2. Acceptance criteria item 2" in first
+    assert "\n3. Acceptance criteria item 3" not in first
+    assert "whole test suite" in first
+    assert "You are tester 2 of 2" in second
+    assert "_part2" in second
+    assert "\n1. Acceptance criteria item 1" not in second
+    assert prompts.criteria_label([3, 4, 5]) == "criteria 3-5"
+    assert prompts.criteria_label([2]) == "criterion 2"
+    assert prompts.criteria_label([1, 3]) == "criteria 1, 3"
+    assert prompts.criteria_label([]) == "no criteria"
+
+
 def test_the_tester_passes_what_the_program_does_only_on_seeing_it():
     """A criterion about what the program makes passes only when the tester
     ran it and saw the result; a program that cannot run fails (DB-012)."""

@@ -32,13 +32,13 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
                manual, model, oldnames, textedit, theme)
-from .config import Settings
+from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
 from .util import plural, read_key, truncate, typed_char
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
-                    RunLogView, TicketView, View)
+                    RunLogView, TicketView, View, run_stage)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -828,11 +828,11 @@ class App:
     def a_quit(self) -> None:
         """F10, Ctrl-C and Exit: always asked first, No the default, so a
         stray key does not end the session."""
-        live = self.engine.live()
+        live = self.engine.live_runs()
         text = "Quit yardarm?"
         if live:
-            text = (f"{plural(len(live), 'agent run')} going. Quitting stops "
-                    f"{'it' if len(live) == 1 else 'them'};\nthe work is "
+            text = (f"{plural(live, 'agent run')} going. Quitting stops "
+                    f"{'it' if live == 1 else 'them'};\nthe work is "
                     f"picked up again the next time yardarm runs.\n\n"
                     + text)
         if dialogs.confirm(self.stdscr, "Quit", text):
@@ -948,7 +948,7 @@ class App:
         self.say(f"{project.name}: restarted from the current state.")
 
     def a_stop_all(self) -> None:
-        live = len(self.engine.live())
+        live = self.engine.live_runs()
         total = self.engine.process_total()
         if not dialogs.confirm(
                 self.stdscr, "Stop all agents",
@@ -1127,12 +1127,14 @@ class App:
         assert project is not None
         answer = dialogs.prompt(
             self.stdscr, "Parallel work",
-            f"How many agent runs may work on {project.name} at once?",
+            f"How many tickets of {project.name} may be worked on at once?",
             default=str(project.parallel or self.settings.project_parallel),
             notes=[f"0 uses the default ({self.settings.project_parallel}); "
-                   f"at most {self.settings.max_parallel} run in all.",
-                   "Runs share the project's directory, so more than one",
-                   "can step on each other's changes."])
+                   f"at most {self.settings.max_parallel} runs go at once "
+                   f"in all.",
+                   "Without git worktrees, tickets share the project's",
+                   "directory, so more than one can step on each other's",
+                   "changes."])
         if answer is None:
             return
         try:
@@ -1143,9 +1145,34 @@ class App:
         with self.ws.lock:
             project.parallel = value
             project.save()
+        answer = dialogs.prompt(
+            self.stdscr, "Parallel work",
+            f"How many testers may check one of {project.name}'s tickets "
+            f"at once?",
+            default=str(project.fan_out or self.settings.fan_out),
+            notes=[f"0 uses the default ({self.settings.fan_out}); at most "
+                   f"{MAX_FAN_OUT}.",
+                   "Above 1, a ticket's acceptance criteria are shared out",
+                   "among that many test runs going side by side, and it",
+                   "passes only if all of them pass. Each tester counts",
+                   f"toward the {self.settings.max_parallel} runs at once "
+                   f"in all (max_parallel)."])
+        if answer is not None:
+            try:
+                testers = max(0, int(answer.strip() or "0"))
+            except ValueError:
+                testers = -1
+            if testers >= 0:
+                with self.ws.lock:
+                    project.fan_out = min(MAX_FAN_OUT, testers)
+                    project.save()
         self.engine.wake()
+        fan = self.engine.fan_out_for(project)
         self.say(f"{project.name}: up to "
-                 f"{plural(self.engine.limit_for(project), 'run')} at once.")
+                 f"{plural(self.engine.limit_for(project), 'ticket')} at "
+                 f"once, {plural(fan, 'tester')} a ticket"
+                 + ("" if answer is None or testers >= 0 else
+                    " (the testers were not a number, so they stay)") + ".")
 
     def a_auto_approve(self) -> None:
         """Turn the project's auto-approve on (asked first) or off."""
@@ -1757,7 +1784,7 @@ class App:
             return
         index = 0
         if len(runs) > 1:
-            labels = [f"#{run.get('n')}  {run.get('stage', ''):<10}"
+            labels = [f"#{run.get('n')}  {run_stage(run):<10}"
                       f"{run.get('agent', ''):<8}{run.get('outcome', '')}"
                       for run in runs]
             choice = dialogs.menu(self.stdscr, f"{ticket.id} runs", labels)
@@ -1769,7 +1796,7 @@ class App:
         dot = theme.glyph("dot")
         self.views.append(RunLogView(
             project, ticket.id, path,
-            f"{ticket.id} {dot} run #{run.get('n')} {dot} {run.get('stage')}"))
+            f"{ticket.id} {dot} run #{run.get('n')} {dot} {run_stage(run)}"))
 
 
 # ---------------------------------------------------------------------------

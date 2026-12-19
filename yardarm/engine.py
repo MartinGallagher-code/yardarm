@@ -59,7 +59,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import branches, manual, model, procs, prompts
 from .agent import AgentRun, RunResult
-from .config import Settings
+from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
 from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
                     Workspace, git_commit)
@@ -103,9 +103,37 @@ def _thread(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="yardarm-run", daemon=True).start()
 
 
+def share_out(count: int, parts: int) -> List[List[int]]:
+    """``count`` things numbered from 1 shared among ``parts`` runs, each a
+    run of neighbours, the shares as even as they can be."""
+    out: List[List[int]] = []
+    start = 1
+    for index in range(parts):
+        size = count // parts + (1 if index < count % parts else 0)
+        out.append(list(range(start, start + size)))
+        start += size
+    return out
+
+
+@dataclass
+class Part:
+    """One of a fanned-out stage's runs, going beside the others."""
+
+    number: int
+    run: AgentRun
+    share: prompts.Share
+    result: Optional[RunResult] = None
+
+    @property
+    def who(self) -> str:
+        part, parts, numbers = self.share
+        return f"Tester {part} of {parts} ({prompts.criteria_label(numbers)})"
+
+
 @dataclass
 class Task:
-    """One agent run in flight."""
+    """One ticket's stage in flight: one agent run, or for a fanned-out
+    stage several side by side (``parts``)."""
 
     project: Project
     ticket_id: str
@@ -122,6 +150,32 @@ class Task:
     cwd: str = ""
     #: Whether ``cwd`` is the ticket's own worktree and branch.
     own_branch: bool = False
+    #: A fanned-out stage's runs, ``run`` unused; empty for a single run.
+    parts: List[Part] = field(default_factory=list)
+
+    @property
+    def size(self) -> int:
+        """How many agent runs this is."""
+        return len(self.parts) or 1
+
+    def agent_runs(self) -> List[AgentRun]:
+        if self.parts:
+            return [part.run for part in self.parts]
+        return [self.run] if self.run is not None else []
+
+    @property
+    def label(self) -> str:
+        """``run 4``, or ``runs 4-6`` for a fanned-out stage."""
+        if self.parts:
+            return f"runs {self.parts[0].number}-{self.parts[-1].number}"
+        return f"run {self.number}"
+
+    def what(self) -> str:
+        """Which runs, for the screen: ``run 4``, or ``runs 4-6, 3 testers
+        side by side``."""
+        if self.parts:
+            return f"{self.label}, {len(self.parts)} testers side by side"
+        return self.label
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -246,7 +300,7 @@ class Engine:
             runs = 0
             for task in list(self.tasks.values()):
                 if not task.discard:
-                    runs += 1
+                    runs += task.size
                 self._stop_task(task, reason)
             for project in self.ws.projects.values():
                 if project.state == model.RUNNING:
@@ -288,8 +342,7 @@ class Engine:
                 for ticket in project.tickets.values():
                     if ticket.active is None:
                         continue
-                    self._close_run(ticket, ticket.active.get("run"),
-                                    "interrupted")
+                    self._close_open_runs(ticket, "interrupted")
                     ticket.active = None
                     project.save_ticket(ticket)
                     project.log(ticket.id, LOG_EVENT,
@@ -322,13 +375,28 @@ class Engine:
         with self.lock:
             return [t for t in self.tasks.values() if not t.discard]
 
+    def live_runs(self) -> int:
+        """How many agent runs are going and wanted, each part of a
+        fanned-out stage one."""
+        return sum(task.size for task in self.live())
+
+    def runs_going(self) -> int:
+        """How many agent runs are going, stopped ones that have not ended
+        yet included; the caller holds the lock."""
+        return sum(task.size for task in self.tasks.values())
+
     def limit_for(self, project: Project) -> int:
+        """How many of a project's tickets may be worked on at once."""
         return project.parallel or self.settings.project_parallel
+
+    def fan_out_for(self, project: Project) -> int:
+        """How many runs side by side one ticket's stage may use."""
+        return max(1, min(MAX_FAN_OUT,
+                          project.fan_out or self.settings.fan_out))
 
     def status(self) -> str:
         """The status line's summary of the engine."""
-        running = self.live()
-        text = f"Agents {len(running)}/{self.settings.max_parallel}"
+        text = f"Agents {self.live_runs()}/{self.settings.max_parallel}"
         total = self.process_total()
         if total:
             text += (f" {glyph('dot')} {total} proc "
@@ -375,18 +443,22 @@ class Engine:
         self._wait_for_dependencies(project)
         if project.auto_approve:
             self._auto_approve(project)
-        free = self.settings.max_parallel - len(self.tasks)
+        # max_parallel counts agent runs, a fanned-out stage's parts each;
+        # the project's own limit counts its tickets.
+        free = self.settings.max_parallel - self.runs_going()
         mine = sum(1 for t in self.tasks.values() if t.project is project)
-        slots = min(free, self.limit_for(project) - mine)
+        tickets = self.limit_for(project) - mine
         for ticket in self.candidates(project):
-            if slots <= 0:
+            if free <= 0 or tickets <= 0:
                 return
             if (project.slug, ticket.id) in self.tasks:
                 continue
             if ticket.retry_after > now:
                 continue
-            self._begin(project, ticket, self.stage_for(ticket))
-            slots -= 1
+            task = self._begin(project, ticket, self.stage_for(ticket),
+                               room=free)
+            free -= task.size
+            tickets -= 1
 
     def _wait_for_dependencies(self, project: Project) -> None:
         """Park the tickets that cannot start yet, and bring back those that
@@ -481,7 +553,8 @@ class Engine:
 
     # -- starting a run --------------------------------------------------------
     def _prompt(self, project: Project, ticket: Optional[Ticket],
-                stage: str, own_branch: bool = False, cwd: str = "") -> str:
+                stage: str, own_branch: bool = False, cwd: str = "",
+                share: Optional[prompts.Share] = None) -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
         if stage == model.STAGE_MOTIF:
@@ -516,16 +589,30 @@ class Engine:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
                                             own_branch=own_branch)
-        build = {
-            model.STAGE_DESIGN: prompts.design_prompt,
-            model.STAGE_IMPLEMENT: prompts.implement_prompt,
-            model.STAGE_TEST: prompts.test_prompt,
-        }[stage]
-        return build(project.name, requirements, ticket, others)
+        if stage == model.STAGE_TEST:
+            return prompts.test_prompt(project.name, requirements, ticket,
+                                       others, share=share)
+        return prompts.design_prompt(project.name, requirements, ticket,
+                                     others)
+
+    def _shares(self, project: Project, ticket: Optional[Ticket],
+                stage: str, room: int) -> List[List[int]]:
+        """How a stage's work is shared out among runs side by side: the
+        acceptance criteria each tester checks, or [] for one run as ever.
+
+        Only a code ticket's test fans out, into no more runs than
+        ``fan_out``, the room left under ``max_parallel`` and its criteria.
+        """
+        if ticket is None or ticket.is_docs or stage != model.STAGE_TEST:
+            return []
+        count = len(model.as_items(ticket.design.get("acceptance_criteria")))
+        parts = min(self.fan_out_for(project), room, count)
+        return share_out(count, parts) if parts > 1 else []
 
     def _begin(self, project: Project, ticket: Optional[Ticket],
-               stage: str) -> Task:
-        """Start one run; the caller holds the lock."""
+               stage: str, room: int = 1) -> Task:
+        """Start a stage: one run, or for a fanned-out stage several side by
+        side, no more than ``room``; the caller holds the lock."""
         owner = ticket.id if ticket is not None else stage
         directory = project.run_dir(owner)
         os.makedirs(directory, exist_ok=True)
@@ -534,56 +621,76 @@ class Engine:
         else:
             number = 1 + sum(1 for name in os.listdir(directory)
                              if name.endswith(".log"))
-        base = os.path.join(directory, f"{number:02d}-{stage}")
         writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
         cwd, own_branch = project.workspace_dir, False
         if writes and ticket is not None:
             cwd, own_branch = self._worktree(
                 project, ticket, sync=stage == model.STAGE_IMPLEMENT)
-        prompt = self._prompt(project, ticket, stage, own_branch, cwd)
-        with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
-            handle.write(prompt)
         profile = self.settings.profile(project.agent)
-        argv = profile.argv(writes, {
-            "last_message": base + ".result.md",
-            "workspace": cwd,
-            "project": project.path,
-            "ticket": owner,
-            "stage": stage,
-        })
+        shares = self._shares(project, ticket, stage, room)
         now = time.time()
+        if ticket is not None and stage == model.STAGE_IMPLEMENT and \
+                ticket.column == model.BACKLOG:
+            project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                         "picked up")
+        started: List[Tuple[int, AgentRun, Optional[prompts.Share]]] = []
+        for index, criteria in enumerate(shares or [None]):
+            n = number + index
+            share = (index + 1, len(shares), criteria) \
+                if criteria is not None else None
+            base = os.path.join(directory, f"{n:02d}-{stage}")
+            prompt = self._prompt(project, ticket, stage, own_branch, cwd,
+                                  share)
+            with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
+                handle.write(prompt)
+            argv = profile.argv(writes, {
+                "last_message": base + ".result.md",
+                "workspace": cwd,
+                "project": project.path,
+                "ticket": owner,
+                "stage": stage,
+            })
+            if ticket is not None:
+                record: Dict[str, Any] = {
+                    "n": n, "stage": stage, "agent": profile.name,
+                    "started": now, "ended": None, "outcome": "running",
+                    "log": os.path.relpath(base + ".log", project.path),
+                }
+                if share is not None:
+                    record.update(part=share[0], parts=share[1],
+                                  criteria=share[2])
+                ticket.runs.append(record)
+            prefix = f"[{share[0]}/{share[1]}] " if share is not None else ""
+
+            def on_line(line: str, prefix: str = prefix) -> None:
+                project.log(owner if ticket is not None else stage,
+                            LOG_AGENT, prefix + line)
+
+            run = self.runner(argv, cwd, prompt, base + ".log",
+                              final_path=base + ".result.md",
+                              on_line=on_line,
+                              timeout=self.settings.timeout_minutes * 60,
+                              output=profile.output,
+                              tag=procs.run_tag(self.ws.root, project.slug),
+                              nice=self.settings.nice,
+                              max_processes=self.settings.max_processes)
+            started.append((n, run, share))
+        task = Task(project=project, ticket_id=ticket.id if ticket else "",
+                    stage=stage, number=number, agent=profile.name,
+                    run=None if shares else started[0][1], started=now,
+                    cwd=cwd, own_branch=own_branch,
+                    parts=[Part(n, run, share) for n, run, share in started
+                           if share is not None])
         if ticket is not None:
-            if stage == model.STAGE_IMPLEMENT and \
-                    ticket.column == model.BACKLOG:
-                project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                             "picked up")
             ticket.active = {"stage": stage, "started": now, "run": number,
                              "agent": profile.name}
-            ticket.runs.append({
-                "n": number, "stage": stage, "agent": profile.name,
-                "started": now, "ended": None, "outcome": "running",
-                "log": os.path.relpath(base + ".log", project.path),
-            })
+            if shares:
+                ticket.active["runs"] = [n for n, _, _ in started]
             project.save_ticket(ticket)
         verb = model.STAGE_VERBS[stage].capitalize()
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
-                               f"(run {number})")
-        tag = owner
-
-        def on_line(line: str) -> None:
-            project.log(tag, LOG_AGENT, line)
-
-        run = self.runner(argv, cwd, prompt, base + ".log",
-                          final_path=base + ".result.md", on_line=on_line,
-                          timeout=self.settings.timeout_minutes * 60,
-                          output=profile.output,
-                          tag=procs.run_tag(self.ws.root, project.slug),
-                          nice=self.settings.nice,
-                          max_processes=self.settings.max_processes)
-        task = Task(project=project, ticket_id=ticket.id if ticket else "",
-                    stage=stage, number=number, agent=profile.name, run=run,
-                    started=now, cwd=cwd, own_branch=own_branch)
+                               f"({task.what()})")
         self.tasks[task.key] = task
         self.spawn(lambda: self._execute(task))
         return task
@@ -621,12 +728,16 @@ class Engine:
         return path, True
 
     def _execute(self, task: Task) -> None:
-        """A run's thread: run it, then settle the result under the lock."""
-        assert task.run is not None
-        try:
-            result = task.run.run()
-        except Exception as exc:              # the runner itself broke
-            result = RunResult(error=f"run failed: {exc!r}")
+        """A stage's thread: run it, then settle the result under the lock."""
+        if task.parts:
+            self._run_parts(task)
+            result = RunResult()              # each part keeps its own
+        else:
+            assert task.run is not None
+            try:
+                result = task.run.run()
+            except Exception as exc:          # the runner itself broke
+                result = RunResult(error=f"run failed: {exc!r}")
         after: Optional[Callable[[], None]] = None
         with self.lock:
             try:
@@ -645,6 +756,54 @@ class Engine:
                                  f"After the run: {exc!r}")
         self.wake()
 
+    def _run_parts(self, task: Task) -> None:
+        """Run a fanned-out stage's parts side by side and wait for them all.
+
+        Each part's tokens are counted the moment it ends; once the ticket is
+        past its cap, the parts still going are stopped.
+        """
+        def one(part: Part) -> None:
+            try:
+                result = part.run.run()
+            except Exception as exc:          # the runner itself broke
+                result = RunResult(error=f"run failed: {exc!r}")
+            with self.lock:
+                part.result = result
+                try:
+                    self._part_ended(task, part)
+                except Exception as exc:
+                    task.project.log(task.ticket_id, LOG_ERROR,
+                                     f"Could not record run {part.number}: "
+                                     f"{exc!r}")
+
+        threads = [threading.Thread(target=one, args=(part,), daemon=True,
+                                    name="yardarm-part")
+                   for part in task.parts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _part_ended(self, task: Task, part: Part) -> None:
+        """Count a part's tokens, and stop the rest past the ticket's cap;
+        the caller holds the lock."""
+        project = task.project
+        ticket = project.tickets.get(task.ticket_id)
+        if ticket is None or part.result is None:
+            return
+        self._record_usage(project, ticket, part.number, part.result)
+        cap = self.settings.ticket_tokens
+        if not cap or task.discard \
+                or ticket.usage.tokens - ticket.budget_from < cap:
+            return
+        going = [p for p in task.parts if p.result is None]
+        if going:
+            project.log(ticket.id, LOG_EVENT,
+                        f"Over the token cap: stopping the other "
+                        f"{plural(len(going), 'tester')}")
+            for other in going:
+                other.run.cancel()
+
     # -- settling a run --------------------------------------------------------
     @staticmethod
     def _close_run(ticket: Ticket, number, outcome: str) -> None:
@@ -653,6 +812,14 @@ class Engine:
                 run["ended"] = time.time()
                 run["outcome"] = outcome
                 return
+
+    @staticmethod
+    def _close_open_runs(ticket: Ticket, outcome: str) -> None:
+        """Close every run still marked as going: all of a stage's parts."""
+        for run in ticket.runs:
+            if run.get("ended") is None:
+                run["ended"] = time.time()
+                run["outcome"] = outcome
 
     def _finish(self, task: Task, result: RunResult
                 ) -> Optional[Callable[[], None]]:
@@ -670,22 +837,25 @@ class Engine:
         if ticket is None:
             return None
         ticket.active = None
-        self._record_usage(project, ticket, task, result)
-        after = self._settle(project, ticket, task, result)
+        if task.parts:
+            after = self._settle_parts(project, ticket, task)
+        else:
+            self._record_usage(project, ticket, task.number, result)
+            after = self._settle(project, ticket, task, result)
         self._hold_to_cap(project, ticket)
         return after
 
-    def _record_usage(self, project: Project, ticket: Ticket, task: Task,
+    def _record_usage(self, project: Project, ticket: Ticket, number: int,
                       result: RunResult) -> None:
         if not result.usage.reported:
             return
         for run in reversed(ticket.runs):
-            if run.get("n") == task.number:
+            if run.get("n") == number:
                 run["usage"] = result.usage.to_dict()
                 break
         price = self.settings.price(result.usage)
         project.log(ticket.id, LOG_EVENT,
-                    f"Run {task.number} used {tokens(result.usage.tokens)} "
+                    f"Run {number} used {tokens(result.usage.tokens)} "
                     f"tokens" + (f" ({tokens(result.usage.cached)} cached)"
                                  if result.usage.cached else "")
                     + (f", ${price:.2f}" if price else "")
@@ -743,8 +913,8 @@ class Engine:
         """Count a failed attempt: retry later, or give up to Blocked."""
         ticket.attempts += 1
         project.comment(ticket, model.AUTHOR_SYSTEM,
-                        f"Run {task.number} ({task.stage}) failed: {reason}",
-                        stage=task.stage)
+                        f"{task.label.capitalize()} ({task.stage}) failed: "
+                        f"{reason}", stage=task.stage)
         if ticket.attempts >= self.settings.max_attempts:
             project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
                          f"gave up after {plural(ticket.attempts, 'attempt')}"
@@ -879,63 +1049,147 @@ class Engine:
                           "does not: " + "; ".join(problems[:12]))
         if verdict == "PASS" and result.exit_code in (0, None):
             self._close_run(ticket, task.number, "passed")
-            ticket.retry_after = 0.0
-            if summary:
-                project.comment(ticket, model.AUTHOR_AGENT, summary,
-                                stage=task.stage)
-            message = f"{ticket.id}: {ticket.title}"
-            if self.settings.git and task.own_branch:
-                note = branches.commit_ticket(task.cwd, message)
-                if note:
-                    project.log(ticket.id, LOG_EVENT, f"git: {note} on "
-                                f"{branches.branch_name(ticket.id)}")
-                if ticket.land_on_pass:
-                    column, why = self._land(project, ticket)
-                    if column != model.TESTING:
-                        ticket.land_on_pass = False
-                    project.move(ticket, column, model.AUTHOR_SYSTEM,
-                                 why or "passed again on the latest "
-                                        "workspace; merged")
-                    project.save_ticket(ticket)
-                    return None
-            ticket.land_on_pass = False
-            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
-                         "passed testing")
-            if not self.settings.git or task.own_branch:
-                return None
-            directory = project.workspace_dir
-
-            def commit() -> None:
-                note = git_commit(directory, message)
-                if note:
-                    project.log(ticket.id, LOG_EVENT, f"git: {note}")
-            return commit
+            return self._test_passed(project, ticket, task, summary)
         if verdict == "FAIL":
             self._close_run(ticket, task.number, "failed tests")
-            ticket.attempts += 1
-            landing = ticket.land_on_pass
-            ticket.land_on_pass = False
-            project.comment(ticket, model.AUTHOR_AGENT,
-                            f"Tests failed: {detail or 'no detail given'}"
-                            + ("\n\nThis was the re-test on top of the "
-                               "latest workspace, before merging: the ticket "
-                               "passed alone but not with what was merged "
-                               "since. Nothing was merged." if landing else "")
-                            + (f"\n\n{summary}" if summary else ""),
-                            stage=task.stage)
-            if ticket.attempts >= self.settings.max_attempts:
-                project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
-                             f"failed testing "
-                             f"{plural(ticket.attempts, 'time')}")
-                return None
-            project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                         "failed testing")
+            self._test_failed(project, ticket, task, detail, summary)
             return None
         self._close_run(ticket, task.number, "failed")
         reason = result.failure() if not result.ok else \
             "the tester gave no PASS or FAIL"
         self._fail(project, ticket, task, reason)
         return None
+
+    def _test_passed(self, project: Project, ticket: Ticket, task: Task,
+                     summary: str) -> Optional[Callable[[], None]]:
+        """The ticket passed testing: commit it and move it to Review, or
+        merge it if this was the re-test before merging."""
+        ticket.retry_after = 0.0
+        if summary:
+            project.comment(ticket, model.AUTHOR_AGENT, summary,
+                            stage=task.stage)
+        message = f"{ticket.id}: {ticket.title}"
+        if self.settings.git and task.own_branch:
+            note = branches.commit_ticket(task.cwd, message)
+            if note:
+                project.log(ticket.id, LOG_EVENT, f"git: {note} on "
+                            f"{branches.branch_name(ticket.id)}")
+            if ticket.land_on_pass:
+                column, why = self._land(project, ticket)
+                if column != model.TESTING:
+                    ticket.land_on_pass = False
+                project.move(ticket, column, model.AUTHOR_SYSTEM,
+                             why or "passed again on the latest "
+                                    "workspace; merged")
+                project.save_ticket(ticket)
+                return None
+        ticket.land_on_pass = False
+        project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                     "passed testing")
+        if not self.settings.git or task.own_branch:
+            return None
+        directory = project.workspace_dir
+
+        def commit() -> None:
+            note = git_commit(directory, message)
+            if note:
+                project.log(ticket.id, LOG_EVENT, f"git: {note}")
+        return commit
+
+    def _test_failed(self, project: Project, ticket: Ticket, task: Task,
+                     detail: str, summary: str) -> None:
+        """The ticket failed testing: back to be built, or Blocked after
+        too many tries."""
+        ticket.attempts += 1
+        landing = ticket.land_on_pass
+        ticket.land_on_pass = False
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        f"Tests failed: {detail or 'no detail given'}"
+                        + ("\n\nThis was the re-test on top of the "
+                           "latest workspace, before merging: the ticket "
+                           "passed alone but not with what was merged "
+                           "since. Nothing was merged." if landing else "")
+                        + (f"\n\n{summary}" if summary else ""),
+                        stage=task.stage)
+        if ticket.attempts >= self.settings.max_attempts:
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         f"failed testing "
+                         f"{plural(ticket.attempts, 'time')}")
+            return
+        project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                     "failed testing")
+
+    def _settle_parts(self, project: Project, ticket: Ticket, task: Task
+                      ) -> Optional[Callable[[], None]]:
+        """Act on a fanned-out test: it passes only if every tester passes.
+
+        Any tester's FAIL fails the ticket, with every failing tester's
+        detail; a tester that broke (no result line, an error) fails the
+        run, to be tried again.
+        """
+        if task.discard:
+            for part in task.parts:
+                self._close_run(ticket, part.number, "stopped")
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Runs stopped"
+                        + (f": {task.reason}" if task.reason else ""))
+            return None
+        if any(part.result is not None and part.result.missing
+               for part in task.parts):
+            for part in task.parts:
+                self._close_run(ticket, part.number, "could not start")
+            project.save_ticket(ticket)
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(ticket.id, LOG_ERROR,
+                        f"{task.agent} could not be started. Is it "
+                        f"installed and on the PATH? Trying again in "
+                        f"{int(MISSING_BACKOFF)}s.")
+            return None
+        passed: List[Tuple[str, str]] = []
+        failed: List[Tuple[str, str, str]] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            verdict, detail, summary = prompts.parse_result(
+                self._take_run_line(project, ticket, result.final))
+            if result.cancelled:
+                stopped.append(part.who)
+                outcome = "stopped"
+            elif verdict == "PASS" and result.exit_code in (0, None):
+                passed.append((part.who, summary))
+                outcome = "passed"
+            elif verdict == "FAIL":
+                failed.append((part.who, detail, summary))
+                outcome = "failed tests"
+            else:
+                reason = result.failure() if not result.ok else \
+                    "the tester gave no PASS or FAIL"
+                broken.append(f"{part.who} (run {part.number}): {reason}")
+                outcome = "failed"
+            self._close_run(ticket, part.number, outcome)
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT,
+                        "Testing stopped before every tester finished: "
+                        + ", ".join(stopped))
+            return None
+        if failed:
+            detail = "; ".join(f"{who}: {what or 'no detail given'}"
+                               for who, what, _ in failed)
+            if broken:
+                detail += "; and " + "; ".join(broken)
+            summary = "\n\n".join(f"{who}:\n{text}"
+                                   for who, _, text in failed if text)
+            self._test_failed(project, ticket, task, detail, summary)
+            return None
+        if broken:
+            self._fail(project, ticket, task, "; ".join(broken))
+            return None
+        summary = "\n\n".join(f"{who}:\n{text}" if text else
+                               f"{who}: passed" for who, text in passed)
+        return self._test_passed(project, ticket, task, summary)
 
     def _finish_plan(self, task: Task, result: RunResult
                      ) -> Optional[Callable[[], None]]:
@@ -1197,8 +1451,8 @@ class Engine:
             return
         task.discard = True
         task.reason = reason
-        if task.run is not None:
-            task.run.cancel()
+        for run in task.agent_runs():
+            run.cancel()
 
     def stop_project_runs(self, project: Project, reason: str) -> int:
         with self.lock:
@@ -1252,8 +1506,7 @@ class Engine:
             for ticket in project.tickets.values():
                 changed = False
                 if ticket.active is not None:
-                    self._close_run(ticket, ticket.active.get("run"),
-                                    "stopped")
+                    self._close_open_runs(ticket, "stopped")
                     ticket.active = None
                     changed = True
                 if ticket.column in model.WORK_COLUMNS:

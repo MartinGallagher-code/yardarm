@@ -54,6 +54,9 @@ BUILTIN_PROFILES: Dict[str, Dict[str, str]] = {
 #: The agent used when nothing says otherwise.
 DEFAULT_AGENT = "codex"
 
+#: The most parallel runs one ticket's stage may be fanned out into.
+MAX_FAN_OUT = 8
+
 #: How an agent's output is read: plain text, or Claude Code's JSON events.
 OUTPUT_KINDS = ("text", "claude-stream-json")
 
@@ -75,8 +78,14 @@ use = codex
 ; many processes -- the agent, a shell per command, builds, installs, tests --
 ; so keep this small on a laptop.
 max_parallel = 2
-; How many of those may work on one project at once.
+; How many tickets of one project may be worked on at once.
 project_parallel = 1
+; How many testers may check one ticket at once.  Above 1, a ticket's
+; acceptance criteria are shared out among that many test runs going side by
+; side, and the ticket passes only if every one of them passes.  Each tester
+; is a run of its own and counts toward max_parallel.  A project can set its
+; own (Project > Parallel work).
+fan_out = 1
 ; If the agents' processes, all of them together, ever pass this many, every
 ; run is stopped and every project paused, before they take the machine
 ; over.  0 turns the check off.
@@ -193,6 +202,8 @@ class Settings:
     agent: str = DEFAULT_AGENT
     max_parallel: int = 2
     project_parallel: int = 1
+    #: How many parallel runs one ticket's fanned-out stage may use.
+    fan_out: int = 1
     max_processes: int = 300
     max_memory: int = 50
     nice: int = 10
@@ -358,6 +369,7 @@ def load() -> Settings:
         .strip() or DEFAULT_AGENT
     settings.max_parallel = _int(parser, "agent", "max_parallel", 2)
     settings.project_parallel = _int(parser, "agent", "project_parallel", 1)
+    settings.fan_out = min(MAX_FAN_OUT, _int(parser, "agent", "fan_out", 1))
     settings.max_processes = _int(parser, "agent", "max_processes", 300,
                                   low=0)
     settings.nice = min(19, _int(parser, "agent", "nice", 10, low=0))
