@@ -209,6 +209,30 @@ def test_a_whole_manual_is_planned_written_and_edited_from_an_outline():
     assert "The manual's check passes" in edit
 
 
+def test_the_docs_review_has_the_merged_criteria_as_its_checklist():
+    """DB-027."""
+    t = ticket(id="TA-010", title="Manual: bring it up to date with merged "
+               "work", kind=model.KIND_DOCS)
+    plain = prompts.docs_review_prompt("Todo", "R.", t, [t], [])
+    assert "checklist" not in plain
+    t.checklist = [
+        {"ticket": "TA-003", "title": "Add due dates",
+         "criteria": ["`todo add --due DATE` sets a due date",
+                      "`todo list` shows it"]},
+        {"ticket": "TA-004", "title": "Refactor", "criteria": []},
+        {"ticket": "TA-005", "title": "Lists", "criteria": ["`--list`"]}]
+    text = prompts.docs_review_prompt("Todo", "R.", t, [t], [])
+    assert "# Your checklist: the merged tickets' acceptance criteria" in text
+    assert "## TA-003: Add due dates\n- [ ] TA-003 criterion 1: `todo add " \
+        "--due DATE` sets a due date\n- [ ] TA-003 criterion 2: `todo list` " \
+        "shows it" in text
+    assert "## TA-005: Lists\n- [ ] TA-005 criterion 1: `--list`" in text
+    assert "TA-004" not in text
+    assert "in the guide, where a user meets it; in the reference" in text
+    assert "Go through the checklist one criterion at a time" in text
+    assert "is a FAIL: name each one" in text
+
+
 def test_parse_result():
     assert prompts.parse_result("Did it.\nYARDARM-RESULT: DONE") == \
         ("DONE", "", "Did it.")

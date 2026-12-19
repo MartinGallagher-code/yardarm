@@ -437,11 +437,15 @@ chapters standing. Each step runs with the agent chosen for building.
 **Docs tickets** keep the manual current. They skip the design stage: the
 agent writes, a reviewer checks the manual against the code, and the
 manual's own check must pass before the ticket goes to Review, and so must
-what it shows of the program (below). Every code
-ticket merged at Done leaves a docs ticket behind it; merges collect in one
-docs ticket while it waits in the Backlog, and each is written in one run.
-**Update it all against the code** adds a ticket for a full pass, in the
-three steps above.
+what it shows of the program (below). Every code ticket merged at Done
+leaves a docs ticket behind it; merges collect in one docs ticket while it
+waits in the Backlog, and each is written in one run. The docs ticket
+carries, under each merged ticket's own heading, its summary, how users
+meet it, the files it changed and its **acceptance criteria**. Those
+criteria are the docs reviewer's checklist: each one a user can see must be
+in the guide, the reference and the index, and the review fails naming any
+that is not ("TA-003 criterion 2: not in the reference"). **Update it all
+against the code** adds a ticket for a full pass, in the three steps above.
 
 **Build the book** makes `build/<project>-manual.html`: the title page, the
 copyright page (the edition, © year and author, the Creative Commons

@@ -980,6 +980,31 @@ def edit_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+def _checklist(ticket: Ticket) -> str:
+    """A follow-up docs ticket's checklist: the merged tickets' acceptance
+    criteria, each ticket's under its own heading."""
+    blocks = []
+    for entry in ticket.checklist:
+        criteria = entry.get("criteria") or []
+        if not criteria:
+            continue
+        blocks.append(f"## {entry.get('ticket', '?')}: "
+                      f"{entry.get('title', '')}\n"
+                      + "\n".join(f"- [ ] {entry.get('ticket', '?')} "
+                                   f"criterion {n}: {c}"
+                                   for n, c in enumerate(criteria, 1)))
+    if not blocks:
+        return ""
+    return ("# Your checklist: the merged tickets' acceptance criteria\n"
+            "Each is behaviour the program now has. For every criterion a "
+            "user can see -- a command, an option, a setting, an output, a "
+            "message, a file -- find where the manual covers it: in the "
+            "guide, where a user meets it; in the reference, where it is "
+            "listed; and in the index. A criterion no user can see (how the "
+            "code is built inside) needs nothing.\n\n"
+            + "\n\n".join(blocks))
+
+
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
                        others: List[Ticket], problems: List[str],
                        cover: str = "",
@@ -1000,13 +1025,20 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         if cover else "",
         _notes(ticket),
         _discussion(ticket),
+        _checklist(ticket),
         "# The manual's check\n" + _manual_problems(problems),
         "# What to do\n"
         "- Check every command, option, setting and output the changed "
         "chapters show against the code; run them where you can.\n"
         "- Check that what the ticket covers is in the guide, the reference "
         "and the index.\n"
-        "- Any problem the manual's check lists is a FAIL.\n"
+        + ("- Go through the checklist one criterion at a time. Any "
+           "criterion a user can see that is missing from the guide, the "
+           "reference or the index is a FAIL: name each one and where it "
+           "is missing (\"TA-003 criterion 2: not in the reference or the "
+           "index\").\n" if any(e.get("criteria") for e in ticket.checklist)
+           else "")
+        + "- Any problem the manual's check lists is a FAIL.\n"
         "- Do not rewrite the manual yourself: report what is wrong, so the "
         "ticket goes back to be fixed.",
         "# Your answer\nList what you checked and what you found. Then end "

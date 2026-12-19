@@ -341,6 +341,10 @@ class Ticket:
     #: title, id, covers}]}]} -- and the chapters written so far.
     outline: Dict[str, Any] = field(default_factory=dict)
     chapters_done: List[str] = field(default_factory=list)
+    #: A follow-up docs ticket's checklist: each merged ticket it covers,
+    #: {ticket, title, criteria}, its acceptance criteria to be found in
+    #: the manual.
+    checklist: List[Dict[str, Any]] = field(default_factory=list)
     #: The run going on right now -- {stage, started, run} -- or None.  Kept
     #: on disk so a crash shows what was interrupted; cleared on load.
     active: Optional[Dict[str, Any]] = None
@@ -414,6 +418,7 @@ class Ticket:
             "whole_manual": self.whole_manual,
             "outline": dict(self.outline),
             "chapters_done": list(self.chapters_done),
+            "checklist": list(self.checklist),
             "active": self.active,
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
@@ -458,6 +463,8 @@ class Ticket:
         ticket.outline = outline if isinstance(outline, dict) else {}
         ticket.chapters_done = [str(c) for c in data.get("chapters_done")
                                 or []]
+        ticket.checklist = [c for c in data.get("checklist") or []
+                            if isinstance(c, dict)]
         active = data.get("active")
         ticket.active = active if isinstance(active, dict) else None
         kind = data.get("kind", KIND_CODE)

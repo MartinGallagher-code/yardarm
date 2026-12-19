@@ -2030,11 +2030,19 @@ class Engine:
         summary = str(merged.design.get("summary") or merged.description
                       or "").strip()
         meets = str(merged.design.get("user_experience") or "").strip()
+        criteria = model.as_items(merged.design.get("acceptance_criteria"))
         lines = [f"## {merged.id}: {merged.title}"]
         if summary:
             lines.append(summary)
         if meets:
             lines.append("How users meet it: " + meets)
+        if criteria:
+            lines.append("Its acceptance criteria (what a user can see of "
+                         "them belongs in the guide, the reference and the "
+                         "index):\n" + "\n".join(
+                             f"{n}. {c}" for n, c in enumerate(criteria, 1)))
+        entry = {"ticket": merged.id, "title": merged.title,
+                 "criteria": criteria}
         if code:
             shown = ", ".join(code[:25]) + (" ..." if len(code) > 25 else "")
             lines.append(f"Files changed: {shown}")
@@ -2046,6 +2054,7 @@ class Engine:
             ticket = waiting[0]
             ticket.description = (ticket.description.rstrip() + "\n\n"
                                   + section)
+            ticket.checklist.append(entry)
             project.save_ticket(ticket)
             project.log(ticket.id, LOG_EVENT, f"{merged.id} added to the "
                                               f"manual's follow-up")
@@ -2057,6 +2066,8 @@ class Engine:
             "change, the reference where it is listed, the glossary and "
             "the index. Read the code for the details.\n\n" + section,
             actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+        ticket.checklist.append(entry)
+        project.save_ticket(ticket)
         project.log(ticket.id, LOG_EVENT, f"Docs follow-up for {merged.id}")
 
     # -- stopping runs ---------------------------------------------------------

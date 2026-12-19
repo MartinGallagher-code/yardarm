@@ -2,6 +2,12 @@
 
 ## 0.10.0 — 2026-12-19
 
+- A docs follow-up carries the merged tickets' acceptance criteria, each
+  ticket's under its own heading, and the docs reviewer goes through them
+  as a checklist: any criterion a user can see that the guide, the
+  reference or the index leaves out fails the review, by name. Before,
+  the follow-up had each ticket's summary and files only, and the
+  reviewer no checklist.
 - The whole manual is written in three steps. A first edition, or Update
   it all against the code, starts with a read-only outline (the parts,
   each chapter's file, title, id and what it covers, and the Guide's

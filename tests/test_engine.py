@@ -938,6 +938,42 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     assert first.id in follow[0].description
     assert second.id in follow[0].description
     assert "a.py" in follow[0].description
+    # Each merged ticket's criteria, under its own heading (DB-027).
+    assert [e["ticket"] for e in follow[0].checklist] == [first.id,
+                                                          second.id]
+    assert all(e["criteria"] for e in follow[0].checklist)
+
+
+def test_a_follow_up_carries_each_merged_tickets_criteria(ws, engine,
+                                                          settings):
+    """DB-027: the criteria are the docs reviewer's checklist."""
+    project = _manual_project(ws, engine, settings)
+    first = project.new_ticket("Add due dates")
+    first.design = {"summary": "Todos get dates.", "acceptance_criteria": [
+        "`todo add --due DATE` sets a due date", "`todo list` shows it"]}
+    second = project.new_ticket("Faster start")
+    second.design = {"summary": "Loads lazily.",
+                     "acceptance_criteria": "- Starts in under 100 ms"}
+    third = project.new_ticket("Refactor", "No criteria here.")
+    with ws.lock:
+        for merged in (first, second, third):
+            engine._follow_up(project, merged)
+    [follow] = [t for t in project.tickets.values()
+                if t.title == "Manual: bring it up to date with merged work"]
+    assert follow.checklist == [
+        {"ticket": first.id, "title": "Add due dates", "criteria": [
+            "`todo add --due DATE` sets a due date", "`todo list` shows it"]},
+        {"ticket": second.id, "title": "Faster start",
+         "criteria": ["Starts in under 100 ms"]},
+        {"ticket": third.id, "title": "Refactor", "criteria": []}]
+    text = follow.description
+    at = text.index(f"## {first.id}: Add due dates")
+    assert text.index("1. `todo add --due DATE` sets a due date", at) < \
+        text.index(f"## {second.id}: Faster start")
+    assert "1. Starts in under 100 ms" in text
+    assert text.count("Its acceptance criteria") == 2
+    again = Workspace(ws.root).load().projects[project.slug]
+    assert again.tickets[follow.id].checklist == follow.checklist
 
 
 def test_motifs_are_suggested_and_kept(ws, engine, script, settings):
