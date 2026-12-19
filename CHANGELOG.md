@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.10.0 — 2026-12-19
+
+- Testers side by side. With `fan_out` above 1 (in the settings, or for
+  one project in Project → Parallel work), a code ticket's acceptance
+  criteria are shared out, in order and as evenly as they go, among up to
+  8 test runs going at once, never more than there are criteria or room
+  under `max_parallel`. Each tester checks only its own criteria; the first
+  also runs the whole test suite, and the others put any new tests in files
+  of their own (`_part2`, ...). The ticket passes only if every tester
+  passes; one FAIL sends it back with every failing tester's reason in one
+  comment. Each tester is a run of its own in the ticket's history, with
+  its own output, counts toward `max_parallel` and the ticket's token cap
+  (past which the others are stopped), and is stopped with the rest.
+  `project_parallel` now counts tickets, not runs. Before, every stage of a
+  ticket was one run.
+- yardarm runs the project's own checks before a ticket reaches Review.
+  After every tester's PASS on a code ticket it runs the check command
+  itself in the ticket's worktree, as it runs an agent: at low priority,
+  under the process limits, stopped after `check_minutes` (15). Failing
+  checks, or checks that take too long, send the ticket back to In Process
+  with the command and the last lines of its output, and count as an
+  attempt; the re-test before merging runs them too. The command is your
+  own (Project → Check command) or the first an agent gives on a
+  `YARDARM-CHECK:` line; every check run is listed under Checks on the
+  ticket's page. Before, a tester's PASS was taken on its word.
+- A build answer with no `YARDARM-RESULT:` line is a failed run, tried
+  again. Before, a clean exit without one was taken as DONE, though the
+  agent may have stopped half way.
+
 ## 0.9.0 — 2026-12-18
 
 - Tickets wait for the tickets they depend on. Planning now says, for each
