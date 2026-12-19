@@ -64,7 +64,8 @@ RUN_SHELL = "/bin/sh"
 #: The Agent dialog's last choice: an agent for each stage.
 BY_STAGE = "\0by stage"
 #: The stages that can have an agent of their own, in the dialog.
-AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_IMPLEMENT, model.STAGE_TEST)
+AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_IMPLEMENT, model.STAGE_TEST,
+                model.STAGE_REVIEW)
 
 # ---------------------------------------------------------------------------
 # The menu bar
@@ -102,6 +103,7 @@ MENUS: List[dict] = [
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
         {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
+        {"label": "~C~ode review", "name": "code_review"},
         {"label": "Arch~i~ve or unarchive...", "name": "archive"},
         {"sep": True},
         {"label": "All pro~j~ects", "name": "projects"},
@@ -162,7 +164,8 @@ NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
                  "run_command", "check_command", "shell", "files",
-                 "view_file", "edit_file", "auto_approve", "archive"}
+                 "view_file", "edit_file", "auto_approve", "archive",
+                 "code_review"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -446,6 +449,8 @@ class App:
                 entry["checked"] = project.state == model.RUNNING
             if name == "auto_approve" and project is not None:
                 entry["checked"] = project.auto_approve
+            if name == "code_review" and project is not None:
+                entry["checked"] = self.engine.review_on(project)
             if name == "hold" and ticket is not None:
                 entry["checked"] = ticket.held
             if name == "cancel" and ticket is not None \
@@ -512,6 +517,7 @@ class App:
             "run": self.a_run, "run_command": self.a_run_command,
             "check_command": self.a_check_command,
             "archive": self.a_archive, "show_archived": self.a_show_archived,
+            "code_review": self.a_code_review,
             "shell": self.a_shell, "files": self.a_files,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
@@ -614,6 +620,22 @@ class App:
                                                          ProjectsView):
                 self.views.pop()
         self.say(f"{project.name} is archived. H shows archived projects.")
+
+    def a_code_review(self) -> None:
+        """Turn the project's code review off, or back on."""
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            on = not self.engine.review_on(project)
+            # Back to following the settings when that is what it asks for.
+            project.review = None if on == self.settings.review else on
+            project.save()
+            project.log("", LOG_EVENT, "Code review " + ("on" if on
+                                                          else "off"))
+        self.say(f"{project.name}: code review on. A ticket that passes "
+                 f"testing has its diff reviewed before Review." if on else
+                 f"{project.name}: code review off. A ticket that passes "
+                 f"testing goes straight to Review.")
 
     def a_show_archived(self) -> None:
         self.show_archived = not self.show_archived

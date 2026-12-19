@@ -12,7 +12,8 @@ INTRO = (
     "requirements, its tickets and its code. While yardarm is open, every "
     "running project's tickets in Backlog, In Process and Testing are worked "
     "on, several at once: each ticket is first written up as a full design "
-    "document, then built, then tested. Passing tickets wait in Review for "
+    "document, then built, then tested, then its code reviewed. Passing "
+    "tickets wait in Review for "
     "you; only you move a ticket from Review to Done, unless you let the "
     "project approve its own (Project > Auto-approve tickets). A ticket the "
     "agent cannot finish goes to Blocked with a comment saying why."
@@ -126,7 +127,9 @@ SECTIONS = (
                     "Process, and so does a tester's change to anything "
                     "but the tests (test_files), which is undone. Project "
                     "> Agent > By stage gives testing an agent of its "
-                    "own."),
+                    "own. Then up to three reviewers read the diff side by "
+                    "side (Project > Code review): a blocking finding "
+                    "sends it back, the rest wait on the ticket for you."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment. Or it "
                     "waits for the tickets it depends on, and goes back by "

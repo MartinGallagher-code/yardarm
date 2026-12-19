@@ -304,6 +304,23 @@ def test_archived_projects_are_hidden_until_asked_for(app, ws):
     assert "Every project is archived (2): H shows them." in shot(app)
 
 
+def test_a_ticket_shows_what_the_code_review_found(app, project):
+    ticket = put(project, model.TESTING, "Reviewed")
+    ticket.review_pending = True
+    app.views[1:] = [TicketView(project, ticket.id)]
+    assert "passed testing; the code review is next" in shot(app)
+    ticket.review_pending = False
+    ticket.findings = [
+        {"file": "due.py", "line": 12, "problem": "Name the bad date.",
+         "blocking": False, "focus": "security, errors and scope"},
+        {"file": "tests/test_due.py", "line": None, "problem": "Mocks the "
+         "parser.", "blocking": True, "focus": "the tests"}]
+    text = shot(app, rows=90)
+    assert "Code review (2 findings, 1 blocking)" in text
+    assert "due.py:12  Name the bad date." in text
+    assert "blocking tests/test_due.py  Mocks the parser." in text
+
+
 def test_the_run_log(app, project, tmp_path):
     ticket = put(project, model.BACKLOG, "One")
     path = tmp_path / "run.log"

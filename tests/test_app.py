@@ -1307,3 +1307,20 @@ def test_archiving_from_its_board_goes_back_to_the_projects(app,
     assert app.project() is None
     entry = [i for i in app._menu_items(1) if i.get("name") == "archive"]
     assert entry and entry[0].get("disabled")
+
+
+def test_code_review_can_be_turned_off_for_a_project(app, settings):
+    project = project_with_board(app)
+    settings.review = True
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "code_review"]
+    assert entry and entry[0]["checked"]
+    app.act("code_review")
+    assert project.review is False
+    assert "code review off" in app.message
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "code_review"]
+    assert not entry[0]["checked"]
+    app.act("code_review")
+    assert project.review is None          # follows the settings again
+    assert "code review on" in app.message

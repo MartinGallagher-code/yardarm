@@ -38,6 +38,15 @@
   a change to an existing test is named in the comment so a weakened test
   is seen. Testers are told so. Before, a tester could change the program
   it was judging.
+- A code review after testing. A code ticket that passes testing (and the
+  project's checks) stays in Testing while up to three reviewers read its
+  diff side by side, read only, one focus each: correctness against the
+  design and criteria; whether the tests truly test; and security, errors,
+  scope and maintainability. A blocking finding (file, line, what is wrong)
+  sends the ticket back as an attempt; the others are kept on the ticket
+  and shown under Code review on its page. On by default (`review = yes`);
+  Project → Code review turns it off for one project. Docs tickets skip
+  it. Each reviewer has its own output and counts toward the token cap.
 - Archive a project: `a` on the projects screen (or Project → Archive or
   unarchive) asks, then hides it from the list, and changes nothing else:
   its files, tickets and state stay as they are, and a running project

@@ -27,7 +27,11 @@ every running project's tickets are worked on, several at once:
    out among that many testers working side by side (below, "Testers side
    by side"). Once the tester passes it, yardarm runs the project's own
    checks itself (below, "The project's checks").
-4. **Review.** Passing tickets wait for you. Only you move a ticket from
+4. **Code review.** Up to three reviewers read the ticket's change side by
+   side, each for its own focus: correctness, the tests, and security,
+   errors and scope. A blocking finding sends it back to be built; the
+   rest are kept on the ticket for you (below, "Code review").
+5. **Review.** Passing tickets wait for you. Only you move a ticket from
    Review to Done, unless you let a project approve its own (below,
    "Auto-approve").
 
@@ -515,6 +519,7 @@ nice = 10
 max_attempts = 3
 design_attempts = 3
 timeout_minutes = 60
+review = yes
 check_minutes = 15
 ticket_tokens = 0
 usd_per_million_input = 0
@@ -556,6 +561,8 @@ opener =
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
+- `review`: whether code tickets are reviewed after testing (above, "Code
+  review"); a project can turn it off or on for itself.
 - `check_minutes`: how long the project's checks may take; longer, they are
   stopped and fail.
 - `ticket_tokens`: the most tokens one ticket may use before it is held in
@@ -609,6 +616,41 @@ output is in the ticket's runs folder (`NN-check.log`).
 
 A build whose answer has no `YARDARM-RESULT:` line is a failed run, tried
 again, never taken as done: the agent may have stopped half way.
+
+### Code review
+
+Tests do not catch everything: scope creep, dead code, errors swallowed, a
+security hole, a test that cannot fail. So a code ticket that passes
+testing (and the project's checks) stays in Testing for a code review
+before it goes to Review. yardarm starts the reviewers side by side, read
+only, in the ticket's worktree, each given the design, the acceptance
+criteria and the ticket's diff against the workspace it branched from
+(with git off there is no diff, and they read the code). There are three
+focuses:
+
+1. **correctness** against the design and the acceptance criteria;
+2. **the tests**: whether they truly test what the criteria say -- no
+   mocks of the thing under test, no assertion that cannot fail;
+3. **security, errors and scope**: untrusted input, secrets, errors
+   swallowed, changes beyond the ticket, dead code, code that will be hard
+   to change.
+
+Each reviewer takes one focus when `max_parallel` leaves room for three;
+with less room, fewer reviewers share them, and one reviewer alone looks at
+all three. Each finding names a file and line, says what is wrong and is
+marked blocking or not. A blocking finding sends the ticket back to In
+Process with every finding as a comment, and counts as an attempt; the
+builder reads it as it reads failed tests. With none blocking, the ticket
+goes to Review, and the other findings are listed under Code review on its
+page for you. A reviewer that answers with no findings at all fails the
+run, which is tried again. Each reviewer is a run of its own: `o` shows its
+output, and its tokens count toward the ticket's cap.
+
+The review is on unless `review = no` in the settings; Project → Code
+review turns it off (or on) for one project. Off, a ticket goes from
+testing straight to Review. Docs tickets have their own reviewer and skip
+it. `use_review` (or Project → Agent → By stage) gives it an agent of its
+own.
 
 ### Testers side by side
 

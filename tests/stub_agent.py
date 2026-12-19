@@ -26,6 +26,10 @@ def default_answer(stage: str, design: dict) -> dict:
     if stage == "test":
         return {"final": "All acceptance criteria verified.\n"
                          "YARDARM-RESULT: PASS"}
+    if stage == "review":
+        return {"final": "Read the diff.\n" + json.dumps(
+            {"summary": "The change does what the design says.",
+             "findings": []})}
     if stage == "plan":
         return {"final": json.dumps({"tickets": [
             {"title": "Set up the project skeleton",

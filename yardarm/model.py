@@ -84,6 +84,8 @@ STAGE_IMPLEMENT = "implement"
 STAGE_TEST = "test"
 STAGE_PLAN = "plan"
 STAGE_MOTIF = "motif"
+#: Reviewing a code ticket's diff, after it passed testing.
+STAGE_REVIEW = "review"
 
 # What a ticket is for: the program, or its manual.  A docs ticket needs no
 # design document; it is written and checked against the manual's rules.
@@ -97,6 +99,7 @@ STAGE_VERBS = {
     STAGE_DESIGN: "designing",
     STAGE_IMPLEMENT: "implementing",
     STAGE_TEST: "testing",
+    STAGE_REVIEW: "reviewing",
     STAGE_PLAN: "planning",
     STAGE_MOTIF: "suggesting motifs",
     STAGE_LAUNCH: "finding how to start",
@@ -315,6 +318,11 @@ class Ticket:
     #: Every run of the project's own checks on this ticket: {time,
     #: command, exit, seconds, outcome, after, log}.
     checks: List[Dict[str, Any]] = field(default_factory=list)
+    #: Passed testing, and waits in Testing for the code review.
+    review_pending: bool = False
+    #: What the last code review found: {focus, file, line, problem,
+    #: blocking}.
+    findings: List[Dict[str, Any]] = field(default_factory=list)
     #: The run going on right now -- {stage, started, run} -- or None.  Kept
     #: on disk so a crash shows what was interrupted; cleared on load.
     active: Optional[Dict[str, Any]] = None
@@ -383,6 +391,8 @@ class Ticket:
             "history": list(self.history),
             "runs": list(self.runs),
             "checks": list(self.checks),
+            "review_pending": self.review_pending,
+            "findings": list(self.findings),
             "active": self.active,
             "kind": self.kind,
             "land_on_pass": self.land_on_pass,
@@ -419,6 +429,9 @@ class Ticket:
         ticket.runs = list(data.get("runs") or [])
         ticket.checks = [c for c in data.get("checks") or []
                          if isinstance(c, dict)]
+        ticket.review_pending = data.get("review_pending") is True
+        ticket.findings = [f for f in data.get("findings") or []
+                           if isinstance(f, dict)]
         active = data.get("active")
         ticket.active = active if isinstance(active, dict) else None
         kind = data.get("kind", KIND_CODE)

@@ -157,6 +157,9 @@ class Project:
         #: Whether the project approves its own tickets: one that passes
         #: testing is landed (merged, Done) without waiting in Review.
         self.auto_approve = False
+        #: Whether a ticket that passed testing has its code reviewed
+        #: before Review: None follows the settings' ``review``.
+        self.review: Optional[bool] = None
         #: Hidden from the projects screen by its owner.  Nothing else
         #: changes: its files, tickets and state are as they were.
         self.archived = False
@@ -255,6 +258,8 @@ class Project:
         self.check_override = str(data.get("check_override") or "")
         self.auto_approve = data.get("auto_approve") is True
         self.archived = data.get("archived") is True
+        review = data.get("review")
+        self.review = review if isinstance(review, bool) else None
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -320,6 +325,7 @@ class Project:
             "check_override": self.check_override,
             "auto_approve": self.auto_approve,
             "archived": self.archived,
+            "review": self.review,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:
@@ -527,6 +533,7 @@ class Project:
             return
         before = ticket.column
         ticket.column = column
+        ticket.review_pending = False          # a review waits in Testing
         ticket.history.append({"time": now(), "actor": actor, "from": before,
                                "to": column, "why": why})
         self.save_ticket(ticket)

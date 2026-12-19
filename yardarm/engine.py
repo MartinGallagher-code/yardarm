@@ -131,10 +131,15 @@ class Part:
     run: AgentRun
     share: prompts.Share
     result: Optional[RunResult] = None
+    #: The stage it is part of: test, or review.
+    stage: str = model.STAGE_TEST
 
     @property
     def who(self) -> str:
         part, parts, numbers = self.share
+        if self.stage == model.STAGE_REVIEW:
+            return (f"Reviewer {part} of {parts} "
+                    f"({prompts.focus_names(numbers)})")
         return f"Tester {part} of {parts} ({prompts.criteria_label(numbers)})"
 
 
@@ -162,6 +167,20 @@ class CheckRun:
         if self.result.cancelled:
             return f"was stopped after {took}"
         return f"exited {self.result.exit_code} after {took}"
+
+
+def _where(finding: Dict[str, Any]) -> str:
+    """``app.py:12: `` for a finding, or nothing when it names no file."""
+    if not finding.get("file"):
+        return ""
+    line = finding.get("line")
+    return f"{finding['file']}:{line}: " if line else f"{finding['file']}: "
+
+
+def _finding_line(finding: Dict[str, Any]) -> str:
+    mark = "blocking" if finding.get("blocking") else "note"
+    focus = f" ({finding['focus']})" if finding.get("focus") else ""
+    return f"- [{mark}] {_where(finding)}{finding.get('problem', '')}{focus}"
 
 
 def _seconds(value: float) -> str:
@@ -215,7 +234,7 @@ class Task:
     @property
     def label(self) -> str:
         """``run 4``, or ``runs 4-6`` for a fanned-out stage."""
-        if self.parts:
+        if len(self.parts) > 1:
             return f"runs {self.parts[0].number}-{self.parts[-1].number}"
         return f"run {self.number}"
 
@@ -224,8 +243,9 @@ class Task:
         side by side``."""
         if self.checker is not None and self.check is None:
             return f"{self.label} passed; the project's checks are running"
-        if self.parts:
-            return f"{self.label}, {len(self.parts)} testers side by side"
+        noun = "reviewers" if self.stage == model.STAGE_REVIEW else "testers"
+        if len(self.parts) > 1:
+            return f"{self.label}, {len(self.parts)} {noun} side by side"
         return self.label
 
     @property
@@ -440,6 +460,11 @@ class Engine:
         """How many of a project's tickets may be worked on at once."""
         return project.parallel or self.settings.project_parallel
 
+    def review_on(self, project: Project) -> bool:
+        """Whether the project's code tickets are reviewed after testing."""
+        return self.settings.review if project.review is None \
+            else project.review
+
     def agent_for(self, project: Project, stage: str) -> str:
         """The agent a ticket's stage runs with: the project's own for that
         stage, else the settings' for that stage, else the project's agent,
@@ -495,7 +520,8 @@ class Engine:
         if not ticket.design_complete:
             return model.STAGE_DESIGN
         if ticket.column == model.TESTING:
-            return model.STAGE_TEST
+            return model.STAGE_REVIEW if ticket.review_pending \
+                else model.STAGE_TEST
         return model.STAGE_IMPLEMENT
 
     def _schedule(self, project: Project, now: float) -> None:
@@ -514,8 +540,13 @@ class Engine:
                 continue
             if ticket.retry_after > now:
                 continue
-            task = self._begin(project, ticket, self.stage_for(ticket),
-                               room=free)
+            stage = self.stage_for(ticket)
+            if stage == model.STAGE_REVIEW and not self.review_on(project):
+                # Turned off while it waited: it has passed what is asked.
+                project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                             "passed testing; code review turned off")
+                continue
+            task = self._begin(project, ticket, stage, room=free)
             free -= task.size
             tickets -= 1
 
@@ -649,6 +680,11 @@ class Engine:
                                             ticket, others,
                                             own_branch=own_branch,
                                             check=project.checks)
+        if stage == model.STAGE_REVIEW:
+            diff = branches.ticket_diff(project.workspace_dir, ticket.id) \
+                if self.settings.git and own_branch else ""
+            return prompts.review_prompt(project.name, requirements, ticket,
+                                         others, diff, share=share)
         if stage == model.STAGE_TEST:
             return prompts.test_prompt(project.name, requirements, ticket,
                                        others, share=share,
@@ -665,6 +701,12 @@ class Engine:
         Only a code ticket's test fans out, into no more runs than
         ``fan_out``, the room left under ``max_parallel`` and its criteria.
         """
+        if ticket is not None and not ticket.is_docs \
+                and stage == model.STAGE_REVIEW:
+            # Every focus is looked at, by as many reviewers as there is
+            # room for: one reviewer may have them all.
+            focuses = len(prompts.REVIEW_FOCUSES)
+            return share_out(focuses, max(1, min(focuses, room)))
         if ticket is None or ticket.is_docs or stage != model.STAGE_TEST:
             return []
         count = len(model.as_items(ticket.design.get("acceptance_criteria")))
@@ -685,7 +727,7 @@ class Engine:
                              if name.endswith(".log"))
         writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
         cwd, own_branch = project.workspace_dir, False
-        if writes and ticket is not None:
+        if (writes or stage == model.STAGE_REVIEW) and ticket is not None:
             cwd, own_branch = self._worktree(
                 project, ticket, sync=stage == model.STAGE_IMPLEMENT)
         profile = self.settings.profile(
@@ -743,7 +785,8 @@ class Engine:
                     stage=stage, number=number, agent=profile.name,
                     run=None if shares else started[0][1], started=now,
                     cwd=cwd, own_branch=own_branch,
-                    parts=[Part(n, run, share) for n, run, share in started
+                    parts=[Part(n, run, share, stage=stage)
+                           for n, run, share in started
                            if share is not None])
         if ticket is not None:
             ticket.active = {"stage": stage, "started": now, "run": number,
@@ -1252,8 +1295,16 @@ class Engine:
                 project.save_ticket(ticket)
                 return None
         ticket.land_on_pass = False
-        project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
-                     f"passed testing by {task.agent}")
+        if not ticket.is_docs and self.review_on(project):
+            # Stays in Testing: the code review comes first.
+            ticket.review_pending = True
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_OK,
+                        f"Testing passed by {task.agent}; the code review "
+                        f"comes next")
+        else:
+            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                         f"passed testing by {task.agent}")
         if not self.settings.git or task.own_branch:
             return None
         directory = project.workspace_dir
@@ -1266,7 +1317,7 @@ class Engine:
 
     def _test_failed(self, project: Project, ticket: Ticket, task: Task,
                      detail: str, summary: str, heading: str = "Tests failed",
-                     author: str = model.AUTHOR_AGENT) -> None:
+                     author: str = model.AUTHOR_AGENT, why: str = "") -> None:
         """The ticket failed testing: back to be built, or Blocked after
         too many tries."""
         ticket.attempts += 1
@@ -1285,8 +1336,9 @@ class Engine:
                          f"failed testing "
                          f"{plural(ticket.attempts, 'time')}")
             return
+        ticket.review_pending = False
         project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                     f"failed testing by {task.agent}")
+                     why or f"failed testing by {task.agent}")
 
     def _settle_parts(self, project: Project, ticket: Ticket, task: Task
                       ) -> Optional[Callable[[], None]]:
@@ -1314,6 +1366,9 @@ class Engine:
                         f"{task.agent} could not be started. Is it "
                         f"installed and on the PATH? Trying again in "
                         f"{int(MISSING_BACKOFF)}s.")
+            return None
+        if task.stage == model.STAGE_REVIEW:
+            self._settle_review(project, ticket, task)
             return None
         passed: List[Tuple[str, str]] = []
         failed: List[Tuple[str, str, str]] = []
@@ -1372,6 +1427,76 @@ class Engine:
         if self._checks_failed(project, ticket, task, summary):
             return None
         return self._test_passed(project, ticket, task, summary)
+
+    def _settle_review(self, project: Project, ticket: Ticket,
+                       task: Task) -> None:
+        """Act on the code review: any blocking finding sends the ticket
+        back; otherwise it goes to Review, the other findings kept on it."""
+        findings: List[Dict[str, Any]] = []
+        summaries: List[str] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            parsed = prompts.parse_review(result.final) \
+                if result.ok and not result.cancelled else None
+            if result.cancelled:
+                stopped.append(part.who)
+                outcome = "stopped"
+            elif parsed is None:
+                reason = result.failure() if not result.ok else \
+                    "the reviewer gave no findings as a JSON object"
+                broken.append(f"{part.who} (run {part.number}): {reason}")
+                outcome = "failed"
+            else:
+                found, summary = parsed
+                focus = prompts.focus_names(part.share[2])
+                for item in found:
+                    item.update(focus=focus, reviewer=part.share[0])
+                findings += found
+                if summary:
+                    summaries.append(f"{part.who}: {summary}")
+                outcome = "changes asked" if any(f["blocking"]
+                                                 for f in found) \
+                    else "approved"
+            self._close_run(ticket, part.number, outcome)
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT,
+                        "Review stopped before every reviewer finished: "
+                        + ", ".join(stopped))
+            return
+        blocking = [f for f in findings if f["blocking"]]
+        if broken and not blocking:
+            self._fail(project, ticket, task, "; ".join(broken))
+            return
+        ticket.findings = [dict(f, time=time.time()) for f in findings]
+        listing = "\n".join(_finding_line(f) for f in
+                            blocking + [f for f in findings
+                                        if not f["blocking"]])
+        body = "\n\n".join(part for part in ("\n\n".join(summaries),
+                                              listing) if part)
+        reviewers = plural(len(task.parts), "reviewer")
+        if blocking:
+            first = blocking[0]
+            self._test_failed(
+                project, ticket, task,
+                f"{plural(len(blocking), 'blocking finding')}, the first: "
+                f"{_where(first)}{first['problem']}"
+                + (f"; and {'; '.join(broken)}" if broken else ""),
+                body, heading="Review asked for changes",
+                why=f"code review by {task.agent} asked for changes")
+            return
+        ticket.review_pending = False
+        ticket.retry_after = 0.0
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        f"Code review passed ({reviewers}"
+                        + (f"; {plural(len(findings), 'finding')} for you, "
+                           f"none blocking" if findings else "") + ")."
+                        + (f"\n\n{body}" if body else ""),
+                        stage=task.stage)
+        project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                     f"passed code review by {task.agent}")
 
     def _note_changes(self, project: Project, ticket: Ticket, task: Task,
                       summary: str) -> str:

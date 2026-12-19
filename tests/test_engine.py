@@ -1797,3 +1797,213 @@ def test_testers_side_by_side_are_held_to_the_tests(ws, engine, script,
     assert "built.txt (changed)" in ticket.comments[-1]["text"]
     assert open(os.path.join(project.workspace_dir, "built.txt")).read() \
         == "built\n"
+
+
+# ---------------------------------------------------------------------------
+# The code review (DB-022)
+# ---------------------------------------------------------------------------
+
+def _review(findings, summary="Read it.") -> dict:
+    return {"final": json.dumps({"summary": summary, "findings": findings})}
+
+
+def _reviewer(part: int, parts: int = 3) -> str:
+    return f"You are reviewer {part} of {parts};"
+
+
+def test_a_passed_ticket_is_reviewed_by_three_side_by_side(ws, engine,
+                                                           script, settings):
+    settings.review = True
+    settings.max_parallel = 3
+    for part in (1, 2, 3):
+        script.match("review", _reviewer(part),
+                     dict(_review([], f"Reviewer {part} saw no problem."),
+                          sleep=1))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    reviews = [r for r in ticket.runs if r["stage"] == "review"]
+    assert [(r["part"], r["parts"], r["criteria"]) for r in reviews] == \
+        [(1, 3, [1]), (2, 3, [2]), (3, 3, [3])]
+    assert [r["outcome"] for r in reviews] == ["approved"] * 3
+    calls = [c for c in script.calls() if c["stage"] == "review"]
+    times = sorted(c["time"] for c in calls)
+    assert times[-1] - times[0] < 0.9          # all three going at once
+    prompts_by = {p: next(c["prompt"] for c in calls
+                          if _reviewer(p) in c["prompt"]) for p in (1, 2, 3)}
+    assert "Correctness against the design" in prompts_by[1]
+    assert "truly test what the acceptance criteria say" in prompts_by[2]
+    assert "Security, error handling, scope" in prompts_by[3]
+    assert "Correctness against" not in prompts_by[3]
+    assert "Do not create, change or delete any file" in prompts_by[1]
+    assert "No diff is available" in prompts_by[1]          # git is off
+    assert ticket.comments[-1]["text"].startswith(
+        "Code review passed (3 reviewers).")
+    assert ticket.history[-1]["why"] == "passed code review by stub"
+    assert not ticket.review_pending and ticket.findings == []
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "the code review comes next" in log
+    assert "Reviewing started with stub (runs 4-6, 3 reviewers side by side)" \
+        in log
+
+
+def test_a_blocking_finding_sends_the_ticket_back(ws, engine, script,
+                                                  settings):
+    settings.review = True
+    settings.max_parallel = 3
+    # The first reviewer to answer finds a problem; later ones find none.
+    script.add("review", _review([
+        {"file": "tests/test_due.py", "line": 7, "blocking": True,
+         "problem": "The test mocks the date parser it is meant to test."},
+        {"file": "due.py", "line": 3, "blocking": False,
+         "problem": "A clearer name would help."}]))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert not ticket.review_pending
+    text = ticket.comments[-1]["text"]
+    assert text.startswith("Review asked for changes: 1 blocking finding, "
+                           "the first: tests/test_due.py:7: The test mocks")
+    assert "- [blocking] tests/test_due.py:7:" in text
+    assert "- [note] due.py:3: A clearer name would help. (" in text
+    assert ticket.history[-1]["why"] == \
+        "code review by stub asked for changes"
+    reviews = [r["outcome"] for r in ticket.runs if r["stage"] == "review"]
+    assert sorted(reviews) == ["approved", "approved", "changes asked"]
+    assert len(ticket.findings) == 2
+    # The builder reads the findings, as it reads failed tests.
+    script.add("implement", {"final": "Fixed it.\nYARDARM-RESULT: DONE"})
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    build = [c for c in script.calls() if c["stage"] == "implement"][-1]
+    assert "The test mocks the date parser" in build["prompt"]
+
+
+def test_notes_from_the_review_reach_review_with_the_ticket(ws, engine,
+                                                            script, settings):
+    settings.review = True
+    settings.max_parallel = 1                    # one reviewer, every focus
+    script.add("review", _review([
+        {"file": "due.py", "line": 12, "blocking": "no",
+         "problem": "The error message could name the bad date."}],
+        "Fine overall."))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    reviews = [r for r in ticket.runs if r["stage"] == "review"]
+    assert len(reviews) == 1 and reviews[0]["criteria"] == [1, 2, 3]
+    call = [c for c in script.calls() if c["stage"] == "review"][-1]
+    assert "You are reviewer" not in call["prompt"]
+    assert "Correctness against" in call["prompt"] \
+        and "Security, error handling" in call["prompt"]
+    assert ticket.findings[0]["problem"].startswith("The error message")
+    assert ticket.findings[0]["focus"] == \
+        "correctness, the tests, security, errors and scope"
+    assert "1 finding for you, none blocking" in ticket.comments[-1]["text"]
+    with ws.lock:
+        reread = Project(project.path).load().tickets[ticket.id]
+    assert reread.findings[0]["line"] == 12
+
+
+def test_a_reviewer_with_no_answer_fails_the_run(ws, engine, script,
+                                                 settings):
+    settings.review = True
+    settings.max_parallel = 1
+    script.add("review", {"final": "Looks fine to me."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.TESTING and ticket.review_pending
+    assert "the reviewer gave no findings as a JSON object" in \
+        ticket.comments[-1]["text"]
+    # Tried again: the review, not the test.
+    tests = sum(1 for c in script.calls() if c["stage"] == "test")
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert sum(1 for c in script.calls() if c["stage"] == "test") == tests
+
+
+def test_review_off_goes_straight_to_review(ws, engine, script, settings):
+    settings.review = True
+    project = make(ws)
+    project.review = False
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert not any(r["stage"] == "review" for r in ticket.runs)
+    assert engine.review_on(project) is False
+    project.review = None
+    assert engine.review_on(project) is True
+
+
+def test_turning_review_off_lets_a_waiting_ticket_through(ws, engine, script,
+                                                          settings):
+    settings.review = True
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    with engine.lock:
+        ticket.design = good_design()
+        ticket.design_status = model.DESIGN_COMPLETE
+        project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+        ticket.review_pending = True
+    project.review = False
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert ticket.history[-1]["why"] == \
+        "passed testing; code review turned off"
+    assert not ticket.runs
+
+
+def test_docs_tickets_skip_the_code_review(ws, engine, script, settings):
+    settings.review = True
+    project = make(ws)
+    ticket = project.new_ticket("Write the manual", kind=model.KIND_DOCS)
+    with engine.lock:
+        project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+    assert engine.stage_for(ticket) == model.STAGE_TEST
+    ticket.review_pending = True                 # even so
+    assert engine.stage_for(ticket) == model.STAGE_TEST
+
+
+def test_a_person_moving_the_ticket_ends_a_pending_review(ws, engine):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    ticket.review_pending = True
+    project.move(ticket, model.REVIEW, model.AUTHOR_HUMAN)
+    assert not ticket.review_pending
+
+
+def test_reviewers_use_the_review_agent(ws, engine, script, settings):
+    settings.review = True
+    settings.profiles["judge"] = stub_profile("judge")
+    settings.stage_agents["review"] = "judge"
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert {r["agent"] for r in ticket.runs if r["stage"] == "review"} == \
+        {"judge"}
+    assert {r["agent"] for r in ticket.runs if r["stage"] != "review"} == \
+        {"stub"}
+
+
+@needs_git
+def test_reviewers_get_the_tickets_diff(ws, engine, script, settings):
+    settings.review = True
+    settings.max_parallel = 1
+    script.add("implement",
+               {"final": "YARDARM-RESULT: DONE",
+                "write": {"due.py": "def due(): return 'tomorrow'\n"}})
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    call = [c for c in script.calls() if c["stage"] == "review"][-1]
+    assert "```diff" in call["prompt"]
+    assert "+def due(): return 'tomorrow'" in call["prompt"]
+    assert "due.py" in call["prompt"]
+    review_run = [r for r in ticket.runs if r["stage"] == "review"][-1]
+    assert review_run["outcome"] == "approved"

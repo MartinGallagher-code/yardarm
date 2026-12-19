@@ -123,6 +123,11 @@ design_attempts = 3
 ; A run that takes longer than this many minutes is stopped and counted as
 ; a failure.
 timeout_minutes = 60
+; Whether a code ticket that passes testing has its diff reviewed, by up to
+; three reviewers side by side (correctness, the tests, and security, errors
+; and scope), before it goes to Review.  A blocking finding sends it back.
+; A project can turn it on or off for itself (Project > Code review).
+review = yes
 ; How long the project's own checks (its check command, run by yardarm
 ; after a tester's PASS) may take before they are stopped and fail.
 check_minutes = 15
@@ -235,6 +240,8 @@ class Settings:
     design_attempts: int = 3
     timeout_minutes: float = 60.0
     check_minutes: float = 15.0
+    #: Whether code tickets are reviewed after testing.
+    review: bool = True
     ticket_tokens: int = 0
     usd_per_million_input: float = 0.0
     usd_per_million_output: float = 0.0
@@ -416,6 +423,10 @@ def load() -> Settings:
             1.0, parser.getfloat("agent", "timeout_minutes", fallback=60.0))
     except ValueError:
         settings.timeout_minutes = 60.0
+    try:
+        settings.review = parser.getboolean("agent", "review", fallback=True)
+    except ValueError:
+        settings.review = True
     try:
         settings.check_minutes = max(
             1.0, parser.getfloat("agent", "check_minutes", fallback=15.0))

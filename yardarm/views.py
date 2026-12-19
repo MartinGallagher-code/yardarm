@@ -407,8 +407,8 @@ class ProjectsView(View):
 # ---------------------------------------------------------------------------
 
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
-               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan",
-               model.STAGE_LAUNCH: "start"}
+               model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
+               model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start"}
 
 
 class BoardView(View):
@@ -843,6 +843,9 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.line(("Now ", "label"),
                  (f"waiting {duration(ticket.retry_after - now)} before "
                   f"trying again", "paused"))
+    elif ticket.review_pending and ticket.column == model.TESTING:
+        doc.line(("Now ", "label"),
+                 ("passed testing; the code review is next", "busy"))
 
     doc.heading("Description")
     doc.para(ticket.description or "(none)",
@@ -912,6 +915,23 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.para(f"{before} {theme.glyph('arrow')} {after}  by "
                  f"{event.get('actor', '?')}{why}", "text", 2,
                  first=[(f"{stamp(event.get('time'))}  ", "logtime")])
+
+    if ticket.findings:
+        blocking = sum(1 for f in ticket.findings if f.get("blocking"))
+        doc.heading(f"Code review ({plural(len(ticket.findings), 'finding')}"
+                    + (f", {blocking} blocking" if blocking else
+                       ", none blocking") + ")")
+        for finding in ticket.findings:
+            where = str(finding.get("file") or "")
+            if where and finding.get("line"):
+                where += f":{finding['line']}"
+            doc.para(str(finding.get("problem", "")), "text", 4,
+                     first=[("  " + ("blocking " if finding.get("blocking")
+                                     else "note     "),
+                             "bad" if finding.get("blocking") else "label"),
+                            (f"{where}  " if where else "", "panelbright")])
+            if finding.get("focus"):
+                doc.para(f"({finding['focus']})", "textdim", 4)
 
     if not ticket.is_docs:
         doc.heading(f"Checks ({len(ticket.checks)})")

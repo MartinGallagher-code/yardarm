@@ -424,6 +424,81 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: What each reviewer looks for, in order; a reviewer is given one or more.
+REVIEW_FOCUSES = (
+    ("correctness",
+     "Correctness against the design and the acceptance criteria: does the "
+     "change do what the design says, and meet every criterion? Look for "
+     "wrong logic, cases left out, edge cases that break, and criteria the "
+     "code does not meet."),
+    ("the tests",
+     "Whether the tests truly test what the acceptance criteria say: a test "
+     "that mocks the very thing it is meant to test, an assertion that cannot "
+     "fail, a test that passes whatever the code does, and a criterion with "
+     "no test at all."),
+    ("security, errors and scope",
+     "Security, error handling, scope and maintainability: input that is "
+     "trusted when it should not be, secrets in the code, injection; errors "
+     "swallowed or reported unclearly; changes beyond what the ticket asked "
+     "for; dead code; code that will be hard to change."),
+)
+#: The most of a diff a review prompt carries.
+MAX_DIFF = 60_000
+
+
+def focus_names(numbers: List[int]) -> str:
+    """``correctness`` or ``the tests, security, errors and scope``."""
+    return ", ".join(REVIEW_FOCUSES[n - 1][0] for n in numbers
+                     if 0 < n <= len(REVIEW_FOCUSES))
+
+
+def review_prompt(name: str, requirements: str, ticket: Ticket,
+                  others: List[Ticket], diff: str,
+                  share: Optional[Share] = None) -> str:
+    """Ask for the ticket's diff to be reviewed, for the focuses in
+    ``share`` (all of them when None)."""
+    part, parts, numbers = share if share is not None else \
+        (1, 1, list(range(1, len(REVIEW_FOCUSES) + 1)))
+    focuses = "\n".join(f"- {REVIEW_FOCUSES[n - 1][1]}" for n in numbers
+                        if 0 < n <= len(REVIEW_FOCUSES))
+    together = (f"You are reviewer {part} of {parts}; the others look at the "
+                f"rest, so keep to your focus." if parts > 1 else "")
+    if not diff.strip():
+        change = ("# The change\nNo diff is available (the project does not "
+                  "keep its tickets on git branches). Read the code in the "
+                  "current directory: it is the ticket's work.")
+    else:
+        cut = len(diff) > MAX_DIFF
+        change = ("# The change\nThe ticket's changes, against the workspace "
+                  "it branched from"
+                  + (f" (the first {MAX_DIFF} characters: read the rest in "
+                     f"the files)" if cut else "") + ":\n\n```diff\n"
+                  + diff[:MAX_DIFF] + "\n```")
+    return _join(
+        f"You are reviewing code for the project \"{name}\". Ticket "
+        f"{ticket.id} has been built and has passed its tests; your job is to "
+        "review its change before the project owner sees it. The code is in "
+        "the current directory. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        "# The ticket\n" + _ticket_header(ticket),
+        "## Design document\n" + render_design(ticket.design),
+        _notes(ticket),
+        _discussion(ticket),
+        change,
+        "# What to look for\n" + focuses + ("\n" + together if together
+                                            else ""),
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing after it:\n"
+        '{"summary": "a few sentences on the change", "findings": '
+        '[{"file": "path/in/the/project.py", "line": 12, "problem": "what is '
+        'wrong, and what would fix it", "blocking": true}]}\n'
+        "Mark a finding blocking only if the ticket must not be accepted "
+        "until it is fixed: a bug, a criterion not met, a test that does not "
+        "test, a security hole. Style and small improvements are not "
+        "blocking. No findings is a fine answer: \"findings\": [].",
+    )
+
+
 def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
                 limit: int = 15) -> str:
     return _join(
@@ -740,6 +815,35 @@ def parse_result(text: str) -> Tuple[Optional[str], str, str]:
             summary = "\n".join(lines[:index]).strip()
             return verdict, detail, summary
     return None, "", text.strip()
+
+
+def parse_review(text: str) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    """A reviewer's answer: (findings, summary), or None when it gave no
+    JSON object with findings.  Each finding has file, line (or None),
+    problem and blocking; one with no problem is dropped."""
+    data = extract_json(text, ("findings",))
+    if data is None or not isinstance(data.get("findings"), list):
+        return None
+    findings: List[Dict[str, Any]] = []
+    for item in data["findings"]:
+        if not isinstance(item, dict):
+            continue
+        problem = str(item.get("problem") or item.get("description")
+                      or "").strip()
+        if not problem:
+            continue
+        try:
+            line: Optional[int] = int(item["line"]) \
+                if item.get("line") not in (None, "") else None
+        except (TypeError, ValueError):
+            line = None
+        blocking = item.get("blocking")
+        if isinstance(blocking, str):
+            blocking = blocking.strip().lower() in ("true", "yes", "blocking")
+        findings.append({"file": str(item.get("file") or "").strip(),
+                         "line": line, "problem": problem,
+                         "blocking": bool(blocking)})
+    return findings, str(data.get("summary") or "").strip()
 
 
 def extract_json(text: str, wanted: Tuple[str, ...] = ()) -> Optional[dict]:
