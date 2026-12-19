@@ -28,6 +28,21 @@ def test_confirm(monkeypatch):
     assert not on_screen(lambda s: dialogs.confirm(s, "Q", "Sure?"))
 
 
+def test_a_long_question_is_wrapped(monkeypatch):
+    painted = []
+    real = dialogs.theme.paint
+    monkeypatch.setattr(dialogs.theme, "paint", lambda win, y, x, text, *a,
+                        **k: (painted.append(text), real(win, y, x, text,
+                                                         *a, **k)))
+    sentence = " ".join(["Nothing is deleted or changed."] * 6)
+    script_keys(monkeypatch, ["y"])
+    assert on_screen(lambda s: dialogs.confirm(s, "Archive?", sentence))
+    body = [text for text in painted if "deleted" in text]
+    assert len(body) >= 3
+    assert all(len(text) <= dialogs.CONFIRM_WIDTH for text in body)
+    assert " ".join(body).split() == sentence.split()
+
+
 def test_prompt_editing(monkeypatch):
     script_keys(monkeypatch, typed("abc") + [curses.KEY_LEFT, 8, "X",
                                              curses.KEY_HOME, curses.KEY_DC,

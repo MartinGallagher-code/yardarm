@@ -647,6 +647,8 @@ class Engine:
                 share: Optional[prompts.Share] = None) -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
+        # As the stage's folder has them: a build may have changed them.
+        rules = project.conventions(cwd)
         if stage == model.STAGE_MOTIF:
             current = manual.load_motif(project.manual_dir)
             return prompts.motif_prompt(
@@ -656,7 +658,8 @@ class Engine:
         if stage == model.STAGE_LAUNCH:
             return prompts.launch_prompt(project.name, requirements)
         if stage == model.STAGE_PLAN or ticket is None:
-            return prompts.plan_prompt(project.name, requirements, others)
+            return prompts.plan_prompt(project.name, requirements, others,
+                                       conventions=rules)
         if ticket.is_docs:
             folder = os.path.join(cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
@@ -670,28 +673,33 @@ class Engine:
             if stage == model.STAGE_TEST:
                 return prompts.docs_review_prompt(project.name, requirements,
                                                   ticket, others, problems,
-                                                  cover=cover)
+                                                  cover=cover,
+                                                  conventions=rules)
             return prompts.docs_write_prompt(project.name, requirements,
                                              ticket, others, problems,
                                              own_branch=own_branch,
-                                             cover=cover)
+                                             cover=cover,
+                                             conventions=rules)
         if stage == model.STAGE_IMPLEMENT:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
                                             own_branch=own_branch,
-                                            check=project.checks)
+                                            check=project.checks,
+                                            conventions=rules)
         if stage == model.STAGE_REVIEW:
             diff = branches.ticket_diff(project.workspace_dir, ticket.id) \
                 if self.settings.git and own_branch else ""
             return prompts.review_prompt(project.name, requirements, ticket,
-                                         others, diff, share=share)
+                                         others, diff, share=share,
+                                         conventions=rules)
         if stage == model.STAGE_TEST:
             return prompts.test_prompt(project.name, requirements, ticket,
                                        others, share=share,
                                        check=project.checks,
-                                       test_files=self.settings.test_files)
+                                       test_files=self.settings.test_files,
+                                       conventions=rules)
         return prompts.design_prompt(project.name, requirements, ticket,
-                                     others)
+                                     others, conventions=rules)
 
     def _shares(self, project: Project, ticket: Optional[Ticket],
                 stage: str, room: int) -> List[List[int]]:

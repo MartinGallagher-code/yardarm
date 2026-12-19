@@ -389,6 +389,29 @@ def test_a_passing_ticket_is_committed_on_its_own_branch(ws, engine, script,
 
 
 @needs_git
+def test_the_conventions_reach_every_run_as_the_ticket_has_them(
+        ws, engine, script, settings):
+    """AGENTS.md is read from the ticket's worktree, so a change the build
+    makes to it reaches the tester (DB-023)."""
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    script.add("implement", {
+        "final": "Built it.\nYARDARM-RESULT: DONE",
+        "write": {"AGENTS.md": "# Todo: conventions\n\n## Test and lint\n"
+                  "Run `python -m pytest -q`.\n"}})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    calls = {c["stage"]: c["prompt"] for c in script.calls()}
+    assert "# The project's conventions (AGENTS.md)" in calls["design"]
+    assert "## Done means" in calls["design"]          # the template
+    assert "update that section of AGENTS.md" in calls["implement"]
+    assert "Run `python -m pytest -q`." in calls["test"]
+    assert "## Done means" not in calls["test"]
+    # The workspace keeps its own until a person says Done.
+    assert "## Done means" in project.conventions()
+
+
+@needs_git
 def test_tickets_at_once_work_apart(ws, engine, script, settings):
     script.add("implement",
                {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"},

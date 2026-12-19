@@ -104,6 +104,37 @@ def test_the_builder_writes_down_and_installs_what_it_needs():
     assert "What counts as evidence" not in build
 
 
+def test_every_prompt_carries_the_conventions():
+    """AGENTS.md reaches every stage, and the builder keeps it (DB-023)."""
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    rules = "# Todo: conventions\n\n## Test and lint\nRun `make test`.\n"
+    texts = {
+        "design": prompts.design_prompt("Todo", "R.", t, [t],
+                                        conventions=rules),
+        "implement": prompts.implement_prompt("Todo", "R.", t, [t],
+                                              conventions=rules),
+        "test": prompts.test_prompt("Todo", "R.", t, [t], conventions=rules),
+        "review": prompts.review_prompt("Todo", "R.", t, [t], "diff",
+                                        conventions=rules),
+        "plan": prompts.plan_prompt("Todo", "R.", [], conventions=rules),
+        "docs": prompts.docs_write_prompt("Todo", "R.", t, [t], [],
+                                          conventions=rules),
+        "docs review": prompts.docs_review_prompt("Todo", "R.", t, [t], [],
+                                                  conventions=rules),
+    }
+    for stage, text in texts.items():
+        assert "# The project's conventions (AGENTS.md)" in text, stage
+        assert "Run `make test`." in text, stage
+    assert "update that section of AGENTS.md" in texts["implement"]
+    assert "update that section of AGENTS.md" not in texts["test"]
+    # The requirements come first, then how the work is done.
+    build = texts["implement"]
+    assert build.index("R.") < build.index("The project's conventions")
+    # A project with none (or an empty file) gets no section.
+    bare = prompts.implement_prompt("Todo", "R.", t, [t], conventions=" \n")
+    assert "AGENTS.md" not in bare
+
+
 def test_the_plan_prompt():
     text = prompts.plan_prompt("Todo", "Lists.", [ticket()])
     assert '"tickets"' in text

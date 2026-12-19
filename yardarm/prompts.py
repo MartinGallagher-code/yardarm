@@ -141,6 +141,22 @@ def _others(project_tickets: List[Ticket], skip: str = "") -> str:
     return "\n".join(rows[:80]) if rows else "(none)"
 
 
+def _conventions(text: str) -> str:
+    """The project's conventions file, AGENTS.md, as it stands."""
+    if not text.strip():
+        return ""
+    return ("# The project's conventions (AGENTS.md)\nHow this project is "
+            "built, run, tested and laid out. Keep to it.\n\n"
+            + text.strip())
+
+
+def _keep_conventions() -> str:
+    return ("- If your ticket settles one of the points in AGENTS.md (how to "
+            "run the tests, a library chosen, where something lives), "
+            "update that section of AGENTS.md, briefly. Leave CLAUDE.md as "
+            "it is.\n")
+
+
 def _how_to_run() -> str:
     return ("# How a person runs it\nIf the project can be started or tried "
             "by a person as it now stands -- a program, a server, a web page, "
@@ -217,7 +233,8 @@ def _join(*parts: str) -> str:
 # ---------------------------------------------------------------------------
 
 def design_prompt(name: str, requirements: str, ticket: Ticket,
-                  others: List[Ticket]) -> str:
+                  others: List[Ticket],
+                  conventions: str = "") -> str:
     """Ask for the ticket's design document as one JSON object.
 
     A design that came back short before is included as the draft to build
@@ -253,6 +270,7 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         "directory (it may still be empty); read whatever helps. Do not "
         "create, change or delete any file.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# The ticket\n" + _ticket_header(ticket),
@@ -288,13 +306,15 @@ def _sharing(own_branch: bool) -> str:
 
 def implement_prompt(name: str, requirements: str, ticket: Ticket,
                      others: List[Ticket], own_branch: bool = False,
-                     check: str = "") -> str:
+                     check: str = "",
+                     conventions: str = "") -> str:
     return _join(
         f"You are a software engineer working on the project \"{name}\". "
         "Its code is in the current directory; you may create and change "
         "files there. Your job is to implement one ticket, as its design "
         "document describes, toward the project's requirements.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
@@ -307,6 +327,7 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "- Write the tests the test plan calls for, and run them.\n"
         "- If the discussion reports failed tests or review feedback, fix "
         "exactly that.\n"
+        + (_keep_conventions() if conventions.strip() else "")
         + _sharing(own_branch),
         _dependencies(),
         _how_to_run(),
@@ -358,7 +379,8 @@ def _test_files_only(test_files: Sequence[str]) -> str:
 def test_prompt(name: str, requirements: str, ticket: Ticket,
                 others: List[Ticket], share: Optional[Share] = None,
                 check: str = "",
-                test_files: Sequence[str] = DEFAULT_TEST_FILES) -> str:
+                test_files: Sequence[str] = DEFAULT_TEST_FILES,
+                conventions: str = "") -> str:
     """Ask for the ticket to be tested: every acceptance criterion, or with
     ``share`` only this tester's part of them, others testing beside it."""
     if share is None:
@@ -405,6 +427,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         "current directory. Ticket " + ticket.id + " has been implemented; "
         "your job is to check that it is complete and correct.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         "## Design document\n" + render_design(ticket.design),
         _notes(ticket),
@@ -454,7 +477,8 @@ def focus_names(numbers: List[int]) -> str:
 
 def review_prompt(name: str, requirements: str, ticket: Ticket,
                   others: List[Ticket], diff: str,
-                  share: Optional[Share] = None) -> str:
+                  share: Optional[Share] = None,
+                  conventions: str = "") -> str:
     """Ask for the ticket's diff to be reviewed, for the focuses in
     ``share`` (all of them when None)."""
     part, parts, numbers = share if share is not None else \
@@ -480,6 +504,7 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
         "review its change before the project owner sees it. The code is in "
         "the current directory. Do not create, change or delete any file.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         "## Design document\n" + render_design(ticket.design),
         _notes(ticket),
@@ -500,12 +525,14 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
 
 
 def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
-                limit: int = 15) -> str:
+                limit: int = 15,
+                conventions: str = "") -> str:
     return _join(
         f"You are planning the work on the software project \"{name}\". "
         "Read its requirements, and the code in the current directory if "
         "there is any. Do not create, change or delete any file.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Tickets that already exist (do not repeat these)\n"
         + _others(tickets),
         "# What to do\n"
@@ -652,7 +679,8 @@ def _manual_problems(problems: List[str]) -> str:
 
 def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
                       others: List[Ticket], problems: List[str],
-                      own_branch: bool = False, cover: str = "") -> str:
+                      own_branch: bool = False, cover: str = "",
+                      conventions: str = "") -> str:
     return _join(
         f"You are the technical author of the manual for the software "
         f"project \"{name}\". Its code is in the current directory and its "
@@ -660,6 +688,7 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         "in step with the program, as the ticket says. Read the code first; "
         "the manual describes what the code does, not what anyone hopes.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# How the manual is laid out and written\n" + MANUAL_RULES,
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
@@ -688,7 +717,8 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
 
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
                        others: List[Ticket], problems: List[str],
-                       cover: str = "") -> str:
+                       cover: str = "",
+                       conventions: str = "") -> str:
     return _join(
         f"You are the reviewer of the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual "
@@ -696,6 +726,7 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         "to check that the manual is now true to the program and complete "
         "for what the ticket covers.",
         "# How the manual is laid out and written\n" + MANUAL_RULES,
+        _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         ("# The cover\n" + cover + "\n\nFor this ticket, check that "
          "cover.latex keeps the shared cover's contract and geometry, that "

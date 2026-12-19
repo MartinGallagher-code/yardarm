@@ -66,6 +66,48 @@ Languages, frameworks, platforms, performance, security.
 """
 
 
+#: The conventions file's name, in the workspace: codex reads it by itself.
+CONVENTIONS_FILE = "AGENTS.md"
+#: What Claude Code reads by itself: it brings in the conventions file.
+CLAUDE_FILE = "CLAUDE.md"
+CONVENTIONS_TEMPLATE = """\
+# {name}: conventions
+
+How this project is built: every agent that works on it reads this file,
+and so does anyone new to it. The requirements say *what* the project is
+for; this says *how* the work is done. Keep each section short and true:
+an agent that settles one of these points (the test command, say) updates
+it, and the change shows in its ticket's diff.
+
+## Stack
+The language and its version, the main libraries and tools.
+
+## Run
+The command that starts the project, from this directory.
+
+## Test and lint
+The commands that run the tests, the linter and the type checker, and
+must pass before a ticket is done.
+
+## Layout
+Where the code, the tests and anything else live.
+
+## Style
+Naming, formatting, error handling, comments: what this code does.
+
+## Done means
+What must be true before a ticket is finished: tests written and passing,
+the checks clean, the README up to date.
+"""
+CLAUDE_TEMPLATE = """\
+# Claude Code
+
+This project's conventions are kept in AGENTS.md, which every agent reads:
+
+@AGENTS.md
+"""
+
+
 class LogLine(NamedTuple):
     when: float
     ticket: str
@@ -190,6 +232,46 @@ class Project:
     @property
     def workspace_dir(self) -> str:
         return os.path.join(self.path, "workspace")
+
+    @property
+    def conventions_file(self) -> str:
+        """The project's conventions, ``workspace/AGENTS.md``."""
+        return os.path.join(self.workspace_dir, CONVENTIONS_FILE)
+
+    def conventions(self, directory: str = "") -> str:
+        """The conventions as ``directory`` holds them (a ticket's own
+        worktree, where a build may have changed them), else as the
+        workspace does; '' when there are none."""
+        for folder in (directory, self.workspace_dir):
+            if not folder:
+                continue
+            try:
+                with open(os.path.join(folder, CONVENTIONS_FILE),
+                          encoding="utf-8") as handle:
+                    return handle.read()
+            except OSError:
+                continue
+        return ""
+
+    def set_conventions(self, text: str) -> None:
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        atomic_write(self.conventions_file,
+                     text if text.endswith("\n") or not text else text + "\n")
+
+    def add_conventions(self) -> bool:
+        """Give the workspace AGENTS.md from the template, and a CLAUDE.md
+        that brings it in, where they are missing; whether AGENTS.md was
+        made."""
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        made = False
+        if not os.path.exists(self.conventions_file):
+            atomic_write(self.conventions_file,
+                         CONVENTIONS_TEMPLATE.format(name=self.name))
+            made = True
+        claude = os.path.join(self.workspace_dir, CLAUDE_FILE)
+        if not os.path.exists(claude):
+            atomic_write(claude, CLAUDE_TEMPLATE)
+        return made
 
     @property
     def worktrees_dir(self) -> str:
@@ -636,6 +718,7 @@ class Workspace:
             os.makedirs(directory, exist_ok=True)
         project.set_requirements(requirements or
                                  REQUIREMENTS_TEMPLATE.format(name=name))
+        project.add_conventions()
         project.save()
         if git:
             init_git(project.workspace_dir)

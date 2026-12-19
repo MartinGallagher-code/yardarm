@@ -51,6 +51,10 @@ REQUIREMENTS_HINT = (
     "What the project is for and what it must do. Every design, build and "
     "test run reads this, so be specific: features, users, constraints, "
     "languages and frameworks, what is out of scope.")
+CONVENTIONS_HINT = (
+    "How the project is built: stack, run, test and lint commands, layout, "
+    "style, what done means. Every agent run reads it; the requirements "
+    "say what the project is for.")
 DESCRIPTION_HINT = (
     "Say what you want and why. The design stage turns this into a full "
     "design document -- goals, technical design, acceptance criteria, test "
@@ -82,6 +86,8 @@ MENUS: List[dict] = [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
         {"label": "Open ~b~oard", "name": "board", "key": "Enter"},
         {"label": "~R~equirements...", "name": "requirements", "key": "F2"},
+        {"label": "Conventions (AGENTS.~m~d)...", "name": "conventions",
+         "key": "C"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
         {"label": "~O~pen a file in its app...", "name": "open_file",
          "key": "W"},
@@ -159,7 +165,7 @@ MENUS: List[dict] = [
 ]
 
 #: Actions that need a project, and those that need a ticket.
-NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
+NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
@@ -199,7 +205,7 @@ LETTERS: Dict[str, str] = {
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
-    "K": "stop_all", "h": "hold", "X": "cancel",
+    "K": "stop_all", "h": "hold", "X": "cancel", "C": "conventions",
 }
 
 
@@ -516,6 +522,7 @@ class App:
             "open_file": self.a_open_file,
             "run": self.a_run, "run_command": self.a_run_command,
             "check_command": self.a_check_command,
+            "conventions": self.a_conventions,
             "archive": self.a_archive, "show_archived": self.a_show_archived,
             "code_review": self.a_code_review,
             "shell": self.a_shell, "files": self.a_files,
@@ -980,6 +987,36 @@ class App:
                 project.set_requirements(text)
             project.log("", LOG_EVENT, "Requirements updated")
         self.say("Requirements saved. Runs from now on read the new text.")
+
+    def a_conventions(self) -> None:
+        """Edit the project's conventions, workspace/AGENTS.md; a project
+        made before 0.10 is offered one first."""
+        project = self.project()
+        assert project is not None
+        path = project.conventions_file
+        if not os.path.exists(path):
+            if not dialogs.confirm(
+                    self.stdscr, f"Conventions {theme.glyph('dot')} "
+                    f"{project.name}",
+                    f"{project.name} has no AGENTS.md yet: the file every "
+                    f"agent reads to learn how the project is built, run "
+                    f"and tested. Make one from the template (and a "
+                    f"CLAUDE.md that brings it in for Claude Code)?",
+                    default_yes=True):
+                return
+            with self.ws.lock:
+                project.add_conventions()
+                project.log("", LOG_EVENT, "Conventions file made: "
+                            "workspace/AGENTS.md")
+        text = self.edit_file(f"Conventions {theme.glyph('dot')} "
+                              f"{project.name}", path, CONVENTIONS_HINT)
+        if text is None:
+            return
+        with self.ws.lock:
+            if not self._external_editor():
+                project.set_conventions(text)
+            project.log("", LOG_EVENT, "Conventions updated (AGENTS.md)")
+        self.say("AGENTS.md saved. Runs from now on read it.")
 
     def a_start(self) -> None:
         project = self.project()

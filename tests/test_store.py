@@ -35,6 +35,40 @@ def test_a_new_project_is_one_directory(ws):
     assert second.key == "XY"
 
 
+def test_a_new_project_has_a_conventions_file(ws):
+    """workspace/AGENTS.md from the template, and a CLAUDE.md that brings
+    it in for Claude Code (DB-023)."""
+    with ws.lock:
+        project = ws.create_project("Todo app", git=False)
+    assert project.conventions_file == os.path.join(project.workspace_dir,
+                                                    "AGENTS.md")
+    text = project.conventions()
+    assert text.startswith("# Todo app: conventions")
+    for heading in ("## Stack", "## Run", "## Test and lint", "## Layout",
+                    "## Style", "## Done means"):
+        assert heading in text
+    with open(os.path.join(project.workspace_dir, "CLAUDE.md"),
+              encoding="utf-8") as handle:
+        assert "@AGENTS.md" in handle.read()
+    # Nothing is written over: the owner's own words stay.
+    store.atomic_write(project.conventions_file, "# Ours\n")
+    assert not project.add_conventions()
+    assert project.conventions() == "# Ours\n"
+    # A ticket's worktree is read first, where a build may have changed it.
+    tree = os.path.join(project.path, "tree")
+    os.makedirs(tree)
+    store.atomic_write(os.path.join(tree, "AGENTS.md"), "# Changed\n")
+    assert project.conventions(tree) == "# Changed\n"
+    assert project.conventions(os.path.join(project.path, "none")) == \
+        "# Ours\n"
+    # A project made before 0.10 has none until it is offered one.
+    os.remove(project.conventions_file)
+    os.remove(os.path.join(project.workspace_dir, "CLAUDE.md"))
+    assert project.conventions() == ""
+    assert project.add_conventions()
+    assert "## Done means" in project.conventions()
+
+
 def test_projects_and_tickets_read_back(ws):
     with ws.lock:
         project = ws.create_project("Todo app", git=False)

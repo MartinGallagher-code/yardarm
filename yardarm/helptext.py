@@ -30,6 +30,8 @@ SECTIONS = (
                         "picked up again next time."),
         ("Bksp  q", "Back to the previous screen."),
         ("r  F2", "Edit the project's requirements."),
+        ("C", "Edit the project's conventions, workspace/AGENTS.md: how it "
+              "is built, run and tested. Every run reads it."),
         ("s  F5", "Start processing the project."),
         ("p  F6", "Pause processing: stop running work now, or let it "
                   "finish."),

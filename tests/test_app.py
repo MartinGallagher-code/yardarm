@@ -220,6 +220,34 @@ def test_requirements_in_an_outside_editor(app, monkeypatch, settings):
     assert scripted.messages()[0][1] == "Editor"
 
 
+def test_conventions_are_edited_with_c(app, monkeypatch):
+    project = project_with_board(app)
+    assert "## Stack" in project.conventions()
+    ScriptedDialogs(monkeypatch, edit=["# Todo: conventions\n\nUse tabs."])
+    key(app, "C")
+    assert project.conventions() == "# Todo: conventions\n\nUse tabs.\n"
+    assert "AGENTS.md saved" in app.message
+    log = [line.text for line in project.log_snapshot()]
+    assert "Conventions updated (AGENTS.md)" in log
+    ScriptedDialogs(monkeypatch, edit=[None])
+    key(app, "C")
+    assert project.conventions().endswith("Use tabs.\n")
+
+
+def test_a_project_without_conventions_is_offered_them(app, monkeypatch):
+    project = project_with_board(app)
+    os.remove(project.conventions_file)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False])
+    app.act("conventions")
+    assert not os.path.exists(project.conventions_file)
+    assert "no AGENTS.md yet" in str(scripted.seen)
+    ScriptedDialogs(monkeypatch, confirm=[True], edit=[None])
+    app.act("conventions")
+    assert "## Done means" in project.conventions()
+    log = [line.text for line in project.log_snapshot()]
+    assert "Conventions file made: workspace/AGENTS.md" in log
+
+
 def test_agent_and_parallel(app, monkeypatch, settings):
     settings.profiles["zzz"] = settings.profiles["stub"]
     project = project_with_board(app)
@@ -899,7 +927,10 @@ def test_w_opens_a_file_with_its_app(app, monkeypatch, tmp_path):
     scripted = ScriptedDialogs(monkeypatch, menu=[0])
     app.handle_key(ord("W"))
     menu = scripted.seen[0]
-    assert sorted(menu[2]) == ["docs/guide.pdf", "docs/notes.txt"]
+    # The conventions files every project has are offered too.
+    assert sorted(menu[2]) == ["AGENTS.md", "CLAUDE.md", "docs/guide.pdf",
+                               "docs/notes.txt"]
+    assert menu[2][0].startswith("docs/")             # newest first
     assert "my-viewer --new" in menu[3]
     argv, detached = launched[0]
     assert argv[:2] == ["my-viewer", "--new"] and detached

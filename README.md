@@ -128,8 +128,8 @@ Only one yardarm runs on a given root at a time.
 On a project: **start** processing (`s`), **pause** it (`p`: stop the
 running work now, or let it finish), **restart from the current state**
 (`R`: stop, re-read the project from disk, clear retry counts, start again),
-**edit the requirements** (`r`), **plan tickets** from the requirements
-(`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
+**edit the requirements** (`r`), **edit the conventions** (`C`, below),
+**plan tickets** from the requirements (`P`), **run** it (`x`), open a **shell** in its code (`!`), choose
 its agent (or one for each stage), how many of its tickets run at once and
 how many testers check each one, **archive** it (`a` on the projects
 screen, Project → Archive or unarchive), and let it **approve its
@@ -181,6 +181,31 @@ and Enter on one does nothing. A menu longer than the screen scrolls, with
 ▲ and ▼ on its frame where there is more. F1 lists every key. F10, Ctrl-C and
 Project → Exit always ask before yardarm closes; No is the default, so Y
 quits.
+
+## The conventions file
+
+The requirements say *what* a project is for; its conventions say *how*
+the work is done: the stack, the commands that run it and its tests, the
+layout, the style, what "done" means. They are kept in `workspace/AGENTS.md`,
+with the code, where codex and the other agents look for them, and a
+`workspace/CLAUDE.md` holding `@AGENTS.md` brings the same file in for
+Claude Code. A new project gets both, AGENTS.md from a template with a
+heading for each of those points.
+
+Every run reads it: design, build, test, code review, planning and the
+manual's writer and reviewer each find it in their prompt, after the
+requirements. A build that settles one of its points (the test command,
+a library chosen, where something lives) is asked to update that section,
+so the file fills in as the project grows; the change is in the ticket's
+diff and reaches the workspace when the ticket is merged. Until then each
+run reads the file as its ticket's worktree has it.
+
+`C` (Project → Conventions) edits it, in the same editor as the
+requirements. A project made before 0.10.0 has none: `C` offers to make
+one from the template, with its CLAUDE.md, and nothing is written over a
+file that is there. The check command yardarm runs itself (below, "The
+project's checks") stays in `project.json`, where you set it; AGENTS.md
+can say the same in words.
 
 ## Archiving a project
 
@@ -282,6 +307,7 @@ Everything about a project stays in its directory:
     tickets/TA-001.json  one file per ticket: design, notes, comments, history
     runs/TA-001/         per run: 01-design.prompt.md, .log, .result.md
     workspace/           the code, as merged so far (a git repository)
+    workspace/AGENTS.md  how the project is built; every run reads it
     worktrees/TA-001/    one ticket's work in progress, on its own branch
     build/               the manual, built (below, "The manual")
     motifs.json          the motifs an agent last suggested for the manual

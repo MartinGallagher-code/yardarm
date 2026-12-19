@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Sequence, Tuple
 
 from . import theme
-from .util import read_key, typed_char
+from .util import read_key, typed_char, wrap
 
 
 def _cast_shadow(stdscr, y: int, x: int, height: int, width: int) -> None:
@@ -256,9 +256,16 @@ def help_screen(stdscr, title: str, sections: Sequence[HelpSection],
 
 # -- questions -----------------------------------------------------------------
 
+CONFIRM_WIDTH = 70          # a confirmation's text is wrapped to this
+
 def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
-    """Yes/No confirmation.  Returns True for yes."""
-    lines = text.split("\n")
+    """Yes/No confirmation.  Returns True for yes.
+
+    A line longer than the dialog can hold is wrapped, so a question can be
+    written as one sentence.
+    """
+    screen_w = stdscr.getmaxyx()[1]
+    lines = wrap(text, min(CONFIRM_WIDTH, max(20, screen_w - 10)))
     width = max(len(title) + 8,
                 max((len(line) for line in lines), default=0) + 6, 36)
     height = len(lines) + 5

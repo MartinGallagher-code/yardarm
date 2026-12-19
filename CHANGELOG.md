@@ -2,6 +2,18 @@
 
 ## 0.10.0 — 2026-12-19
 
+- A conventions file in every project. A new project's workspace gets
+  `AGENTS.md`, from a template with sections for the stack, how to run
+  it, the test and lint commands, the layout, the style and what done
+  means, and a `CLAUDE.md` that brings it in for Claude Code. Every run
+  (design, build, test, code review, planning, the manual's writer and
+  reviewer) has it in its prompt after the requirements, read from the
+  ticket's own worktree; a build that settles one of its points is asked
+  to update it. `C` (Project → Conventions) edits it, and offers one from
+  the template to a project made before. Before, an agent learnt the
+  project's ways only from its code.
+- A confirmation's text is wrapped to the dialog, so one long sentence no
+  longer runs off its edge.
 - Testers side by side. With `fan_out` above 1 (in the settings, or for
   one project in Project → Parallel work), a code ticket's acceptance
   criteria are shared out, in order and as evenly as they go, among up to
