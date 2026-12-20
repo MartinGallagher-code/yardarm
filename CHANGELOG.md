@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.12.0 — 2026-12-19
+
+- An agent on Ollama's cloud models (DB-032). ≡ → Ollama cloud, or
+  `yardarm --ollama-cloud [MODEL]`, lists Ollama's cloud models, takes
+  your Ollama API key (the saved one, the clipboard's, typed into a field
+  that shows dots, or `$OLLAMA_API_KEY`), asks the model for a reply with
+  it, and then keeps the key in `~/.config/yardarm/ollama-cloud-key`
+  (readable by you only), writes `[agent:ollama-cloud]` (Claude Code
+  pointed at `https://ollama.com`) and, if you choose, makes it the
+  default agent. The running yardarm reads its settings again. A refused
+  key or unknown model changes nothing. Nothing runs on your own machine
+  but Claude Code, so it suits a small laptop.
+- An agent may name a `key_file` and a `key_env`: each run gets the key
+  from the file in that environment variable (by default
+  `ANTHROPIC_AUTH_TOKEN`), so it is never on a command line, in the
+  settings or in a log. Without the key the run does not start, and the
+  ticket's log says where to put it.
+
 ## 0.11.2 — 2026-12-19
 
 - The local model setup is withdrawn (DB-031): 0.11.0's ≡ → Local model,

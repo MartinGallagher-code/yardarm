@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.11.2  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.12.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -93,6 +93,8 @@ yardarm
 - `--root DIR` keeps the projects somewhere other than the configured root.
 - `--agent NAME` sets the default agent for this session: `codex`,
   `claude`, or one you define.
+- `--ollama-cloud [MODEL]` sets up the agent `ollama-cloud`, makes it the
+  default, and exits (see [Ollama's cloud models](#ollamas-cloud-models)).
 - `-V` prints the version.
 
 Only one yardarm runs on a given root at a time.
@@ -556,6 +558,37 @@ install. Install it yourself (in the ticket's worktree, or the workspace),
 or let codex's writing runs reach the network with `network_access = true`
 under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 
+### Ollama's cloud models
+
+≡ → Ollama cloud (or `yardarm --ollama-cloud [MODEL]`) adds the agent
+`ollama-cloud`: Claude Code, working with a model on
+[Ollama's](https://ollama.com) servers instead of Anthropic's. Nothing but
+Claude Code runs on your machine, so a small laptop does as well as a big
+one. You need an Ollama account and an API key from
+<https://ollama.com/settings/keys>; Ollama's plans decide how much use it
+gives.
+
+1. It lists Ollama's cloud models, `kimi-k2.7-code` (the one Ollama's own
+   Claude Code guide uses) first.
+2. It asks for the key: the one already saved, the clipboard's, or typed
+   into a field that shows dots. The command line takes `$OLLAMA_API_KEY`,
+   then the saved key, then asks.
+3. It asks the model for a reply with that key. A refused key or an
+   unknown model stops it with nothing changed.
+4. It keeps the key in `~/.config/yardarm/ollama-cloud-key`, which only
+   you can read, writes `[agent:ollama-cloud]` into the settings (another
+   setup replaces it), and, if you say so, sets `[agent] use =
+   ollama-cloud`. The running yardarm reads the settings again.
+
+The key is never in the settings, on a command line or in a log: the
+agent's `key_file` names the file, and each run gets the key in its
+environment as `key_env` (`ANTHROPIC_AUTH_TOKEN`). Any agent may use those
+two settings. If the file is missing or empty, the run does not start, and
+the ticket's log says so: an agent pointed at another server must not fall
+back on your own Claude sign-in. To use another model, set up again, or
+change `--model` and the four `…_MODEL=` names in the section's
+`command`.
+
 ### An agent for each stage
 
 A project works with one agent unless you say otherwise, but the agent that
@@ -597,9 +630,12 @@ why.
 
 `~/.config/yardarm/config.ini` is created with every setting and a
 comment on each the first time yardarm runs. You can edit it from inside
-yardarm (≡ → Settings file). It is never rewritten after that, so a file
-made by an older yardarm has no line for a setting added since: such a
-setting has its default (below) until you add the line yourself.
+yardarm (≡ → Settings file). It is never rewritten as a whole after
+that, so a file made by an older yardarm has no line for a setting added
+since: such a setting has its default (below) until you add the line
+yourself. Only a few choices write single lines or a section back,
+keeping the rest: the colour scheme (View → Colours) and the Ollama cloud
+setup's `[agent:ollama-cloud]` and `use`.
 
 yardarm was called dropbuild. The first time it starts it moves
 dropbuild's settings (`~/.config/dropbuild`) and projects

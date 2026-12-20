@@ -25,6 +25,9 @@ SECTIONS = (
         ("View > Colours", "Choose a colour scheme, seeing each as you "
                            "go; any part can be recoloured in the settings' "
                            "[colours]."),
+        ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
+                             "on a model in Ollama's cloud, with your "
+                             "Ollama API key."),
         ("F1  ?", "This help."),
         ("F10  Ctrl-C", "Quit, once you say yes. Running work stops and is "
                         "picked up again next time."),

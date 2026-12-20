@@ -844,7 +844,9 @@ class Engine:
                               output=profile.output,
                               tag=procs.run_tag(self.ws.root, project.slug),
                               nice=self.settings.nice,
-                              max_processes=self.settings.max_processes)
+                              max_processes=self.settings.max_processes,
+                              key_file=profile.key_file,
+                              key_env=profile.key_env)
             started.append((n, run, share))
         task = Task(project=project, ticket_id=ticket.id if ticket else "",
                     stage=stage, number=number, agent=profile.name,
@@ -1180,9 +1182,11 @@ class Engine:
             project.save_ticket(ticket)
             self.problem = f"{task.agent} could not start"
             self.problem_until = time.time() + MISSING_BACKOFF
+            hint = ("Put the key in that file (≡ > Ollama cloud saves it)"
+                    if result.error.startswith("no API key") else
+                    f"Is {task.agent} installed and on the PATH?")
             project.log(ticket.id, LOG_ERROR,
-                        f"{result.error}. Is {task.agent} installed and on "
-                        f"the PATH? Trying again in "
+                        f"{result.error}. {hint} Trying again in "
                         f"{int(MISSING_BACKOFF)}s.")
             return None
         if task.stage == model.STAGE_DESIGN:

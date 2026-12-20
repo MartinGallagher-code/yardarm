@@ -292,8 +292,10 @@ def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
 
 
 def prompt(stdscr, title: str, label: str, default: str = "",
-           notes: List[str] | None = None) -> str | None:
-    """Single-line text input.  Returns the string, or None if cancelled."""
+           notes: List[str] | None = None,
+           secret: bool = False) -> str | None:
+    """Single-line text input.  Returns the string, or None if cancelled.
+    ``secret`` shows a dot for each character, for a key or password."""
     notes = notes or []
     width = max(len(title) + 8, len(label) + 6, 56,
                 *(len(note) + 6 for note in notes))
@@ -310,7 +312,7 @@ def prompt(stdscr, title: str, label: str, default: str = "",
             for row, note in enumerate(notes[: max(0, win_h - 5)], start=3):
                 theme.paint(win, row, 3, note[: w - 6], "dialogdim")
             field_w = max(1, w - 6)
-            shown = "".join(buf)
+            shown = "•" * len(buf) if secret else "".join(buf)
             start = max(0, pos - field_w + 1)
             visible = shown[start: start + field_w]
             theme.paint(win, 2, 3, visible, "input", field_w)

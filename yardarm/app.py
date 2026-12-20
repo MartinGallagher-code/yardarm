@@ -27,11 +27,13 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, oldnames, runcheck, textedit, theme)
+               manual, model, ollamacloud, oldnames, runcheck, textedit,
+               theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -81,6 +83,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "~C~olours...", "name": "colours"},
         {"label": "~S~ettings file...", "name": "settings"},
+        {"label": "~O~llama cloud...", "name": "ollama_cloud"},
     ]},
     {"label": "~P~roject", "name": "project", "items": [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
@@ -270,6 +273,8 @@ class App:
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
+        #: The Ollama cloud setup's check, going on a thread of its own.
+        self.cloud_setup: Optional[threading.Thread] = None
 
     # -- helpers ---------------------------------------------------------------
     @property
@@ -495,6 +500,7 @@ class App:
         return {
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
+            "ollama_cloud": self.a_ollama_cloud,
             "quit": self.a_quit, "back": self.a_back,
             "projects": self.a_projects, "new": self.a_new,
             "new_project": self.a_new_project, "board": self.a_board,
@@ -901,18 +907,118 @@ class App:
         if not self._external_editor():
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(text)
-        fresh = config.load()
-        root_changed = fresh.root_path != self.settings.root_path
-        with self.ws.lock:
-            root = self.settings.root
-            self.settings.__dict__.update(fresh.__dict__)
-            self.settings.root = root
+        root_changed = self.reload_settings()
         self.settings.scheme = self.apply_scheme(self.settings.scheme)
         if theme.problems:
             return
         self.say("Settings reloaded" + (" (the new projects root takes "
                                          "effect when yardarm restarts)"
                                          if root_changed else ""))
+
+    def reload_settings(self) -> bool:
+        """Read the settings file again; the next runs use what it says.
+        True when it names another projects root, which waits for a
+        restart."""
+        fresh = config.load()
+        root_changed = fresh.root_path != self.settings.root_path
+        with self.ws.lock:
+            root = self.settings.root
+            self.settings.__dict__.update(fresh.__dict__)
+            self.settings.root = root
+        return root_changed
+
+    def a_ollama_cloud(self) -> None:
+        """Set up the agent 'ollama-cloud': Claude Code on Ollama's cloud."""
+        if self.cloud_setup is not None and self.cloud_setup.is_alive():
+            self.say("Ollama cloud: still checking the model...")
+            return
+        self.say("Ollama cloud: getting the list of models...")
+        try:
+            names = ollamacloud.models()
+        except ollamacloud.CloudError as exc:
+            dialogs.message(self.stdscr, "Ollama cloud", str(exc), error=True)
+            return
+        if not names:
+            dialogs.message(self.stdscr, "Ollama cloud",
+                            "Ollama listed no cloud models.", error=True)
+            return
+        labels = [name + ("  (Ollama's choice for Claude Code)"
+                          if name == ollamacloud.DEFAULT_MODEL else "")
+                  for name in names]
+        picked = dialogs.menu(
+            self.stdscr, "Ollama cloud", labels,
+            text="Which model? It runs on Ollama's servers, and Claude Code "
+                 "works with it\nas the agent 'ollama-cloud'. You need an "
+                 "Ollama account and API key:\n" + ollamacloud.KEYS_PAGE)
+        if picked is None:
+            return
+        name = names[picked]
+        key = self._cloud_key()
+        if not key:
+            return
+        default = dialogs.confirm(
+            self.stdscr, "Ollama cloud",
+            f"Make 'ollama-cloud' ({name}) the agent every project uses? "
+            f"A project with an agent of its own keeps it. No adds the "
+            f"agent only: choose it with Project > Agent.", default_yes=True)
+
+        def work() -> None:
+            try:
+                outcome = ollamacloud.setup(name, key, make_default=default)
+            except ollamacloud.CloudError as exc:
+                self.say(f"Ollama cloud: {exc} Nothing was changed.")
+                return
+            except Exception as exc:              # never lose the thread
+                self.say(f"Ollama cloud setup failed: {exc!r}")
+                return
+            self.reload_settings()
+            with self.ws.lock:
+                projects = list(self.ws.projects.values())
+            for project in projects:
+                project.log("", LOG_EVENT, f"Agent 'ollama-cloud' set up: "
+                            f"Claude Code on Ollama's {outcome.model}"
+                            + (", the default agent" if outcome.default
+                               else ""))
+            self.say(f"Ollama cloud ready: {outcome.model} answered "
+                     f"{outcome.reply[:30]!r}; "
+                     + ("it is now the default agent." if outcome.default
+                        else "choose it with Project > Agent."))
+
+        self.say(f"Ollama cloud: asking {name} for a reply...")
+        self.cloud_setup = threading.Thread(target=work, daemon=True,
+                                            name="ollama-cloud")
+        self.cloud_setup.start()
+
+    def _cloud_key(self) -> str:
+        """The API key to use: the saved one, the clipboard's or typed;
+        "" when the person goes back."""
+        saved = ollamacloud.saved_key()
+        options = []
+        if saved:
+            options.append(("saved", f"Use the saved key (ending "
+                                     f"{saved[-4:]})"))
+        options += [("clipboard", "Paste it from the clipboard"),
+                    ("type", "Type or paste it here")]
+        choice = dialogs.menu(
+            self.stdscr, "Ollama API key", [label for _, label in options],
+            text="Make a key at " + ollamacloud.KEYS_PAGE + "\nIt is kept "
+                 "in " + ollamacloud.key_path() + ", which only you can "
+                 "read.")
+        if choice is None:
+            return ""
+        how = options[choice][0]
+        if how == "saved":
+            return saved
+        if how == "clipboard":
+            key = ollamacloud.clean_key(ollamacloud.clipboard())
+            if not key:
+                dialogs.message(self.stdscr, "Ollama API key",
+                                "The clipboard is empty: copy the key "
+                                "first.", error=True)
+            return key
+        typed = dialogs.prompt(self.stdscr, "Ollama API key", "API key:",
+                               secret=True)
+        return ollamacloud.clean_key(typed or "")
 
     def a_quit(self) -> None:
         """F10, Ctrl-C and Exit: always asked first, No the default, so a
@@ -2113,6 +2219,38 @@ def _exit_on_signal(signum, frame) -> None:
     raise SystemExit(128 + signum)
 
 
+def ollama_cloud_cli(model: str) -> int:
+    """``yardarm --ollama-cloud [MODEL]``: the setup, on the terminal."""
+    import getpass
+    config.ensure_config()
+    model = model or ollamacloud.DEFAULT_MODEL
+    key = ollamacloud.clean_key(os.environ.get("OLLAMA_API_KEY", "")) \
+        or ollamacloud.saved_key()
+    if not key:
+        if not sys.stdin.isatty():
+            print(f"yardarm: no Ollama API key: set OLLAMA_API_KEY, or "
+                  f"save it in {ollamacloud.key_path()} (make one at "
+                  f"{ollamacloud.KEYS_PAGE})", file=sys.stderr)
+            return 1
+        key = getpass.getpass(f"Ollama API key (from "
+                              f"{ollamacloud.KEYS_PAGE}): ")
+    print(f"Asking {model} in Ollama's cloud for a reply...")
+    try:
+        outcome = ollamacloud.setup(model, key, make_default=True)
+    except ollamacloud.CloudError as exc:
+        print(f"yardarm: {exc} Nothing was changed.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped; nothing was changed.", file=sys.stderr)
+        return 130
+    print(f"{outcome.model} answered: {outcome.reply[:40]!r}")
+    print(f"Agent 'ollama-cloud' is in {config.config_path()} and is now the "
+          f"default agent; the key is in {ollamacloud.key_path()}. A yardarm "
+          f"already running takes it up with ≡ > Settings file (save it) or "
+          f"a restart.")
+    return 0
+
+
 def main(argv: List[str] | None = None) -> int:
     import argparse
 
@@ -2128,9 +2266,19 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--agent", metavar="NAME",
                         help="the default agent for this session: codex, "
                              "claude, or an [agent:NAME] from the settings")
+    parser.add_argument("--ollama-cloud", nargs="?", const="",
+                        metavar="MODEL",
+                        help="set up the agent 'ollama-cloud', Claude Code on "
+                             "a model in Ollama's cloud (default "
+                             f"{ollamacloud.DEFAULT_MODEL}), make it the "
+                             "default agent, and exit; the API key comes "
+                             "from $OLLAMA_API_KEY, the saved key, or is "
+                             "asked for")
     parser.add_argument("-V", "--version", action="version",
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
+    if args.ollama_cloud is not None:
+        return ollama_cloud_cli(args.ollama_cloud)
 
     # yardarm was called dropbuild: its folders move to yardarm's names.
     notes = oldnames.move_from_dropbuild(root_given=bool(args.root))

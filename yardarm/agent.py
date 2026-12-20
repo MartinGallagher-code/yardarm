@@ -300,6 +300,16 @@ class ClaudeStream:
         return []
 
 
+def read_key(path: str) -> str:
+    """The API key in ``path``, without spaces or newlines; "" when the
+    file is missing, unreadable or empty."""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as handle:
+            return "".join(handle.read().split())
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 class AgentRun:
     """One run of an agent command.  :meth:`run` blocks until it ends."""
 
@@ -307,7 +317,8 @@ class AgentRun:
                  final_path: str = "", on_line: Callable[[str], None] | None
                  = None, timeout: float = 3600.0, output: str = "text",
                  env: dict | None = None, tag: str = "",
-                 nice: int = 0, max_processes: int = 0) -> None:
+                 nice: int = 0, max_processes: int = 0, key_file: str = "",
+                 key_env: str = "") -> None:
         self.argv = argv
         self.cwd = cwd
         self.prompt = prompt
@@ -317,6 +328,10 @@ class AgentRun:
         self.timeout = timeout
         self.output = output
         self.env = env
+        #: A file holding the agent's API key, put in its environment as
+        #: ``key_env`` for the run: never on the command line or in a log.
+        self.key_file = key_file
+        self.key_env = key_env or "ANTHROPIC_AUTH_TOKEN"
         #: The mark every process of this run carries (see procs).
         self.tag = tag
         #: How much lower than normal the run's priority is.
@@ -394,6 +409,16 @@ class AgentRun:
         env.setdefault("NO_COLOR", "1")
         if self.tag:
             env[procs.MARK] = self.tag
+        if self.key_file:
+            key = read_key(self.key_file)
+            if not key:
+                # Never start without it: an agent pointed elsewhere could
+                # fall back on the person's own sign-in.
+                message = f"no API key in {self.key_file}"
+                with open(self.log_path, "a", encoding="utf-8") as log:
+                    log.write(f"# {message}\n")
+                return RunResult(missing=True, error=message)
+            env[self.key_env] = key
         argv = list(self.argv)
         if shutil.which(argv[0], path=env.get("PATH")):
             # Only when the agent is there: a missing one must still be

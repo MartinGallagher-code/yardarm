@@ -192,3 +192,36 @@ def test_tokens_are_read_from_what_each_agent_reports():
     # Nothing said, nothing counted; and the record round-trips.
     assert not UsageMeter().result().reported
     assert Usage.from_dict(usage.to_dict()) == usage
+
+
+# -- an agent's API key from a file (DB-032) ---------------------------------
+def test_the_key_file_goes_in_the_environment_never_the_log(tmp_path):
+    (tmp_path / "work").mkdir()
+    key = tmp_path / "key"
+    key.write_text("  sk-secret-123 \n")
+    _, result, lines = run(tmp_path, python(
+        f"import os; print('got', os.environ['MY_KEY'] == "
+        f"open({str(key)!r}).read().strip())"),
+        key_file=str(key), key_env="MY_KEY")
+    assert result.exit_code == 0
+    assert "got True" in lines
+    log = (tmp_path / "runs" / "01.log").read_text()
+    assert "sk-secret" not in log
+    # The default variable is Claude Code's bearer token.
+    _, result, lines = run(tmp_path, python(
+        "import os; print(len(os.environ.get('ANTHROPIC_AUTH_TOKEN', '')))"),
+        key_file=str(key))
+    assert str(len("sk-secret-123")) in lines
+
+
+def test_no_key_means_no_run(tmp_path):
+    (tmp_path / "work").mkdir()
+    marker = tmp_path / "ran"
+    for key_file in (tmp_path / "missing", tmp_path / "empty"):
+        if key_file.name == "empty":
+            key_file.write_text("\n")
+        _, result, _ = run(tmp_path, python(
+            f"open({str(marker)!r}, 'w').write('x')"), key_file=str(key_file))
+        assert result.missing
+        assert result.error == f"no API key in {key_file}"
+        assert not marker.exists()
