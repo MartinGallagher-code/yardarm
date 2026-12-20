@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.1 — 2026-12-19
+
+- The local model setup gets a newer Ollama when the one it found is too
+  old for the model (DB-030). Before, an older Ollama on the machine was
+  started and the pull ended with Ollama's "412: requires a newer
+  version". Now the setup stops the Ollama it started, downloads the
+  latest into `~/.local/share/yardarm/ollama`, starts that and pulls
+  again, and the agent's `serve` names the new copy; yardarm's own copy
+  is the first it looks for from then on. An Ollama that was already
+  running is not stopped: the setup names its version and says how to
+  update it.
+- Memory is counted as Apple counts it: a 16 GB Mac said 17 GB. A model
+  needs about 5 GB beside it, not 6, so `qwen3.5:9b` fits a 16 GB Mac.
+
 ## 0.11.0 — 2026-12-19
 
 - A local model (DB-029). ≡ → Local model, or `yardarm --local-model
