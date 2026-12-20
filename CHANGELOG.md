@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.11.2 — 2026-12-19
+
+- The local model setup is withdrawn (DB-031): 0.11.0's ≡ → Local model,
+  `--local-model` and the agents' `server` and `serve` settings, and
+  0.11.1's Ollama update, are taken out, and yardarm is 0.10.0 again
+  apart from its version. On a 16 GB MacBook Air a local model read
+  Claude Code's 22,000-30,000-token prompts at about 120 tokens a second,
+  3 to 5 minutes a step, and Ollama gave up on steps after 5 minutes; a
+  smaller model would be too weak to be the agent. An `[agent:local]`
+  section the setup wrote stays in the settings file and still works by
+  hand while Ollama runs; set `[agent] use` back to `claude` or `codex`.
+
+## 0.11.1 — 2026-12-19
+
+- The local model setup gets a newer Ollama when the one it found is too
+  old for the model (DB-030). Before, an older Ollama on the machine was
+  started and the pull ended with Ollama's "412: requires a newer
+  version". Now the setup stops the Ollama it started, downloads the
+  latest into `~/.local/share/yardarm/ollama`, starts that and pulls
+  again, and the agent's `serve` names the new copy; yardarm's own copy
+  is the first it looks for from then on. An Ollama that was already
+  running is not stopped: the setup names its version and says how to
+  update it.
+- Memory is counted as Apple counts it: a 16 GB Mac said 17 GB. A model
+  needs about 5 GB beside it, not 6, so `qwen3.5:9b` fits a 16 GB Mac.
+
+## 0.11.0 — 2026-12-19
+
+- A local model (DB-029). ≡ → Local model, or `yardarm --local-model
+  [MODEL]`, sets up a model in Ollama and the agent `local`, Claude Code
+  working with it. It finds Ollama, or downloads its latest release for
+  macOS or Linux (checked against the release's checksums) into
+  `~/.local/share/yardarm/ollama`, and starts it; pulls a model that can
+  call tools, recommending the largest that fits the machine's memory;
+  makes `yardarm-<model>` with a 64k-token context; asks it for a reply
+  through Ollama's Anthropic API; and writes `[agent:local]` into the
+  settings, as the default agent if you choose. The menu's setup runs in
+  the background with its progress on the status line, and the running
+  yardarm reads the new settings when it is done. Stopped or failed, it
+  changes no settings.
+- An agent may name a `server` that must answer before its runs and a
+  `serve` command that starts it; `[agent:local]` uses them to start
+  Ollama again after a restart of the machine.
+
 ## 0.10.0 — 2026-12-19
 
 - A docs follow-up carries the merged tickets' acceptance criteria, each
