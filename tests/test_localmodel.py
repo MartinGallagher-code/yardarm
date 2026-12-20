@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import os
+import signal
+import socket
 import stat
 import sys
 import tarfile
@@ -211,27 +213,39 @@ def test_a_section_in_the_middle_is_replaced_in_place(tmp_path):
 # -- the server ------------------------------------------------------------------
 def test_ensure_server_starts_the_serve_command(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    fake = FakeOllama()
-    port = fake.server.server_port
-    fake.close()                                 # nothing answers now
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    with socket.socket() as probe:               # a port nothing answers on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     assert localmodel.server_version(url) == ""
+    pid_file = tmp_path / "pid"
     server = tmp_path / "serve.py"
     server.write_text(
         "import http.server, json, os\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
         "class H(http.server.BaseHTTPRequestHandler):\n"
         "    def do_GET(self):\n"
         "        data = json.dumps({'version': os.environ['OLLAMA_HOST']})"
         ".encode()\n"
-        "        self.send_response(200); self.end_headers()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Length', str(len(data)))\n"
+        "        self.end_headers()\n"
         "        self.wfile.write(data)\n"
         "    def log_message(self, *a): pass\n"
-        f"s = http.server.HTTPServer(('127.0.0.1', {port}), H)\n"
-        "s.timeout = 30\n"
-        "s.handle_request(); s.handle_request()\n")
+        f"http.server.HTTPServer(('127.0.0.1', {port}), H).serve_forever()\n")
     command = f"{sys.executable} {server}"
-    assert localmodel.ensure_server(url, command, wait=20) == ""
-    assert localmodel.server_version(url) == f"127.0.0.1:{port}"
+    try:
+        problem = localmodel.ensure_server(url, command, wait=60)
+        log = open(localmodel.server_log(), encoding="utf-8",
+                   errors="replace").read()
+        assert problem == "", log
+        assert localmodel.server_version(url) == f"127.0.0.1:{port}"
+        # Answering already: nothing more is started.
+        assert localmodel.ensure_server(url, "false") == ""
+    finally:
+        if pid_file.exists():
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
 
 
 def test_ensure_server_says_what_went_wrong(tmp_path, monkeypatch):
