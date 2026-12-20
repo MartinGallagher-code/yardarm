@@ -27,11 +27,13 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, oldnames, runcheck, textedit, theme)
+               localmodel, manual, model, oldnames, runcheck, textedit,
+               theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -81,6 +83,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "~C~olours...", "name": "colours"},
         {"label": "~S~ettings file...", "name": "settings"},
+        {"label": "~L~ocal model...", "name": "local_model"},
     ]},
     {"label": "~P~roject", "name": "project", "items": [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
@@ -270,6 +273,9 @@ class App:
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
+        #: The local model setup going on its own thread, and how to stop it.
+        self.local_setup: Optional[threading.Thread] = None
+        self.local_cancel = threading.Event()
 
     # -- helpers ---------------------------------------------------------------
     @property
@@ -495,6 +501,7 @@ class App:
         return {
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
+            "local_model": self.a_local_model,
             "quit": self.a_quit, "back": self.a_back,
             "projects": self.a_projects, "new": self.a_new,
             "new_project": self.a_new_project, "board": self.a_board,
@@ -901,18 +908,125 @@ class App:
         if not self._external_editor():
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(text)
-        fresh = config.load()
-        root_changed = fresh.root_path != self.settings.root_path
-        with self.ws.lock:
-            root = self.settings.root
-            self.settings.__dict__.update(fresh.__dict__)
-            self.settings.root = root
+        root_changed = self.reload_settings()
         self.settings.scheme = self.apply_scheme(self.settings.scheme)
         if theme.problems:
             return
         self.say("Settings reloaded" + (" (the new projects root takes "
                                          "effect when yardarm restarts)"
                                          if root_changed else ""))
+
+    def reload_settings(self) -> bool:
+        """Read the settings file again; the next runs use what it says.
+        True when it names another projects root, which waits for a
+        restart."""
+        fresh = config.load()
+        root_changed = fresh.root_path != self.settings.root_path
+        with self.ws.lock:
+            root = self.settings.root
+            self.settings.__dict__.update(fresh.__dict__)
+            self.settings.root = root
+        return root_changed
+
+    def a_local_model(self) -> None:
+        """Download and set up a local model, and an agent that uses it."""
+        if self.local_setup is not None and self.local_setup.is_alive():
+            if dialogs.confirm(self.stdscr, "Local model",
+                               "The local model setup is still going.\n\n"
+                               "Stop it? What it has downloaded is kept, "
+                               "and the settings stay as they were."):
+                self.local_cancel.set()
+                self.say("Local model: stopping...")
+            return
+        memory = localmodel.memory_gb()
+        best = localmodel.recommended(memory)
+        width = max(len(c.tag) for c in localmodel.CATALOGUE)
+        labels = []
+        for choice in localmodel.CATALOGUE:
+            mark = ("  (recommended)" if choice is best else ""
+                    if localmodel.fits(choice, memory)
+                    else "  (needs more memory)")
+            labels.append(f"{choice.tag:<{width}} {choice.size_gb:>5.1f} GB"
+                          f"  {choice.note}{mark}")
+        labels.append("Another model from ollama.com...")
+        found = localmodel.find_ollama()
+        picked = dialogs.menu(
+            self.stdscr, "Local model", labels,
+            start=localmodel.CATALOGUE.index(best),
+            text=(f"This machine has {memory:.0f} GB of memory. "
+                  if memory else "") +
+                 "Which model? It runs in Ollama"
+                 + (" (found)" if found else ", which is downloaded "
+                    "first") + ", and Claude Code\nworks with it as the "
+                 "agent 'local'. Models needing more memory run slowly "
+                 "or not at all.")
+        if picked is None:
+            return
+        if picked == len(localmodel.CATALOGUE):
+            tag = dialogs.prompt(
+                self.stdscr, "Local model", "Ollama model name:",
+                notes=["As ollama.com/library names it, such as "
+                       "qwen3.5:27b.", "It must be able to call tools."])
+            if not tag or not tag.strip():
+                return
+            tag = tag.strip()
+        else:
+            tag = localmodel.CATALOGUE[picked].tag
+        default = dialogs.confirm(
+            self.stdscr, "Local model",
+            f"Set up {tag}: download it into Ollama, give it a "
+            f"{localmodel.CONTEXT // 1024}k context as "
+            f"{localmodel.variant_name(tag)}, check it answers, and add the "
+            f"agent '{localmodel.PROFILE}' to the settings.\n\n"
+            f"Make '{localmodel.PROFILE}' the agent every project uses? "
+            f"(A project with an agent of its own keeps it.) No adds the "
+            f"agent only: choose it with Project > Agent.\n\n"
+            f"The download goes on in the background; ≡ > Local model "
+            f"again stops it.", default_yes=True)
+        self.local_cancel = threading.Event()
+        cancel = self.local_cancel
+        last = [0.0]
+
+        def progress(what: str, done: int, total: int) -> None:
+            now = time.time()
+            if total and done < total and now - last[0] < 0.5:
+                return
+            last[0] = now
+            self.say("Local model: " + localmodel.describe(what, done, total))
+
+        def work() -> None:
+            try:
+                outcome = localmodel.setup(tag, make_default=default,
+                                           progress=progress, cancel=cancel)
+            except localmodel.Cancelled:
+                self.say("Local model setup stopped; the settings are as "
+                         "they were.")
+                return
+            except localmodel.SetupError as exc:
+                self.say(f"Local model setup failed: {exc}")
+                return
+            except Exception as exc:              # never lose the thread
+                self.say(f"Local model setup failed: {exc!r}")
+                return
+            self.reload_settings()
+            note = "; ".join(outcome.notes)
+            with self.ws.lock:
+                projects = list(self.ws.projects.values())
+            for project in projects:
+                project.log("", LOG_EVENT, f"Local model set up: agent "
+                            f"'{outcome.profile}' is Claude Code on "
+                            f"{outcome.variant}" + (
+                                ", the default agent" if outcome.default
+                                else "") + f" ({note})")
+            self.say(f"Local model ready: agent '{outcome.profile}' on "
+                     f"{outcome.variant}" + (
+                         ", now the default agent" if outcome.default else
+                         "; choose it with Project > Agent") + ".")
+
+        self.say(f"Local model: setting up {tag}...")
+        self.local_setup = threading.Thread(target=work, daemon=True,
+                                            name="local-model")
+        self.local_setup.start()
 
     def a_quit(self) -> None:
         """F10, Ctrl-C and Exit: always asked first, No the default, so a
@@ -2113,6 +2227,50 @@ def _exit_on_signal(signum, frame) -> None:
     raise SystemExit(128 + signum)
 
 
+def local_model_cli(tag: str) -> int:
+    """``yardarm --local-model [MODEL]``: the setup, told on the terminal."""
+    config.ensure_config()
+    memory = localmodel.memory_gb()
+    if not tag:
+        tag = localmodel.recommended(memory).tag
+        print(f"{memory:.0f} GB of memory: setting up {tag}")
+    shown = [""]
+
+    def progress(what: str, done: int, total: int) -> None:
+        line = localmodel.describe(what, done, total)
+        if not total:
+            if shown[0]:
+                print(file=sys.stderr)
+            print(line, file=sys.stderr)
+            shown[0] = ""
+            return
+        if sys.stderr.isatty():
+            print("\r" + line.ljust(70), end="", file=sys.stderr,
+                  flush=True)
+            shown[0] = line
+        elif what != shown[0]:
+            print(line, file=sys.stderr)
+            shown[0] = what
+
+    try:
+        outcome = localmodel.setup(tag, make_default=True, progress=progress)
+    except KeyboardInterrupt:
+        print("\nStopped; the settings are as they were.", file=sys.stderr)
+        return 130
+    except localmodel.SetupError as exc:
+        print(f"\nyardarm: {exc}", file=sys.stderr)
+        return 1
+    if shown[0]:
+        print(file=sys.stderr)
+    for note in outcome.notes:
+        print(note)
+    print(f"Agent '{outcome.profile}' (Claude Code on {outcome.variant}) "
+          f"is in {config.config_path()} and is now the default agent. A "
+          f"yardarm already running takes it up with ≡ > Settings file "
+          f"(save it) or a restart.")
+    return 0
+
+
 def main(argv: List[str] | None = None) -> int:
     import argparse
 
@@ -2128,9 +2286,18 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--agent", metavar="NAME",
                         help="the default agent for this session: codex, "
                              "claude, or an [agent:NAME] from the settings")
+    parser.add_argument("--local-model", nargs="?", const="", metavar="MODEL",
+                        help="download and set up a local model in Ollama "
+                             "(downloading Ollama too if need be), add the "
+                             "agent 'local' that works with it, make it the "
+                             "default agent, and exit; MODEL is an Ollama "
+                             "name, else the one recommended for this "
+                             "machine's memory")
     parser.add_argument("-V", "--version", action="version",
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
+    if args.local_model is not None:
+        return local_model_cli(args.local_model)
 
     # yardarm was called dropbuild: its folders move to yardarm's names.
     notes = oldnames.move_from_dropbuild(root_given=bool(args.root))
