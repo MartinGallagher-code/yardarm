@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.0 — 2026-12-19
+
+- A local model (DB-029). ≡ → Local model, or `yardarm --local-model
+  [MODEL]`, sets up a model in Ollama and the agent `local`, Claude Code
+  working with it. It finds Ollama, or downloads its latest release for
+  macOS or Linux (checked against the release's checksums) into
+  `~/.local/share/yardarm/ollama`, and starts it; pulls a model that can
+  call tools, recommending the largest that fits the machine's memory;
+  makes `yardarm-<model>` with a 64k-token context; asks it for a reply
+  through Ollama's Anthropic API; and writes `[agent:local]` into the
+  settings, as the default agent if you choose. The menu's setup runs in
+  the background with its progress on the status line, and the running
+  yardarm reads the new settings when it is done. Stopped or failed, it
+  changes no settings.
+- An agent may name a `server` that must answer before its runs and a
+  `serve` command that starts it; `[agent:local]` uses them to start
+  Ollama again after a restart of the machine.
+
 ## 0.10.0 — 2026-12-19
 
 - A docs follow-up carries the merged tickets' acceptance criteria, each

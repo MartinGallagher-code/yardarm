@@ -202,6 +202,10 @@ class AgentProfile:
     read_args: str = ""
     write_args: str = ""
     output: str = "text"
+    #: An address that must answer before a run (a local model's server),
+    #: and the command that starts it when nothing does.
+    server: str = ""
+    serve: str = ""
 
     def argv(self, writes: bool, values: Dict[str, str]) -> list:
         """The command line for one run.
@@ -485,7 +489,9 @@ def load() -> Settings:
                                  fallback=base.get("read_args", "")).strip(),
             write_args=parser.get(section, "write_args",
                                   fallback=base.get("write_args", "")).strip(),
-            output=output if output in OUTPUT_KINDS else "text")
+            output=output if output in OUTPUT_KINDS else "text",
+            server=parser.get(section, "server", fallback="").strip(),
+            serve=parser.get(section, "serve", fallback="").strip())
     return settings
 
 
@@ -530,5 +536,48 @@ def save_value(section: str, key: str, value: str) -> bool:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines))
     except OSError:
+        return False
+    return True
+
+
+def write_section(section: str, lines: list) -> bool:
+    """Put ``lines`` (its ``[header]`` first) in place of ``section``, or
+    after the rest of the file when it has none; every other line,
+    comments included, as it was.  False when the file cannot be written.
+    """
+    path = ensure_config()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            old = handle.read().split("\n")
+    except OSError:
+        return False
+    out: list = []
+    placed = False
+    skipping = False
+    for line in old:
+        found = _SECTION.match(line)
+        if found:
+            skipping = found.group(1).strip() == section
+            if skipping and not placed:
+                out.extend(lines)
+                out.append("")
+                placed = True
+        if not skipping:
+            out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    if not placed:
+        out += [""] + list(lines)
+    fresh = path + ".new"
+    try:
+        with open(fresh, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(out) + "\n")
+        os.chmod(fresh, os.stat(path).st_mode & 0o777)
+        os.replace(fresh, path)
+    except OSError:
+        try:
+            os.remove(fresh)
+        except OSError:
+            pass
         return False
     return True
