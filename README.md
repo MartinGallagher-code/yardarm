@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.11.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.11.1  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -567,15 +567,20 @@ runs on your own machine: Claude Code, working with a model in
 
 1. It lists models that can call tools (an agent must, to read and change
    files), with their download sizes, and marks the largest that fits this
-   machine's memory: the model plus about 6 GB for its context and work,
-   within three-quarters of the memory. Any other Ollama name can be typed.
-2. If no Ollama answers at `http://127.0.0.1:11434`, it uses the `ollama`
-   on the `PATH` or in the Ollama app, or downloads Ollama's latest
-   release for macOS or Linux into `~/.local/share/yardarm/ollama`
-   (checked against the release's `sha256sum.txt`), and starts it.
-   Linux's archive is a `.tar.zst`, which needs `zstd`.
+   machine's memory: the model plus about 5 GB for its context and work,
+   within three-quarters of the memory (counted as Apple counts it, so a
+   16 GB Mac is 16). Any other Ollama name can be typed.
+2. If no Ollama answers at `http://127.0.0.1:11434`, it uses yardarm's
+   own copy, or the `ollama` on the `PATH` or in the Ollama app, or
+   downloads Ollama's latest release for macOS or Linux into
+   `~/.local/share/yardarm/ollama` (checked against the release's
+   `sha256sum.txt`), and starts it. Linux's archive is a `.tar.zst`,
+   which needs `zstd`.
 3. It pulls the model, showing the download on the status line. A model
-   that cannot call tools is refused.
+   that cannot call tools is refused. If the Ollama it started is too old
+   for the model, it stops it, downloads the latest into its own folder,
+   starts that and pulls again; an Ollama that was already running is
+   yours to update, and the setup says so.
 4. It makes `yardarm-<model>`: the model with a 64k-token context.
    Ollama otherwise gives a machine with less than 24 GB of graphics
    memory a 4k context, far too little for an agent's prompt.
