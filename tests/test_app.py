@@ -1421,3 +1421,63 @@ def test_code_review_can_be_turned_off_for_a_project(app, settings):
     app.act("code_review")
     assert project.review is None          # follows the settings again
     assert "code review on" in app.message
+
+
+# -- the Ollama cloud agent (DB-032) ------------------------------------------
+def test_ollama_cloud_sets_up_and_reloads_the_settings(app, monkeypatch):
+    from yardarm import config, ollamacloud
+    project_with_board(app)
+    monkeypatch.setattr(ollamacloud, "models",
+                        lambda: [ollamacloud.DEFAULT_MODEL, "glm-5.3"])
+    monkeypatch.setattr(ollamacloud, "saved_key", lambda: "sk-saved-abcd")
+    got = []
+
+    def fake_setup(model, key, make_default):
+        got.append((model, key, make_default))
+        config.write_section("agent:ollama-cloud",
+                             ollamacloud.profile_lines(model))
+        config.save_value("agent", "use", "ollama-cloud")
+        return ollamacloud.Outcome(model, "ready", True)
+
+    monkeypatch.setattr(ollamacloud, "setup", fake_setup)
+    script = ScriptedDialogs(monkeypatch, menu=[1, 0], confirm=[True])
+    app.act("ollama_cloud")
+    app.cloud_setup.join(10)
+    assert got == [("glm-5.3", "sk-saved-abcd", True)]
+    key_menu = script.seen[1]
+    assert key_menu[2][0] == "Use the saved key (ending abcd)"
+    assert app.settings.agent == "ollama-cloud"
+    assert "Ollama cloud ready" in app.message
+
+
+def test_ollama_cloud_typed_key_is_hidden_and_failures_change_nothing(
+        app, monkeypatch):
+    from yardarm import ollamacloud
+    monkeypatch.setattr(ollamacloud, "models", lambda: ["glm-5.3"])
+    monkeypatch.setattr(ollamacloud, "saved_key", lambda: "")
+
+    def failing(model, key, make_default):
+        assert key == "sk-typed"
+        raise ollamacloud.CloudError("Ollama refused the key.")
+
+    monkeypatch.setattr(ollamacloud, "setup", failing)
+    script = ScriptedDialogs(monkeypatch, menu=[0, 1],
+                             prompt=[" sk-typed "], confirm=[False])
+    calls = []
+    real = script._prompt
+
+    def spy(stdscr, title, label, default="", notes=None, secret=False):
+        calls.append(secret)
+        return real(stdscr, title, label, default, notes)
+
+    from yardarm import dialogs
+    monkeypatch.setattr(dialogs, "prompt", spy)
+    app.act("ollama_cloud")
+    app.cloud_setup.join(10)
+    assert calls == [True]
+    assert app.message == "Ollama cloud: Ollama refused the key. " \
+                          "Nothing was changed."
+    # An empty clipboard says so and stops.
+    monkeypatch.setattr(ollamacloud, "clipboard", lambda: "")
+    ScriptedDialogs(monkeypatch, menu=[0, 0])
+    app.act("ollama_cloud")
