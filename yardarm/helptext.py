@@ -25,9 +25,6 @@ SECTIONS = (
         ("View > Colours", "Choose a colour scheme, seeing each as you "
                            "go; any part can be recoloured in the settings' "
                            "[colours]."),
-        ("≡ > Local model", "Download a local model into Ollama "
-                            "(Ollama too, if need be) and add the agent "
-                            "'local', Claude Code working with it."),
         ("F1  ?", "This help."),
         ("F10  Ctrl-C", "Quit, once you say yes. Running work stops and is "
                         "picked up again next time."),
