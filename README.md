@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.11.1  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.11.2  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -93,9 +93,6 @@ yardarm
 - `--root DIR` keeps the projects somewhere other than the configured root.
 - `--agent NAME` sets the default agent for this session: `codex`,
   `claude`, or one you define.
-- `--local-model [MODEL]` sets up a local model and the agent `local`
-  that works with it, makes it the default agent, and exits (see
-  [A local model](#a-local-model)).
 - `-V` prints the version.
 
 Only one yardarm runs on a given root at a time.
@@ -559,53 +556,6 @@ install. Install it yourself (in the ticket's worktree, or the workspace),
 or let codex's writing runs reach the network with `network_access = true`
 under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 
-### A local model
-
-≡ → Local model (or `yardarm --local-model [MODEL]`) makes an agent that
-runs on your own machine: Claude Code, working with a model in
-[Ollama](https://ollama.com) instead of with Anthropic's.
-
-1. It lists models that can call tools (an agent must, to read and change
-   files), with their download sizes, and marks the largest that fits this
-   machine's memory: the model plus about 5 GB for its context and work,
-   within three-quarters of the memory (counted as Apple counts it, so a
-   16 GB Mac is 16). Any other Ollama name can be typed.
-2. If no Ollama answers at `http://127.0.0.1:11434`, it uses yardarm's
-   own copy, or the `ollama` on the `PATH` or in the Ollama app, or
-   downloads Ollama's latest release for macOS or Linux into
-   `~/.local/share/yardarm/ollama` (checked against the release's
-   `sha256sum.txt`), and starts it. Linux's archive is a `.tar.zst`,
-   which needs `zstd`.
-3. It pulls the model, showing the download on the status line. A model
-   that cannot call tools is refused. If the Ollama it started is too old
-   for the model, it stops it, downloads the latest into its own folder,
-   starts that and pulls again; an Ollama that was already running is
-   yours to update, and the setup says so.
-4. It makes `yardarm-<model>`: the model with a 64k-token context.
-   Ollama otherwise gives a machine with less than 24 GB of graphics
-   memory a 4k context, far too little for an agent's prompt.
-5. It asks the new model for a reply through Ollama's Anthropic-compatible
-   API, the one Claude Code uses.
-6. It writes `[agent:local]` into the settings (replacing an earlier one,
-   and leaving the rest of the file as it is) and, if you say so, sets
-   `[agent] use = local`, so every project without an agent of its own
-   uses it. The running yardarm reads the settings again; the next run
-   uses it.
-
-The menu's setup runs in the background; ≡ → Local model again offers to
-stop it. Stopped or failed, it leaves the settings as they were, and
-whatever it downloaded is kept for next time.
-
-`[agent:local]` has two keys any agent may have: `server`, an address
-that must answer before a run, and `serve`, the command that starts it
-when nothing does. So Ollama is started again before a run after the
-machine restarts; its output goes to `~/.local/share/yardarm/ollama-serve.log`.
-
-A local model is slower than Claude, and smaller models lose their way on
-long tickets more often: expect more failed and blocked tickets. Lower
-`max_parallel` too, since every run shares the one model. Local runs
-report no price.
-
 ### An agent for each stage
 
 A project works with one agent unless you say otherwise, but the agent that
@@ -647,12 +597,9 @@ why.
 
 `~/.config/yardarm/config.ini` is created with every setting and a
 comment on each the first time yardarm runs. You can edit it from inside
-yardarm (≡ → Settings file). It is never rewritten as a whole after
-that, so a file made by an older yardarm has no line for a setting added
-since: such a setting has its default (below) until you add the line
-yourself. Only a few choices write single lines or sections back,
-keeping the rest: the colour scheme (View → Colours) and the local model
-setup's `[agent:local]` and `use`.
+yardarm (≡ → Settings file). It is never rewritten after that, so a file
+made by an older yardarm has no line for a setting added since: such a
+setting has its default (below) until you add the line yourself.
 
 yardarm was called dropbuild. The first time it starts it moves
 dropbuild's settings (`~/.config/dropbuild`) and projects

@@ -63,8 +63,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import (branches, guard, launch, localmodel, manual, model, procs,
-               prompts, runcheck)
+from . import (branches, guard, launch, manual, model, procs, prompts,
+               runcheck)
 from .agent import AgentRun, RunResult
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -899,20 +899,8 @@ class Engine:
             project.log(ticket.id, LOG_EVENT, f"git: {note}")
         return path, True
 
-    def _ensure_server(self, task: Task) -> None:
-        """Start the agent's server (a local model's Ollama) if it has one
-        and nothing answers; the run itself says so if it still fails."""
-        profile = self.settings.profiles.get(task.agent)
-        if profile is None or not profile.server:
-            return
-        problem = localmodel.ensure_server(profile.server, profile.serve)
-        if problem:
-            task.project.log(task.ticket_id, LOG_ERROR,
-                             f"{profile.name}'s server: {problem}")
-
     def _execute(self, task: Task) -> None:
         """A stage's thread: run it, then settle the result under the lock."""
-        self._ensure_server(task)
         if task.stage == model.STAGE_TEST and task.ticket_id:
             self._take_snapshot(task)
         if task.parts:

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.2 — 2026-12-19
+
+- The local model setup is withdrawn (DB-031): 0.11.0's ≡ → Local model,
+  `--local-model` and the agents' `server` and `serve` settings, and
+  0.11.1's Ollama update, are taken out, and yardarm is 0.10.0 again
+  apart from its version. On a 16 GB MacBook Air a local model read
+  Claude Code's 22,000-30,000-token prompts at about 120 tokens a second,
+  3 to 5 minutes a step, and Ollama gave up on steps after 5 minutes; a
+  smaller model would be too weak to be the agent. An `[agent:local]`
+  section the setup wrote stays in the settings file and still works by
+  hand while Ollama runs; set `[agent] use` back to `claude` or `codex`.
+
 ## 0.11.1 — 2026-12-19
 
 - The local model setup gets a newer Ollama when the one it found is too
