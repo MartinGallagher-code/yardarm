@@ -1,5 +1,113 @@
 # Changelog
 
+## 0.10.0 — 2026-12-19
+
+- A docs follow-up carries the merged tickets' acceptance criteria, each
+  ticket's under its own heading, and the docs reviewer goes through them
+  as a checklist: any criterion a user can see that the guide, the
+  reference or the index leaves out fails the review, by name. Before,
+  the follow-up had each ticket's summary and files only, and the
+  reviewer no checklist.
+- The whole manual is written in three steps. A first edition, or Update
+  it all against the code, starts with a read-only outline (the parts,
+  each chapter's file, title, id and what it covers, and the Guide's
+  worked story), kept on the ticket and listed in `book.json`; then a
+  writer for each chapter, up to `fan_out` side by side, each told to
+  write only its own; then one editor over the whole book. The review and
+  the checks follow as before, and what they send back goes to the
+  editor. A failed writer fails the step and only its chapter is written
+  again. The ticket's page shows the outline and which chapters are
+  written. A follow-up docs ticket is still one run. Before, a whole
+  manual was one agent run, and a long book's later chapters came out
+  thin.
+- The manual's commands are tried on the program. Every flag in a
+  `bash`, `sh` or `console` block that runs the program (by
+  `software.command` or the software's name in `book.json`, or by the run
+  command) must be one its `--help` lists, or its subcommand's; a block
+  marked `{.run}` is run in the project's directory and must print what
+  the block after it shows. A program that cannot run is one problem.
+  These problems send a docs ticket back after its reviewer passes it, and
+  Manual → Check the manual and `python -m yardarm.manual check DIR
+  [--run COMMAND]` report them. The writer is told about `{.run}`. Before,
+  only the reviewer agent judged whether the commands were true.
+- A code block's language is read from ```` ```bash {.run} ```` and
+  ```` ```{.bash .run} ```` alike when the book is built.
+- Questions before planning. `P` first has the agent read the
+  requirements, and any code, and ask up to ten questions about what they
+  leave open, each with why it matters. They open in a dialog on the
+  project's screen (or wait for `P`): answer some, all or none, or plan
+  without answering. The answers are added to `requirements.md` under a
+  dated `## Decisions` block, and the planning run starts and reads them.
+  With nothing to ask, or no answer, planning goes ahead by itself.
+  `questions = no` in the settings plans at once. Before, gaps in the
+  requirements became guesses in the tickets.
+- A conventions file in every project. A new project's workspace gets
+  `AGENTS.md`, from a template with sections for the stack, how to run
+  it, the test and lint commands, the layout, the style and what done
+  means, and a `CLAUDE.md` that brings it in for Claude Code. Every run
+  (design, build, test, code review, planning, the manual's writer and
+  reviewer) has it in its prompt after the requirements, read from the
+  ticket's own worktree; a build that settles one of its points is asked
+  to update it. `C` (Project → Conventions) edits it, and offers one from
+  the template to a project made before. Before, an agent learnt the
+  project's ways only from its code.
+- A confirmation's text is wrapped to the dialog, so one long sentence no
+  longer runs off its edge.
+- Testers side by side. With `fan_out` above 1 (in the settings, or for
+  one project in Project → Parallel work), a code ticket's acceptance
+  criteria are shared out, in order and as evenly as they go, among up to
+  8 test runs going at once, never more than there are criteria or room
+  under `max_parallel`. Each tester checks only its own criteria; the first
+  also runs the whole test suite, and the others put any new tests in files
+  of their own (`_part2`, ...). The ticket passes only if every tester
+  passes; one FAIL sends it back with every failing tester's reason in one
+  comment. Each tester is a run of its own in the ticket's history, with
+  its own output, counts toward `max_parallel` and the ticket's token cap
+  (past which the others are stopped), and is stopped with the rest.
+  `project_parallel` now counts tickets, not runs. Before, every stage of a
+  ticket was one run.
+- yardarm runs the project's own checks before a ticket reaches Review.
+  After every tester's PASS on a code ticket it runs the check command
+  itself in the ticket's worktree, as it runs an agent: at low priority,
+  under the process limits, stopped after `check_minutes` (15). Failing
+  checks, or checks that take too long, send the ticket back to In Process
+  with the command and the last lines of its output, and count as an
+  attempt; the re-test before merging runs them too. The command is your
+  own (Project → Check command) or the first an agent gives on a
+  `YARDARM-CHECK:` line; every check run is listed under Checks on the
+  ticket's page. Before, a tester's PASS was taken on its word.
+- An agent for each stage. Project → Agent → By stage chooses the agent
+  for design, build or test on one project, and `use_design`,
+  `use_implement`, `use_test` and `use_review` in the settings for every
+  project, so the agent that judges a ticket need not be the one that built
+  it. Nothing changes until you choose one. Each run, and each line of the
+  ticket's history, names the agent.
+- The tester keeps to the tests. yardarm notes a ticket's files before a
+  test run (in a private git store, with or without git on) and compares
+  afterwards: a change outside `test_files` (`tests/`, `test_*.py`,
+  `*.spec.ts`, ...) is undone and sends the ticket back, naming the files;
+  a change to an existing test is named in the comment so a weakened test
+  is seen. Testers are told so. Before, a tester could change the program
+  it was judging.
+- A code review after testing. A code ticket that passes testing (and the
+  project's checks) stays in Testing while up to three reviewers read its
+  diff side by side, read only, one focus each: correctness against the
+  design and criteria; whether the tests truly test; and security, errors,
+  scope and maintainability. A blocking finding (file, line, what is wrong)
+  sends the ticket back as an attempt; the others are kept on the ticket
+  and shown under Code review on its page. On by default (`review = yes`);
+  Project → Code review turns it off for one project. Docs tickets skip
+  it. Each reviewer has its own output and counts toward the token cap.
+- Archive a project: `a` on the projects screen (or Project → Archive or
+  unarchive) asks, then hides it from the list, and changes nothing else:
+  its files, tickets and state stay as they are, and a running project
+  goes on running. `H` (View → Archived projects too) lists every project,
+  archived ones marked, and `a` on one brings it back. The list's title
+  counts the archived projects; archiving is kept in `project.json`.
+- A build answer with no `YARDARM-RESULT:` line is a failed run, tried
+  again. Before, a clean exit without one was taken as DONE, though the
+  agent may have stopped half way.
+
 ## 0.9.0 — 2026-12-18
 
 - Tickets wait for the tickets they depend on. Planning now says, for each

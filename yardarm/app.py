@@ -31,14 +31,14 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, oldnames, textedit, theme)
-from .config import Settings
+               manual, model, oldnames, runcheck, textedit, theme)
+from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
-from .util import plural, read_key, truncate, typed_char
+from .util import plural, read_key, truncate, typed_char, wrap
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
-                    RunLogView, TicketView, View)
+                    RunLogView, TicketView, View, run_stage)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -51,6 +51,10 @@ REQUIREMENTS_HINT = (
     "What the project is for and what it must do. Every design, build and "
     "test run reads this, so be specific: features, users, constraints, "
     "languages and frameworks, what is out of scope.")
+CONVENTIONS_HINT = (
+    "How the project is built: stack, run, test and lint commands, layout, "
+    "style, what done means. Every agent run reads it; the requirements "
+    "say what the project is for.")
 DESCRIPTION_HINT = (
     "Say what you want and why. The design stage turns this into a full "
     "design document -- goals, technical design, acceptance criteria, test "
@@ -61,6 +65,11 @@ COMMENT_HINT = ("A comment joins the ticket's discussion. The agent reads the "
                 "discussion the next time it works on the ticket.")
 #: The shell a run command is given to.
 RUN_SHELL = "/bin/sh"
+#: The Agent dialog's last choice: an agent for each stage.
+BY_STAGE = "\0by stage"
+#: The stages that can have an agent of their own, in the dialog.
+AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_IMPLEMENT, model.STAGE_TEST,
+                model.STAGE_REVIEW)
 
 # ---------------------------------------------------------------------------
 # The menu bar
@@ -77,6 +86,8 @@ MENUS: List[dict] = [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
         {"label": "Open ~b~oard", "name": "board", "key": "Enter"},
         {"label": "~R~equirements...", "name": "requirements", "key": "F2"},
+        {"label": "Conventions (AGENTS.~m~d)...", "name": "conventions",
+         "key": "C"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
         {"label": "~O~pen a file in its app...", "name": "open_file",
          "key": "W"},
@@ -91,12 +102,15 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "R~u~n the project...", "name": "run", "key": "x"},
         {"label": "Run comman~d~...", "name": "run_command"},
+        {"label": "Chec~k~ command...", "name": "check_command"},
         {"label": "S~h~ell in the workspace", "name": "shell", "key": "!"},
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
         {"label": "Parallel ~w~ork...", "name": "parallel"},
         {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
+        {"label": "~C~ode review", "name": "code_review"},
+        {"label": "Arch~i~ve or unarchive...", "name": "archive"},
         {"sep": True},
         {"label": "All pro~j~ects", "name": "projects"},
         {"label": "E~x~it", "name": "quit", "key": "F10"},
@@ -130,6 +144,8 @@ MENUS: List[dict] = [
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
+        {"label": "~A~rchived projects too", "name": "show_archived",
+         "key": "H"},
         {"label": "~C~olours...", "name": "colours"},
     ]},
     {"label": "~M~anual", "name": "manual", "items": [
@@ -149,12 +165,13 @@ MENUS: List[dict] = [
 ]
 
 #: Actions that need a project, and those that need a ticket.
-NEEDS_PROJECT = {"board", "requirements", "log", "start", "pause", "restart",
+NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause", "restart",
                  "plan", "agent", "parallel", "new_ticket", "manual_start",
                  "manual_motif", "manual_suggest", "manual_build",
                  "manual_check", "manual_refresh", "open_file", "run",
-                 "run_command", "shell", "files", "view_file", "edit_file",
-                 "auto_approve"}
+                 "run_command", "check_command", "shell", "files",
+                 "view_file", "edit_file", "auto_approve", "archive",
+                 "code_review"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -188,7 +205,7 @@ LETTERS: Dict[str, str] = {
     "+": "priority_up", "=": "priority_up", "-": "priority_down",
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
-    "K": "stop_all", "h": "hold", "X": "cancel",
+    "K": "stop_all", "h": "hold", "X": "cancel", "C": "conventions",
 }
 
 
@@ -244,6 +261,12 @@ class App:
         self.views: List[View] = [ProjectsView()]
         self.running = True
         self.events_only = False
+        #: Whether the projects screen lists archived projects too.
+        self.show_archived = False
+        #: When the questions last offered for each project were asked, so
+        #: each set opens by itself once (DB-024); and when yardarm opened.
+        self.offered: Dict[str, float] = {}
+        self.opened = time.time()
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
@@ -352,6 +375,7 @@ class App:
         while self.running:
             self.stdscr.timeout(POLL_MS)
             self.draw()
+            self.offer_questions()
             key = read_key(self.stdscr)
             if key == -1:
                 continue
@@ -428,10 +452,16 @@ class App:
                 entry["disabled"] = True
             if name == "events_only":
                 entry["checked"] = self.events_only
+            if name == "show_archived":
+                entry["checked"] = self.show_archived
+            if name == "archive" and project is not None:
+                entry["checked"] = project.archived
             if name == "start" and project is not None:
                 entry["checked"] = project.state == model.RUNNING
             if name == "auto_approve" and project is not None:
                 entry["checked"] = project.auto_approve
+            if name == "code_review" and project is not None:
+                entry["checked"] = self.engine.review_on(project)
             if name == "hold" and ticket is not None:
                 entry["checked"] = ticket.held
             if name == "cancel" and ticket is not None \
@@ -496,6 +526,10 @@ class App:
             "manual_refresh": self.a_manual_refresh,
             "open_file": self.a_open_file,
             "run": self.a_run, "run_command": self.a_run_command,
+            "check_command": self.a_check_command,
+            "conventions": self.a_conventions,
+            "archive": self.a_archive, "show_archived": self.a_show_archived,
+            "code_review": self.a_code_review,
             "shell": self.a_shell, "files": self.a_files,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
@@ -569,6 +603,61 @@ class App:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
         self.views.append(LogView(project, ticket.id))
+
+    def a_archive(self) -> None:
+        """Hide the project from the projects screen, or bring it back."""
+        project = self.project()
+        assert project is not None
+        if project.archived:
+            with self.ws.lock:
+                project.set_archived(False)
+            self.say(f"{project.name} is back on the projects screen.")
+            return
+        notes = [f"{project.name} goes from the projects screen. Nothing "
+                 f"is deleted or changed: its files, tickets and settings "
+                 f"stay as they are."]
+        if project.state == model.RUNNING:
+            notes.append("It is running, and goes on working while it is "
+                         "hidden; p pauses it first.")
+        notes.append("H (View > Archived projects too) lists archived "
+                     "projects, and a there brings one back.")
+        if not dialogs.confirm(self.stdscr, f"Archive {project.name}?",
+                               " ".join(notes)):
+            return
+        with self.ws.lock:
+            project.set_archived(True)
+        if not self.show_archived:
+            # Its board and pages go with it: back to the projects screen.
+            while len(self.views) > 1 and not isinstance(self.view,
+                                                         ProjectsView):
+                self.views.pop()
+        self.say(f"{project.name} is archived. H shows archived projects.")
+
+    def a_code_review(self) -> None:
+        """Turn the project's code review off, or back on."""
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            on = not self.engine.review_on(project)
+            # Back to following the settings when that is what it asks for.
+            project.review = None if on == self.settings.review else on
+            project.save()
+            project.log("", LOG_EVENT, "Code review " + ("on" if on
+                                                          else "off"))
+        self.say(f"{project.name}: code review on. A ticket that passes "
+                 f"testing has its diff reviewed before Review." if on else
+                 f"{project.name}: code review off. A ticket that passes "
+                 f"testing goes straight to Review.")
+
+    def a_show_archived(self) -> None:
+        self.show_archived = not self.show_archived
+        hidden = sum(1 for p in self.ws.projects.values() if p.archived)
+        if self.show_archived:
+            self.say(f"Archived projects shown ({hidden}); a on one brings "
+                     f"it back." if hidden else
+                     "No project is archived. a archives the one selected.")
+        else:
+            self.say("Archived projects hidden.")
 
     def a_events_only(self) -> None:
         self.events_only = not self.events_only
@@ -828,11 +917,11 @@ class App:
     def a_quit(self) -> None:
         """F10, Ctrl-C and Exit: always asked first, No the default, so a
         stray key does not end the session."""
-        live = self.engine.live()
+        live = self.engine.live_runs()
         text = "Quit yardarm?"
         if live:
-            text = (f"{plural(len(live), 'agent run')} going. Quitting stops "
-                    f"{'it' if len(live) == 1 else 'them'};\nthe work is "
+            text = (f"{plural(live, 'agent run')} going. Quitting stops "
+                    f"{'it' if live == 1 else 'them'};\nthe work is "
                     f"picked up again the next time yardarm runs.\n\n"
                     + text)
         if dialogs.confirm(self.stdscr, "Quit", text):
@@ -873,18 +962,23 @@ class App:
         self.say(f"{name} created. n adds a ticket, P plans tickets from the "
                  f"requirements, s starts processing.")
 
-    def _choose_agent(self, project: Optional[Project]) -> Optional[str]:
+    def _choose_agent(self, project: Optional[Project],
+                      by_stage: bool = False) -> Optional[str]:
         names = sorted(self.settings.profiles,
                        key=lambda n: (n != self.settings.agent, n))
         current = (project.agent or self.settings.agent) if project \
             else self.settings.agent
         labels = [name + ("  (the default)" if name == self.settings.agent
                           else "") for name in names]
+        if by_stage:
+            labels.append("By stage...")
         choice = dialogs.menu(self.stdscr, "Agent", labels,
                               text="Which agent works on this project?",
                               start=names.index(current)
                               if current in names else 0)
-        return None if choice is None else names[choice]
+        if choice is None:
+            return None
+        return BY_STAGE if choice == len(names) else names[choice]
 
     def a_requirements(self) -> None:
         project = self.project()
@@ -898,6 +992,36 @@ class App:
                 project.set_requirements(text)
             project.log("", LOG_EVENT, "Requirements updated")
         self.say("Requirements saved. Runs from now on read the new text.")
+
+    def a_conventions(self) -> None:
+        """Edit the project's conventions, workspace/AGENTS.md; a project
+        made before 0.10 is offered one first."""
+        project = self.project()
+        assert project is not None
+        path = project.conventions_file
+        if not os.path.exists(path):
+            if not dialogs.confirm(
+                    self.stdscr, f"Conventions {theme.glyph('dot')} "
+                    f"{project.name}",
+                    f"{project.name} has no AGENTS.md yet: the file every "
+                    f"agent reads to learn how the project is built, run "
+                    f"and tested. Make one from the template (and a "
+                    f"CLAUDE.md that brings it in for Claude Code)?",
+                    default_yes=True):
+                return
+            with self.ws.lock:
+                project.add_conventions()
+                project.log("", LOG_EVENT, "Conventions file made: "
+                            "workspace/AGENTS.md")
+        text = self.edit_file(f"Conventions {theme.glyph('dot')} "
+                              f"{project.name}", path, CONVENTIONS_HINT)
+        if text is None:
+            return
+        with self.ws.lock:
+            if not self._external_editor():
+                project.set_conventions(text)
+            project.log("", LOG_EVENT, "Conventions updated (AGENTS.md)")
+        self.say("AGENTS.md saved. Runs from now on read it.")
 
     def a_start(self) -> None:
         project = self.project()
@@ -948,7 +1072,7 @@ class App:
         self.say(f"{project.name}: restarted from the current state.")
 
     def a_stop_all(self) -> None:
-        live = len(self.engine.live())
+        live = self.engine.live_runs()
         total = self.engine.process_total()
         if not dialogs.confirm(
                 self.stdscr, "Stop all agents",
@@ -967,6 +1091,9 @@ class App:
         if self.engine.planning(project):
             self.say("Planning is already going for this project.")
             return
+        if project.questions():
+            self.answer_questions(project)
+            return
         if not project.requirements_written() and not dialogs.confirm(
                 self.stdscr, "Plan tickets",
                 "The requirements are still the empty template.\n"
@@ -974,8 +1101,69 @@ class App:
             return
         self.engine.plan(project)
         agent = self.settings.profile(project.agent).name
-        self.say(f"Planning tickets for {project.name} with {agent}; they "
-                 f"arrive in the Backlog.")
+        if self.settings.questions:
+            self.say(f"{agent} is reading {project.name}'s requirements for "
+                     f"anything to ask you before planning.")
+        else:
+            self.say(f"Planning tickets for {project.name} with {agent}; "
+                     f"they arrive in the Backlog.")
+
+    def offer_questions(self) -> None:
+        """Questions about the requirements that arrive for the project on
+        screen open by themselves, once; those from before yardarm opened
+        wait for P."""
+        project = self.project()
+        if project is None or not os.path.exists(project.questions_file):
+            return
+        asked = project.questions_asked()
+        if self.offered.get(project.slug) == asked:
+            return
+        self.offered[project.slug] = asked
+        if asked >= self.opened:
+            self.answer_questions(project)
+
+    def answer_questions(self, project: Project) -> None:
+        """The questions asked before planning, one at a time; the answers
+        go into the requirements and planning starts."""
+        questions = project.questions()
+        if not questions:
+            return
+        self.offered[project.slug] = project.questions_asked()
+        agent = self.settings.profile(project.agent).name
+        count = len(questions)
+        intro = (f"Before planning, {agent} has "
+                 f"{plural(count, 'question')} about what the requirements "
+                 f"leave open, where the answer changes what gets built. "
+                 f"Your answers are added to requirements.md, under "
+                 f"Decisions, and planning reads them.")
+        choice = dialogs.menu(
+            self.stdscr, f"Questions {theme.glyph('dot')} {project.name}",
+            ["Answer them, one at a time", "Plan without answering",
+             "Later (P on the project asks again)"],
+            text="\n".join(wrap(intro, 60)))
+        if choice not in (0, 1):
+            self.say("The questions wait: P on the project answers them.")
+            return
+        answers: List[Tuple[str, str]] = []
+        for number, item in enumerate(questions if choice == 0 else [], 1):
+            notes = wrap(item["question"], 64)
+            if item["why"]:
+                notes += [""] + wrap(f"Why it matters: {item['why']}", 64)
+            notes += ["", "Blank skips it. Esc plans with the answers so "
+                          "far."]
+            answer = dialogs.prompt(
+                self.stdscr, f"Question {number} of {count}",
+                "Your answer to the question below:", notes=notes)
+            if answer is None:
+                break
+            answers.append((item["question"], answer))
+        if not self.engine.answer(project, answers):
+            self.say("Planning is already going for this project.")
+            return
+        given = sum(1 for _, answer in answers if answer.strip())
+        plan = f"planning tickets for {project.name} with {agent}."
+        self.say(f"{plural(given, 'answer')} added to the requirements; "
+                 f"{plan}" if given else plan[0].upper() + plan[1:])
 
     # -- the manual ------------------------------------------------------------
     def _pick_motif(self, project: Project, title: str
@@ -1089,10 +1277,19 @@ class App:
         if not self.engine.has_manual(project):
             self.say("No manual yet: Manual > Start a manual.")
             return
-        problems = manual.check(project.manual_dir)
+        self.say("Checking the manual, and trying its commands on the "
+                 "program...")
+        self.draw()
+        found = launch.resolve(project)
+        problems = manual.check(project.manual_dir) + \
+            runcheck.check_commands(project.manual_dir,
+                                    project.workspace_dir,
+                                    found.command if found else "")
+        self.say("")
         if not problems:
             dialogs.message(self.stdscr, "Check the manual",
-                            "The manual passes its check.")
+                            "The manual passes its check, and what it shows "
+                            "of the program holds.")
             return
         shown = "\n".join(f"- {p}" for p in problems[:30])
         more = f"\n...and {len(problems) - 30} more" \
@@ -1113,26 +1310,78 @@ class App:
     def a_agent(self) -> None:
         project = self.project()
         assert project is not None
-        agent = self._choose_agent(project)
+        agent = self._choose_agent(project, by_stage=True)
         if agent is None:
+            return
+        if agent == BY_STAGE:
+            self._stage_agents(project)
             return
         with self.ws.lock:
             project.agent = "" if agent == self.settings.agent else agent
             project.save()
             project.log("", LOG_EVENT, f"Agent set to {agent}")
-        self.say(f"{project.name} now works with {agent}.")
+        own = sorted(stage for stage in project.stage_agents
+                     if stage in AGENT_STAGES)
+        self.say(f"{project.name} now works with {agent}"
+                 + (f", except where a stage has its own ({', '.join(own)})"
+                    if own else "") + ".")
+
+    def _stage_agents(self, project: Project) -> None:
+        """Choose an agent for each of a project's stages, until Esc."""
+        start = 0
+        while True:
+            with self.ws.lock:
+                rows = []
+                for stage in AGENT_STAGES:
+                    name = self.engine.agent_for(project, stage)
+                    own = project.stage_agents.get(stage)
+                    whose = ("this project's choice" if own else
+                             "the settings' use_" + stage
+                             if self.settings.stage_agents.get(stage) else
+                             "the project's agent")
+                    rows.append(f"{stage.capitalize():<10} {name}  ({whose})")
+            choice = dialogs.menu(
+                self.stdscr, f"Agent by stage {theme.glyph('dot')} "
+                f"{project.name}", rows,
+                text="Which stage? A stage of its own can be judged by an "
+                     "agent other than the one that built it.", start=start)
+            if choice is None:
+                return
+            start = choice
+            stage = AGENT_STAGES[choice]
+            names = sorted(self.settings.profiles)
+            current = project.stage_agents.get(stage, "")
+            labels = ["(no choice of its own)"] + names
+            picked = dialogs.menu(
+                self.stdscr, f"Agent for {stage}", labels,
+                text=f"Which agent does {stage} on {project.name}?",
+                start=labels.index(current) if current in names else 0)
+            if picked is None:
+                continue
+            with self.ws.lock:
+                if picked == 0:
+                    project.stage_agents.pop(stage, None)
+                else:
+                    project.stage_agents[stage] = names[picked - 1]
+                project.save()
+                name = self.engine.agent_for(project, stage)
+                project.log("", LOG_EVENT,
+                            f"Agent for {stage} set to {name}")
+            self.say(f"{project.name}: {stage} now runs with {name}.")
 
     def a_parallel(self) -> None:
         project = self.project()
         assert project is not None
         answer = dialogs.prompt(
             self.stdscr, "Parallel work",
-            f"How many agent runs may work on {project.name} at once?",
+            f"How many tickets of {project.name} may be worked on at once?",
             default=str(project.parallel or self.settings.project_parallel),
             notes=[f"0 uses the default ({self.settings.project_parallel}); "
-                   f"at most {self.settings.max_parallel} run in all.",
-                   "Runs share the project's directory, so more than one",
-                   "can step on each other's changes."])
+                   f"at most {self.settings.max_parallel} runs go at once "
+                   f"in all.",
+                   "Without git worktrees, tickets share the project's",
+                   "directory, so more than one can step on each other's",
+                   "changes."])
         if answer is None:
             return
         try:
@@ -1143,9 +1392,34 @@ class App:
         with self.ws.lock:
             project.parallel = value
             project.save()
+        answer = dialogs.prompt(
+            self.stdscr, "Parallel work",
+            f"How many testers may check one of {project.name}'s tickets "
+            f"at once?",
+            default=str(project.fan_out or self.settings.fan_out),
+            notes=[f"0 uses the default ({self.settings.fan_out}); at most "
+                   f"{MAX_FAN_OUT}.",
+                   "Above 1, a ticket's acceptance criteria are shared out",
+                   "among that many test runs going side by side, and it",
+                   "passes only if all of them pass. Each tester counts",
+                   f"toward the {self.settings.max_parallel} runs at once "
+                   f"in all (max_parallel)."])
+        if answer is not None:
+            try:
+                testers = max(0, int(answer.strip() or "0"))
+            except ValueError:
+                testers = -1
+            if testers >= 0:
+                with self.ws.lock:
+                    project.fan_out = min(MAX_FAN_OUT, testers)
+                    project.save()
         self.engine.wake()
+        fan = self.engine.fan_out_for(project)
         self.say(f"{project.name}: up to "
-                 f"{plural(self.engine.limit_for(project), 'run')} at once.")
+                 f"{plural(self.engine.limit_for(project), 'ticket')} at "
+                 f"once, {plural(fan, 'tester')} a ticket"
+                 + ("" if answer is None or testers >= 0 else
+                    " (the testers were not a number, so they stay)") + ".")
 
     def a_auto_approve(self) -> None:
         """Turn the project's auto-approve on (asked first) or off."""
@@ -1372,6 +1646,38 @@ class App:
             project.set_run_override(answer)
         self.say(f"x now runs: {answer}" if answer else
                  "Your command is cleared; x uses the agent's, or a guess.")
+
+    def a_check_command(self) -> None:
+        """The owner's own command for the project's checks."""
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            agents = project.check_command
+            mine = project.check_override
+        notes = ["yardarm runs it with /bin/sh in the ticket's own folder",
+                 "after every tester's PASS, and sends the ticket back if",
+                 "it fails. Several: join them with &&.",
+                 "Blank: use the agent's command (YARDARM-CHECK:)."]
+        if agents:
+            notes.insert(0, f"The agent's: {agents}")
+        answer = dialogs.prompt(
+            self.stdscr, f"Check command {theme.glyph('dot')} {project.name}",
+            "Command that runs the project's checks:",
+            default=mine or agents, notes=notes)
+        if answer is None:
+            return
+        answer = answer.strip()
+        if answer == (mine or agents):
+            return                                # left as it was offered
+        with self.ws.lock:
+            project.set_check_override(answer)
+        if answer:
+            self.say(f"After every PASS, yardarm runs: {answer}")
+        elif agents:
+            self.say(f"Your command is cleared; the agent's is used: {agents}")
+        else:
+            self.say("Your command is cleared; no checks run until an agent "
+                     "gives one.")
 
     # -- files ----------------------------------------------------------------------
     def a_files(self) -> None:
@@ -1757,7 +2063,7 @@ class App:
             return
         index = 0
         if len(runs) > 1:
-            labels = [f"#{run.get('n')}  {run.get('stage', ''):<10}"
+            labels = [f"#{run.get('n')}  {run_stage(run):<10}"
                       f"{run.get('agent', ''):<8}{run.get('outcome', '')}"
                       for run in runs]
             choice = dialogs.menu(self.stdscr, f"{ticket.id} runs", labels)
@@ -1769,7 +2075,7 @@ class App:
         dot = theme.glyph("dot")
         self.views.append(RunLogView(
             project, ticket.id, path,
-            f"{ticket.id} {dot} run #{run.get('n')} {dot} {run.get('stage')}"))
+            f"{ticket.id} {dot} run #{run.get('n')} {dot} {run_stage(run)}"))
 
 
 # ---------------------------------------------------------------------------

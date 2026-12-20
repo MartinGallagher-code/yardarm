@@ -32,7 +32,8 @@ import shutil
 import subprocess
 import threading
 from datetime import datetime
-from typing import Any, Deque, Dict, List, NamedTuple, Optional, Set
+from typing import (Any, Deque, Dict, List, NamedTuple, Optional, Set,
+                    Tuple)
 
 from . import model
 from .model import Ticket
@@ -63,6 +64,53 @@ What is this project for, and who is it for?
 Languages, frameworks, platforms, performance, security.
 
 ## Out of scope
+"""
+
+
+#: The conventions file's name, in the workspace: codex reads it by itself.
+CONVENTIONS_FILE = "AGENTS.md"
+#: What Claude Code reads by itself: it brings in the conventions file.
+CLAUDE_FILE = "CLAUDE.md"
+CONVENTIONS_TEMPLATE = """\
+# {name}: conventions
+
+How this project is built: every agent that works on it reads this file,
+and so does anyone new to it. The requirements say *what* the project is
+for; this says *how* the work is done. Keep each section short and true:
+an agent that settles one of these points (the test command, say) updates
+it, and the change shows in its ticket's diff.
+
+## Stack
+The language and its version, the main libraries and tools.
+
+## Run
+The command that starts the project, from this directory.
+
+## Test and lint
+The commands that run the tests, the linter and the type checker, and
+must pass before a ticket is done.
+
+## Layout
+Where the code, the tests and anything else live.
+
+## Style
+Naming, formatting, error handling, comments: what this code does.
+
+## Done means
+What must be true before a ticket is finished: tests written and passing,
+the checks clean, the README up to date.
+"""
+#: Where the owner's answers to the questions asked before planning go.
+DECISIONS_HEADING = "## Decisions"
+DECISIONS_NOTE = ("The owner's answers to questions asked about these "
+                  "requirements before planning; each settles what it "
+                  "answers.")
+CLAUDE_TEMPLATE = """\
+# Claude Code
+
+This project's conventions are kept in AGENTS.md, which every agent reads:
+
+@AGENTS.md
 """
 
 
@@ -130,8 +178,13 @@ class Project:
         self.next_number = 1
         #: The agent profile this project uses; blank for the default.
         self.agent = ""
-        #: How many runs at once on this project; 0 for the default.
+        #: How many tickets at once on this project; 0 for the default.
         self.parallel = 0
+        #: How many parallel runs one ticket's stage may use; 0 for the
+        #: default.
+        self.fan_out = 0
+        #: An agent for one stage of this project: stage -> profile name.
+        self.stage_agents: Dict[str, str] = {}
         #: Tokens used by runs that belong to no ticket: planning, motifs.
         self.other_usage: Dict[str, Any] = {}
         #: How a person starts the project, as the agent last said it: a
@@ -141,9 +194,23 @@ class Project:
         self.run_from = ""
         #: The project owner's own command, which wins over the agent's.
         self.run_override = ""
+        #: How the project's own checks are run (tests, linter, type
+        #: checker): the first command an agent said, on a YARDARM-CHECK:
+        #: line.  yardarm runs it after every tester's PASS.
+        self.check_command = ""
+        #: Which ticket said so.
+        self.check_from = ""
+        #: The owner's own check command, which wins over the agent's.
+        self.check_override = ""
         #: Whether the project approves its own tickets: one that passes
         #: testing is landed (merged, Done) without waiting in Review.
         self.auto_approve = False
+        #: Whether a ticket that passed testing has its code reviewed
+        #: before Review: None follows the settings' ``review``.
+        self.review: Optional[bool] = None
+        #: Hidden from the projects screen by its owner.  Nothing else
+        #: changes: its files, tickets and state are as they were.
+        self.archived = False
         self.tickets: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
@@ -173,6 +240,46 @@ class Project:
         return os.path.join(self.path, "workspace")
 
     @property
+    def conventions_file(self) -> str:
+        """The project's conventions, ``workspace/AGENTS.md``."""
+        return os.path.join(self.workspace_dir, CONVENTIONS_FILE)
+
+    def conventions(self, directory: str = "") -> str:
+        """The conventions as ``directory`` holds them (a ticket's own
+        worktree, where a build may have changed them), else as the
+        workspace does; '' when there are none."""
+        for folder in (directory, self.workspace_dir):
+            if not folder:
+                continue
+            try:
+                with open(os.path.join(folder, CONVENTIONS_FILE),
+                          encoding="utf-8") as handle:
+                    return handle.read()
+            except OSError:
+                continue
+        return ""
+
+    def set_conventions(self, text: str) -> None:
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        atomic_write(self.conventions_file,
+                     text if text.endswith("\n") or not text else text + "\n")
+
+    def add_conventions(self) -> bool:
+        """Give the workspace AGENTS.md from the template, and a CLAUDE.md
+        that brings it in, where they are missing; whether AGENTS.md was
+        made."""
+        os.makedirs(self.workspace_dir, exist_ok=True)
+        made = False
+        if not os.path.exists(self.conventions_file):
+            atomic_write(self.conventions_file,
+                         CONVENTIONS_TEMPLATE.format(name=self.name))
+            made = True
+        claude = os.path.join(self.workspace_dir, CLAUDE_FILE)
+        if not os.path.exists(claude):
+            atomic_write(claude, CLAUDE_TEMPLATE)
+        return made
+
+    @property
     def worktrees_dir(self) -> str:
         return os.path.join(self.path, "worktrees")
 
@@ -180,6 +287,78 @@ class Project:
     def manual_dir(self) -> str:
         """The project's manual, as merged so far (:mod:`yardarm.manual`)."""
         return os.path.join(self.workspace_dir, "manual")
+
+    @property
+    def questions_file(self) -> str:
+        """Questions about the requirements waiting for the owner's answers
+        before planning."""
+        return os.path.join(self.path, "questions.json")
+
+    def questions(self) -> List[Dict[str, str]]:
+        """The questions waiting for answers; [] when there are none."""
+        try:
+            with open(self.questions_file, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        items = data.get("questions") if isinstance(data, dict) else None
+        return [{"question": str(q.get("question", "")),
+                 "why": str(q.get("why", ""))}
+                for q in items or [] if isinstance(q, dict)
+                and q.get("question")]
+
+    def questions_asked(self) -> float:
+        """When the waiting questions were asked; 0 when none wait."""
+        try:
+            with open(self.questions_file, encoding="utf-8") as handle:
+                return float(json.load(handle).get("asked") or 0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            return 0.0
+
+    def set_questions(self, questions: List[Dict[str, str]]) -> None:
+        atomic_write(self.questions_file, json.dumps(
+            {"asked": now(), "questions": questions}, indent=2) + "\n")
+
+    def clear_questions(self) -> None:
+        try:
+            os.remove(self.questions_file)
+        except OSError:
+            pass
+
+    def add_decisions(self, answers: List[Tuple[str, str]],
+                      day: str = "") -> int:
+        """Add the owner's answers to the requirements, under Decisions and
+        a heading for ``day`` (today); how many were added."""
+        bullets = [f"- **{' '.join(q.split())}** {' '.join(a.split())}"
+                   for q, a in answers if a.strip()]
+        if not bullets:
+            return 0
+        day = day or datetime.now().strftime("%Y-%m-%d")
+        text = self.requirements.rstrip()
+        lines = text.split("\n") if text else []
+        start = next((i for i, line in enumerate(lines)
+                      if line.strip().lower() == DECISIONS_HEADING.lower()),
+                     None)
+        if start is None:
+            lines += ["", DECISIONS_HEADING, "", DECISIONS_NOTE, "",
+                      f"### {day}", *bullets]
+        else:
+            end = next((i for i in range(start + 1, len(lines))
+                        if lines[i].startswith(("# ", "## "))), len(lines))
+            at = end
+            while at > start + 1 and not lines[at - 1].strip():
+                at -= 1
+            last = next((lines[i].strip() for i in range(at - 1, start, -1)
+                         if lines[i].startswith("### ")), "")
+            block = bullets if last == f"### {day}" else \
+                ["", f"### {day}", *bullets]
+            if at < len(lines) and at == end:
+                block = block + [""]
+            lines[at:at] = block
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        self.set_requirements("\n".join(lines))
+        return len(bullets)
 
     @property
     def motifs_file(self) -> str:
@@ -222,14 +401,25 @@ class Project:
         self.agent = str(data.get("agent") or "")
         try:
             self.parallel = max(0, int(data.get("parallel", 0) or 0))
+            self.fan_out = max(0, int(data.get("fan_out", 0) or 0))
             usage = data.get("other_usage")
             self.other_usage = usage if isinstance(usage, dict) else {}
         except (TypeError, ValueError):
             self.parallel = 0
+            self.fan_out = 0
+        agents = data.get("stage_agents")
+        self.stage_agents = {str(k): str(v) for k, v in agents.items()
+                             if v} if isinstance(agents, dict) else {}
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
         self.run_override = str(data.get("run_override") or "")
+        self.check_command = str(data.get("check_command") or "")
+        self.check_from = str(data.get("check_from") or "")
+        self.check_override = str(data.get("check_override") or "")
         self.auto_approve = data.get("auto_approve") is True
+        self.archived = data.get("archived") is True
+        review = data.get("review")
+        self.review = review if isinstance(review, bool) else None
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -284,11 +474,18 @@ class Project:
             "next_number": self.next_number,
             "agent": self.agent,
             "parallel": self.parallel,
+            "fan_out": self.fan_out,
+            "stage_agents": dict(self.stage_agents),
             "other_usage": self.other_usage,
             "run_command": self.run_command,
             "run_from": self.run_from,
             "run_override": self.run_override,
+            "check_command": self.check_command,
+            "check_from": self.check_from,
+            "check_override": self.check_override,
             "auto_approve": self.auto_approve,
+            "archived": self.archived,
+            "review": self.review,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:
@@ -328,6 +525,42 @@ class Project:
         self.log(said_by if said_by != "launch" else "", LOG_EVENT,
                  f"How to run it: {command}{note}")
         return True
+
+    @property
+    def checks(self) -> str:
+        """The command that runs the project's checks: the owner's, else the
+        agent's; blank for none."""
+        return self.check_override or self.check_command
+
+    def set_check_command(self, command: str, said_by: str) -> bool:
+        """Keep the first check command an agent gives; whether it was kept.
+        Once the owner has set one, or an agent has, it is not replaced."""
+        command = command.strip()
+        if not command or self.check_command or self.check_override:
+            return False
+        self.check_command = command
+        self.check_from = said_by
+        self.save()
+        self.log(said_by, LOG_EVENT, f"How to check it: {command}")
+        return True
+
+    def set_archived(self, archived: bool) -> None:
+        """Hide the project from the projects screen, or show it again."""
+        self.archived = archived
+        self.save()
+        self.log("", LOG_EVENT, "Archived: hidden from the projects screen"
+                 if archived else "Unarchived: back on the projects screen")
+
+    def set_check_override(self, command: str) -> None:
+        """The owner's own check command; blank hands the choice back."""
+        self.check_override = command.strip()
+        self.save()
+        self.log("", LOG_EVENT,
+                 f"Check command set by you: {self.check_override}"
+                 if self.check_override else
+                 "Check command cleared: the agent's is used"
+                 + (f" ({self.check_command})" if self.check_command else
+                    ", once one says it"))
 
     def set_run_override(self, command: str) -> None:
         """The owner's own command; blank hands the choice back."""
@@ -460,6 +693,7 @@ class Project:
             return
         before = ticket.column
         ticket.column = column
+        ticket.review_pending = False          # a review waits in Testing
         ticket.history.append({"time": now(), "actor": actor, "from": before,
                                "to": column, "why": why})
         self.save_ticket(ticket)
@@ -562,6 +796,7 @@ class Workspace:
             os.makedirs(directory, exist_ok=True)
         project.set_requirements(requirements or
                                  REQUIREMENTS_TEMPLATE.format(name=name))
+        project.add_conventions()
         project.save()
         if git:
             init_git(project.workspace_dir)

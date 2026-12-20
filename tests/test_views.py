@@ -260,6 +260,84 @@ def test_a_ticket_with_runs_shows_them(app, project, engine, script):
     assert "Runs" in text and "design" in text and "complete" in text
 
 
+def test_a_ticket_says_which_checks_ran(app, project):
+    ticket = put(project, model.REVIEW, "Checked")
+    app.views[1:] = [TicketView(project, ticket.id)]
+    text = shot(app, [curses.KEY_END])
+    assert "Checks (0)" in text
+    assert "No checks were run: the project has no check command" in text
+    project.set_check_override("make check")
+    assert "yardarm runs make check itself" in shot(app, [curses.KEY_END])
+    ticket.checks = [
+        {"time": 1, "command": "make check", "exit": 2, "seconds": 3.0,
+         "outcome": "failed", "after": "testing", "runs": "run 3"},
+        {"time": 2, "command": "make check", "exit": 0, "seconds": 75.0,
+         "outcome": "passed", "after": "the re-test before merging",
+         "runs": "run 6"}]
+    text = shot(app, [curses.KEY_END])
+    assert "Checks (2)" in text
+    assert "make check  exit 2" in text and "after testing (run 3)" in text
+    assert "after the re-test before merging (run 6)" in text
+    # A docs ticket has the manual's check instead.
+    docs = put(project, model.REVIEW, "Manual", kind=model.KIND_DOCS)
+    app.views[1:] = [TicketView(project, docs.id)]
+    assert "Checks (" not in shot(app, [curses.KEY_END])
+
+
+def test_archived_projects_are_hidden_until_asked_for(app, ws):
+    with ws.lock:
+        ws.create_project("Alpha", git=False)
+        beta = ws.create_project("Beta", git=False)
+    beta.set_archived(True)
+    text = shot(app, cols=160)
+    assert "Projects (1; 1 archived, H shows)" in text
+    assert "Beta" not in text.split("Activity")[0]
+    assert "a archive" in text and "H show archived" in text
+    app.show_archived = True
+    text = shot(app, cols=160)
+    assert "Projects (2, 1 archived)" in text
+    assert "Beta (archived)" in text
+    assert "H hide archived" in text
+    app.show_archived = False
+    with ws.lock:
+        ws.projects["alpha"].set_archived(True)
+    assert "Every project is archived (2): H shows them." in shot(app)
+
+
+def test_a_ticket_shows_what_the_code_review_found(app, project):
+    ticket = put(project, model.TESTING, "Reviewed")
+    ticket.review_pending = True
+    app.views[1:] = [TicketView(project, ticket.id)]
+    assert "passed testing; the code review is next" in shot(app)
+    ticket.review_pending = False
+    ticket.findings = [
+        {"file": "due.py", "line": 12, "problem": "Name the bad date.",
+         "blocking": False, "focus": "security, errors and scope"},
+        {"file": "tests/test_due.py", "line": None, "problem": "Mocks the "
+         "parser.", "blocking": True, "focus": "the tests"}]
+    text = shot(app, rows=90)
+    assert "Code review (2 findings, 1 blocking)" in text
+    assert "due.py:12  Name the bad date." in text
+    assert "blocking tests/test_due.py  Mocks the parser." in text
+
+
+def test_a_whole_manual_ticket_shows_its_outline(app, project):
+    ticket = put(project, model.IN_PROCESS, "Manual: write the first edition")
+    ticket.kind, ticket.whole_manual = model.KIND_DOCS, True
+    app.views[1:] = [TicketView(project, ticket.id)]
+    assert "Not outlined yet" in shot(app, rows=90)
+    ticket.outline = {"story": "Ann plans a trip.", "parts": [
+        {"title": "Getting Started", "file": "parts/1.md", "chapters": [
+            {"file": "chapters/01-a.md", "title": "First Steps"},
+            {"file": "chapters/02-b.md", "title": "Lists"}]}]}
+    ticket.chapters_done = ["chapters/01-a.md"]
+    text = shot(app, rows=90)
+    assert "Outline (1 of 2 chapters written)" in text
+    assert "Worked story: Ann plans a trip." in text
+    assert "√ First Steps  (chapters/01-a.md)" in text
+    assert "· Lists  (chapters/02-b.md)" in text
+
+
 def test_the_run_log(app, project, tmp_path):
     ticket = put(project, model.BACKLOG, "One")
     path = tmp_path / "run.log"

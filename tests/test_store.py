@@ -35,6 +35,78 @@ def test_a_new_project_is_one_directory(ws):
     assert second.key == "XY"
 
 
+def test_a_new_project_has_a_conventions_file(ws):
+    """workspace/AGENTS.md from the template, and a CLAUDE.md that brings
+    it in for Claude Code (DB-023)."""
+    with ws.lock:
+        project = ws.create_project("Todo app", git=False)
+    assert project.conventions_file == os.path.join(project.workspace_dir,
+                                                    "AGENTS.md")
+    text = project.conventions()
+    assert text.startswith("# Todo app: conventions")
+    for heading in ("## Stack", "## Run", "## Test and lint", "## Layout",
+                    "## Style", "## Done means"):
+        assert heading in text
+    with open(os.path.join(project.workspace_dir, "CLAUDE.md"),
+              encoding="utf-8") as handle:
+        assert "@AGENTS.md" in handle.read()
+    # Nothing is written over: the owner's own words stay.
+    store.atomic_write(project.conventions_file, "# Ours\n")
+    assert not project.add_conventions()
+    assert project.conventions() == "# Ours\n"
+    # A ticket's worktree is read first, where a build may have changed it.
+    tree = os.path.join(project.path, "tree")
+    os.makedirs(tree)
+    store.atomic_write(os.path.join(tree, "AGENTS.md"), "# Changed\n")
+    assert project.conventions(tree) == "# Changed\n"
+    assert project.conventions(os.path.join(project.path, "none")) == \
+        "# Ours\n"
+    # A project made before 0.10 has none until it is offered one.
+    os.remove(project.conventions_file)
+    os.remove(os.path.join(project.workspace_dir, "CLAUDE.md"))
+    assert project.conventions() == ""
+    assert project.add_conventions()
+    assert "## Done means" in project.conventions()
+
+
+def test_answers_go_into_the_requirements_under_decisions(ws):
+    with ws.lock:
+        project = ws.create_project(
+            "Todo", requirements="# Todo\n\nA todo app.\n\n## Later\n\n"
+            "Sync.\n", git=False)
+    assert project.add_decisions([("Q?", "  ")]) == 0
+    assert project.add_decisions([("Times too?", "Dates only."),
+                                  ("Skipped?", "")], day="2026-12-19") == 1
+    assert project.add_decisions([("Undo?", "One\nlevel.")],
+                                 day="2026-12-19") == 1
+    project.add_decisions([("Colours?", "Two.")], day="2026-12-20")
+    assert project.requirements == (
+        "# Todo\n\nA todo app.\n\n## Later\n\nSync.\n\n## Decisions\n\n"
+        + store.DECISIONS_NOTE + "\n\n### 2026-12-19\n"
+        "- **Times too?** Dates only.\n- **Undo?** One level.\n\n"
+        "### 2026-12-20\n- **Colours?** Two.\n")
+    # A Decisions section in the middle grows where it is.
+    project.set_requirements("# T\n\n## Decisions\n\n### 2026-12-01\n"
+                             "- **a** b\n## Next\nx\n")
+    project.add_decisions([("c?", "d.")], day="2026-12-19")
+    assert project.requirements == (
+        "# T\n\n## Decisions\n\n### 2026-12-01\n- **a** b\n\n"
+        "### 2026-12-19\n- **c?** d.\n\n## Next\nx\n")
+
+
+def test_waiting_questions_are_kept_with_the_project(ws):
+    with ws.lock:
+        project = ws.create_project("Todo", git=False)
+    assert project.questions() == [] and project.questions_asked() == 0
+    project.set_questions([{"question": "Times?", "why": "Zones."}])
+    again = Workspace(ws.root).load().projects["todo"]
+    assert again.questions() == [{"question": "Times?", "why": "Zones."}]
+    assert again.questions_asked() > 0
+    again.clear_questions()
+    again.clear_questions()                   # twice is fine
+    assert project.questions() == []
+
+
 def test_projects_and_tickets_read_back(ws):
     with ws.lock:
         project = ws.create_project("Todo app", git=False)

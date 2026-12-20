@@ -246,6 +246,21 @@ def last_merge_files(repo: str) -> List[str]:
     return result.stdout.split() if result.returncode == 0 else []
 
 
+def ticket_diff(repo: str, ticket_id: str) -> str:
+    """What merging the ticket's branch would bring into the workspace: its
+    changes since the point it branched from, as a stat and a patch; ''
+    when there is no branch."""
+    if not available(repo):
+        return ""
+    with _lock(repo):
+        try:
+            result = _git(repo, "diff", "--no-color", "--stat", "--patch",
+                          f"HEAD...{branch_name(ticket_id)}")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
 def is_current(repo: str, ticket_id: str) -> bool:
     """Whether the ticket's branch already holds everything on the
     workspace's branch -- so what was tested is what a merge would make."""

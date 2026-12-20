@@ -12,7 +12,7 @@ import time
 import pytest
 
 from yardarm import model
-from yardarm.engine import Engine, backoff
+from yardarm.engine import Engine, backoff, share_out
 from yardarm.store import LOG_ERROR, Project, Workspace
 
 from support import good_design, stub_profile, wait_for
@@ -389,6 +389,29 @@ def test_a_passing_ticket_is_committed_on_its_own_branch(ws, engine, script,
 
 
 @needs_git
+def test_the_conventions_reach_every_run_as_the_ticket_has_them(
+        ws, engine, script, settings):
+    """AGENTS.md is read from the ticket's worktree, so a change the build
+    makes to it reaches the tester (DB-023)."""
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    script.add("implement", {
+        "final": "Built it.\nYARDARM-RESULT: DONE",
+        "write": {"AGENTS.md": "# Todo: conventions\n\n## Test and lint\n"
+                  "Run `python -m pytest -q`.\n"}})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    calls = {c["stage"]: c["prompt"] for c in script.calls()}
+    assert "# The project's conventions (AGENTS.md)" in calls["design"]
+    assert "## Done means" in calls["design"]          # the template
+    assert "update that section of AGENTS.md" in calls["implement"]
+    assert "Run `python -m pytest -q`." in calls["test"]
+    assert "## Done means" not in calls["test"]
+    # The workspace keeps its own until a person says Done.
+    assert "## Done means" in project.conventions()
+
+
+@needs_git
 def test_tickets_at_once_work_apart(ws, engine, script, settings):
     script.add("implement",
                {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"},
@@ -584,6 +607,103 @@ def test_plan_that_says_nothing(ws, engine, script):
     assert "produced nothing" in project.log_snapshot()[-1].text
 
 
+# ---------------------------------------------------------------------------
+# Questions before planning (DB-024)
+# ---------------------------------------------------------------------------
+
+QUESTIONS = [
+    {"question": "Should a due date carry a time as well?",
+     "why": "Times need a time zone and a different picker."},
+    {"question": "Can a todo belong to more than one list?",
+     "why": "It decides whether lists are tags or folders."},
+]
+
+
+def test_questions_wait_for_the_owner_then_planning_reads_the_answers(
+        ws, engine, script, settings):
+    settings.questions = True
+    script.add("questions", {"final": "Two things are open.\n"
+                             + json.dumps({"questions": QUESTIONS})})
+    project = make(ws)
+    assert engine.plan(project)
+    assert engine.planning(project)
+    assert not engine.plan(project)          # the questions count as going
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions"]
+    assert script.calls()[0]["argv"] == ["--read-only"]
+    prompt = script.calls()[0]["prompt"]
+    assert "A todo app with lists and due dates." in prompt
+    assert "at most 10 questions" in prompt
+    assert project.questions() == QUESTIONS
+    assert project.questions_asked() > 0
+    assert not engine.planning(project) and project.tickets == {}
+    log = [line.text for line in project.log_snapshot()]
+    assert "2 questions about the requirements before planning: P on the " \
+           "project answers them" in log
+    # The owner answers one and skips the other.
+    assert engine.answer(project, [(QUESTIONS[0]["question"], "Dates only."),
+                                   (QUESTIONS[1]["question"], " ")])
+    assert project.questions() == []
+    assert "## Decisions" in project.requirements
+    assert "- **Should a due date carry a time as well?** Dates only." \
+        in project.requirements
+    assert "more than one list" not in project.requirements
+    settle(engine)
+    plan = script.calls()[-1]
+    assert plan["stage"] == "plan"
+    assert "Dates only." in plan["prompt"]
+    assert "holds the owner's answers" in plan["prompt"]
+    assert len(project.tickets) == 2
+    log = [line.text for line in project.log_snapshot()]
+    assert "1 answer added to the requirements, under Decisions" in log
+
+
+def test_nothing_to_ask_goes_straight_to_planning(ws, engine, script,
+                                                  settings):
+    settings.questions = True
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan"]
+    assert len(project.tickets) == 2 and project.questions() == []
+    log = [line.text for line in project.log_snapshot()]
+    assert "Nothing to ask about the requirements; planning goes ahead" \
+        in log
+    assert "## Decisions" not in project.requirements
+
+
+def test_a_questions_run_with_no_answer_does_not_stop_planning(
+        ws, engine, script, settings):
+    settings.questions = True
+    script.add("questions", "I read it all.")
+    project = make(ws)
+    engine.plan(project)
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan"]
+    log = [line.text for line in project.log_snapshot()]
+    assert any(text.startswith("No questions came back (the answer held "
+                               "no questions)") for text in log)
+
+
+def test_the_questions_can_be_turned_off_or_left_unanswered(
+        ws, engine, script, settings):
+    project = make(ws)
+    engine.plan(project)                     # questions = no (the default
+    settle(engine)                           # here, as in 0.9.0)
+    assert [c["stage"] for c in script.calls()] == ["plan"]
+    settings.questions = True
+    script.add("questions", json.dumps({"questions": QUESTIONS}))
+    engine.plan(project)
+    settle(engine)
+    assert engine.answer(project, [])        # plan without answering
+    settle(engine)
+    assert [c["stage"] for c in script.calls()] == ["plan", "questions",
+                                                    "plan"]
+    assert "## Decisions" not in project.requirements
+    log = [line.text for line in project.log_snapshot()]
+    assert "Planning without answering the questions" in log
+
+
 def test_shutdown_stops_runs(ws, settings, script):
     script.add("design", {"final": "x", "sleep": 30})
     eng = Engine(ws, settings)
@@ -624,6 +744,9 @@ def _manual_project(ws, engine, settings, git=False):
         with open(os.path.join(project.workspace_dir, "todo.py"), "w") as f:
             f.write("print('todo')\n")
     engine.start_manual(project, "Martin", manual.MOTIFS[0])
+    # How the program the manual shows (test_manual.TODO_PROGRAM) runs.
+    from test_manual import todo_run_command
+    project.run_override = todo_run_command()
     return project
 
 
@@ -634,6 +757,9 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
     ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
     assert ticket.is_docs and "first edition" in ticket.title
     assert cover.is_docs and cover.title.startswith("Manual: draw the cover")
+    # One run writes it, as a follow-up docs ticket is written (the whole
+    # manual's three steps are below).
+    ticket.whole_manual = False
     with ws.lock:
         project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
     # The first go leaves the manual short of its check: back it comes.
@@ -648,6 +774,137 @@ def test_a_docs_ticket_skips_the_design_and_must_pass_the_check(
     assert "design" not in stages
     prompt = script.calls()[0]["prompt"]
     assert "technical author" in prompt and "[]{.ix" in prompt
+
+
+def test_a_manual_that_says_what_the_program_does_not_goes_back(
+        ws, engine, script, settings):
+    """The commands the manual shows are tried on the program after the
+    reviewer passes it (DB-025)."""
+    from test_manual import good_files
+    project = _manual_project(ws, engine, settings)
+    ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    ticket.whole_manual = False                  # one writer, as before
+    with ws.lock:
+        project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
+    wrong = dict(good_files())
+    wrong["manual/chapters/02-commands.md"] += (
+        "\n```bash\ntodo add milk --colour red\n```\n")
+    script.add("implement", {"final": "YARDARM-RESULT: DONE", "write": wrong},
+               {"final": "YARDARM-RESULT: DONE", "write": good_files()})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.IN_PROCESS
+          and ticket.attempts == 1)
+    text = ticket.comments[-1]["text"]
+    assert "the reviewer passed it, but the manual's check does not" in text
+    assert "`todo add milk --colour red` uses --colour, which `" in text
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+
+def _whole_manual(ws, engine, settings):
+    project = _manual_project(ws, engine, settings)
+    ticket, cover = sorted(project.tickets.values(), key=lambda t: t.id)
+    with ws.lock:
+        project.move(cover, model.BLOCKED, model.AUTHOR_HUMAN)
+    assert ticket.whole_manual
+    return project, ticket
+
+
+def test_a_whole_manual_is_outlined_written_side_by_side_then_edited(
+        ws, engine, script, settings):
+    """DB-026: an outline, a writer for each chapter side by side, one
+    editor, then the review as ever; review feedback goes to the editor."""
+    from yardarm import manual
+    settings.fan_out = 3
+    settings.max_parallel = 3
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.add("test", {"final": "The glossary misses 'list'.\n"
+                                 "YARDARM-RESULT: FAIL: the glossary misses "
+                                 "'list'"})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [c["stage"] for c in script.calls()]
+    assert stages == ["outline", "chapter", "chapter", "chapter", "edit",
+                      "test", "edit", "test"]
+    calls = script.calls()
+    assert calls[0]["argv"] == ["--read-only"]
+    assert "plan the whole book" in calls[0]["prompt"]
+    # Each writer has its own chapter, and the whole outline.
+    writers = [c["prompt"] for c in calls if c["stage"] == "chapter"]
+    for name in ("01-first-steps", "02-commands", "03-glossary"):
+        mine = [p for p in writers if f"Write `manual/chapters/{name}.md`"
+                in p]
+        assert len(mine) == 1
+        assert f"chapters/{name}.md: " in mine[0] and "<- yours" in mine[0]
+        assert "Ann keeps her shopping in todo." in mine[0]
+    assert all(c["argv"] == ["--write"] for c in calls
+               if c["stage"] in ("chapter", "edit"))
+    # yardarm listed the outline in book.json.
+    book = manual.load_book(project.manual_dir)
+    assert [p["chapters"] for p in book["parts"]] == [
+        ["chapters/01-first-steps.md"],
+        ["chapters/02-commands.md", "chapters/03-glossary.md"]]
+    assert ticket.chapters_done == [c["file"] for c in
+                                    model.outline_chapters(ticket.outline)]
+    writing = [r for r in ticket.runs if r["stage"] == "chapter"]
+    assert [r["part"] for r in writing] == [1, 2, 3]
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Writing chapters started with stub (runs 2-4, 3 writers side " \
+        "by side)" in log
+    assert "3 chapters written: " in log and "; the editor is next" in log
+    # The second editor read the review's feedback; the outline stood.
+    edits = [c["prompt"] for c in calls if c["stage"] == "edit"]
+    assert "Make it one book" in edits[0]
+    assert "the glossary misses 'list'" in edits[1]
+    assert [h["why"] for h in ticket.history
+            if h.get("to") == model.TESTING][-1] == "edited by stub"
+    assert "Outline: 3 chapters in 2 parts." in ticket.comments[0]["text"]
+
+
+def test_a_failing_chapter_is_written_again_alone(ws, engine, script,
+                                                  settings):
+    settings.fan_out = 3
+    settings.max_parallel = 3
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.match("chapter", "Write `manual/chapters/02-commands.md`",
+                 {"final": "I lost my place.", "exit": 1})
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    writers = [c["prompt"] for c in script.calls() if c["stage"] == "chapter"]
+    assert len(writers) == 3 + 1 + 1            # max_attempts is 3
+    assert all("chapters/02-commands.md`, whole" in p for p in writers[3:])
+    assert ticket.chapters_done == ["chapters/01-first-steps.md",
+                                    "chapters/03-glossary.md"]
+    failed = [c["text"] for c in ticket.comments if "failed" in c["text"]]
+    assert "chapters/02-commands.md (run 3): " in failed[0]
+    assert "only that chapter is written again" in failed[0]
+
+
+def test_one_writer_at_a_time_and_follow_ups_stay_one_run(ws, engine, script,
+                                                          settings):
+    project, ticket = _whole_manual(ws, engine, settings)    # fan_out 1
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    stages = [c["stage"] for c in script.calls()]
+    assert stages == ["outline", "chapter", "chapter", "chapter", "edit",
+                      "test"]
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "1 chapter written: chapters/01-first-steps.md; 2 to go" in log
+    again = engine.refresh_manual(project)
+    assert again.whole_manual
+    small = project.new_ticket("Manual: cover dates", kind=model.KIND_DOCS)
+    assert not small.whole_manual
+    assert Engine.stage_for(small) == model.STAGE_IMPLEMENT
+
+
+def test_an_outline_with_no_chapters_fails_the_run(ws, engine, script,
+                                                   settings):
+    project, ticket = _whole_manual(ws, engine, settings)
+    script.add("outline", "A book about todo.")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.outline == {}
+    assert "the answer held no outline" in ticket.comments[-1]["text"]
+    assert Engine.stage_for(ticket) == model.STAGE_OUTLINE
 
 
 @needs_git
@@ -681,6 +938,42 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     assert first.id in follow[0].description
     assert second.id in follow[0].description
     assert "a.py" in follow[0].description
+    # Each merged ticket's criteria, under its own heading (DB-027).
+    assert [e["ticket"] for e in follow[0].checklist] == [first.id,
+                                                          second.id]
+    assert all(e["criteria"] for e in follow[0].checklist)
+
+
+def test_a_follow_up_carries_each_merged_tickets_criteria(ws, engine,
+                                                          settings):
+    """DB-027: the criteria are the docs reviewer's checklist."""
+    project = _manual_project(ws, engine, settings)
+    first = project.new_ticket("Add due dates")
+    first.design = {"summary": "Todos get dates.", "acceptance_criteria": [
+        "`todo add --due DATE` sets a due date", "`todo list` shows it"]}
+    second = project.new_ticket("Faster start")
+    second.design = {"summary": "Loads lazily.",
+                     "acceptance_criteria": "- Starts in under 100 ms"}
+    third = project.new_ticket("Refactor", "No criteria here.")
+    with ws.lock:
+        for merged in (first, second, third):
+            engine._follow_up(project, merged)
+    [follow] = [t for t in project.tickets.values()
+                if t.title == "Manual: bring it up to date with merged work"]
+    assert follow.checklist == [
+        {"ticket": first.id, "title": "Add due dates", "criteria": [
+            "`todo add --due DATE` sets a due date", "`todo list` shows it"]},
+        {"ticket": second.id, "title": "Faster start",
+         "criteria": ["Starts in under 100 ms"]},
+        {"ticket": third.id, "title": "Refactor", "criteria": []}]
+    text = follow.description
+    at = text.index(f"## {first.id}: Add due dates")
+    assert text.index("1. `todo add --due DATE` sets a due date", at) < \
+        text.index(f"## {second.id}: Faster start")
+    assert "1. Starts in under 100 ms" in text
+    assert text.count("Its acceptance criteria") == 2
+    again = Workspace(ws.root).load().projects[project.slug]
+    assert again.tickets[follow.id].checklist == follow.checklist
 
 
 def test_motifs_are_suggested_and_kept(ws, engine, script, settings):
@@ -1241,3 +1534,769 @@ def test_set_dependencies_keeps_only_what_can_be_waited_for(
     assert b.depends_on == []
     assert any(f"Depends on {a.id}" in line.text
                for line in project.log_snapshot())
+
+
+# ---------------------------------------------------------------------------
+# Testers side by side (fan_out, DB-019)
+# ---------------------------------------------------------------------------
+
+def test_criteria_are_shared_out_evenly_and_in_order():
+    assert share_out(5, 3) == [[1, 2], [3, 4], [5]]
+    assert share_out(5, 2) == [[1, 2, 3], [4, 5]]
+    assert share_out(4, 4) == [[1], [2], [3], [4]]
+    assert share_out(7, 3) == [[1, 2, 3], [4, 5], [6, 7]]
+
+
+def _tester(part: int, parts: int = 3) -> str:
+    return f"You are tester {part} of {parts},"
+
+
+def _test_runs(ticket) -> list:
+    return [run for run in ticket.runs if run["stage"] == "test"]
+
+
+def test_testers_run_side_by_side_and_all_must_pass(ws, engine, script,
+                                                     settings):
+    settings.max_parallel = 4
+    settings.fan_out = 3
+    for part in (1, 2, 3):
+        script.match("test", _tester(part),
+                     {"final": f"Tester {part}: my criteria hold.\n"
+                               "YARDARM-RESULT: PASS", "sleep": 1})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+    tests = _test_runs(ticket)
+    assert [(r["part"], r["parts"]) for r in tests] == [(1, 3), (2, 3), (3, 3)]
+    # Five criteria, shared out as evenly as they go, neighbours together.
+    assert [r["criteria"] for r in tests] == [[1, 2], [3, 4], [5]]
+    assert [r["outcome"] for r in tests] == ["passed"] * 3
+    assert len({r["log"] for r in tests}) == 3
+    calls = [c for c in script.calls() if c["stage"] == "test"]
+    assert len(calls) == 3
+    # Each slept a second, and all three had started before any could end.
+    times = sorted(c["time"] for c in calls)
+    assert times[-1] - times[0] < 0.9
+    by_part = {part: next(c["prompt"] for c in calls
+                          if _tester(part) in c["prompt"])
+               for part in (1, 2, 3)}
+    assert "criteria 1-2" not in by_part[1]      # the prompt lists them
+    assert "\n3. Acceptance criteria item 3" in by_part[2]
+    assert "\n1. Acceptance criteria item 1" not in by_part[2]
+    assert "whole test suite" in by_part[1]
+    assert "tester 1 runs the project's whole suite" in by_part[2]
+    assert "_part3" in by_part[3]
+    # One comment carries every tester's summary.
+    summary = next(c["text"] for c in reversed(ticket.comments)
+                   if c.get("stage") == "test")
+    assert "Tester 1 of 3 (criteria 1-2):" in summary
+    assert "Tester 3 of 3 (criterion 5):" in summary
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "runs 3-5, 3 testers side by side" in log
+    assert "[2/3] " in log
+
+
+def test_one_failing_tester_fails_the_ticket(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(2),
+                 {"final": "Criterion 3 does not hold.\n"
+                           "YARDARM-RESULT: FAIL: the due date is lost on "
+                           "save"})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed tests"
+                              for r in ticket.runs))
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.attempts == 1
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "failed tests", "passed"]
+    failed = next(c["text"] for c in reversed(ticket.comments)
+                  if c["text"].startswith("Tests failed"))
+    assert failed.startswith("Tests failed: Tester 2 of 3 (criteria 3-4): "
+                             "the due date is lost on save")
+
+
+def test_a_tester_with_no_verdict_fails_the_run(ws, engine, script,
+                                                 settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(3), {"final": "I looked around."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed"
+                              for r in ticket.runs))
+    # A broken tester is a failed run, tried again, never a pass.
+    assert ticket.column == model.TESTING
+    assert ticket.attempts == 1
+    assert ticket.retry_after > time.time()
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "passed", "failed"]
+    assert any(c["text"].startswith("Runs 3-5 (test) failed: Tester 3 of 3 "
+                                    "(criterion 5) (run 5): the tester gave "
+                                    "no PASS or FAIL")
+               for c in ticket.comments)
+
+
+def test_fan_out_stays_inside_max_parallel(ws, engine, script, settings):
+    settings.max_parallel = 2
+    settings.fan_out = 3
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r["criteria"] for r in _test_runs(ticket)] == [[1, 2, 3], [4, 5]]
+
+
+def test_testers_take_room_from_other_tickets(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.project_parallel = 2
+    settings.fan_out = 2
+    project = make(ws)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    with engine.lock:
+        for ticket in (first, second):
+            ticket.design = good_design()
+            ticket.design_status = model.DESIGN_COMPLETE
+            project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+    script.add("test", *[{"final": "YARDARM-RESULT: PASS", "sleep": 1}
+                         for _ in range(4)])
+    started(engine, project)
+    engine.tick()
+    # Two testers for the first ticket leave room for one run, not two.
+    assert engine.task_for(project, first.id).size == 2
+    assert engine.task_for(project, second.id).size == 1
+    assert engine.status() == "Agents 3/3"
+    settle(engine)
+
+
+def test_a_project_sets_its_own_testers(ws, engine, script, settings):
+    settings.max_parallel = 4
+    project = make(ws)
+    project.fan_out = 2
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r["parts"] for r in _test_runs(ticket)] == [2, 2]
+
+
+def test_only_a_code_tickets_test_fans_out(ws, engine, script, settings):
+    settings.max_parallel = 4
+    settings.fan_out = 3
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r.get("parts") for r in ticket.runs
+            if r["stage"] != "test"] == [None, None]
+
+
+def test_stopping_stops_every_tester(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.add("test", *[{"final": "YARDARM-RESULT: PASS", "sleep": 30}
+                         for _ in range(3)])
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.TESTING)
+    engine.tick()
+    wait_for(lambda: len([c for c in script.calls()
+                          if c["stage"] == "test"]) == 3,
+             what="three testers to start")
+    began = time.monotonic()
+    engine.pause_project(project, stop_running=True)
+    settle(engine)
+    assert time.monotonic() - began < 15
+    assert [r["outcome"] for r in _test_runs(ticket)] == ["stopped"] * 3
+    assert ticket.column == model.TESTING
+    assert ticket.active is None
+
+
+def test_the_token_cap_counts_every_tester(ws, engine, script, settings):
+    settings.ticket_tokens = 25000
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.add("design", {"final": json.dumps(good_design()),
+                          "lines": ["tokens used: 20,000"]})
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "lines": ["tokens used: 1,000"]})
+    script.match("test", _tester(1), {"final": "YARDARM-RESULT: PASS",
+                                      "lines": ["tokens used: 9,000"]})
+    for part in (2, 3):
+        script.match("test", _tester(part),
+                     {"final": "YARDARM-RESULT: PASS", "sleep": 30})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    began = time.monotonic()
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    # The first tester took the ticket past its cap, so the others were
+    # stopped rather than left to spend more.
+    assert time.monotonic() - began < 25
+    assert [r["outcome"] for r in _test_runs(ticket)] == \
+        ["passed", "stopped", "stopped"]
+    assert ticket.usage.tokens == 30000
+    assert "over its cap" in ticket.comments[-1]["text"]
+
+
+# ---------------------------------------------------------------------------
+# The project's own checks (DB-020)
+# ---------------------------------------------------------------------------
+
+def _check_comment(ticket) -> str:
+    return next(c["text"] for c in reversed(ticket.comments)
+                if c["text"].startswith("Checks failed"))
+
+
+def test_failing_checks_send_a_passed_ticket_back(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("echo checking; echo 'E501 line too long' "
+                               ">&2; exit 3")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.attempts == 1
+    text = _check_comment(ticket)
+    assert "the tester passed it, but the project's checks did not" in text
+    assert "`echo checking; echo 'E501 line too long' >&2; exit 3` exited 3" \
+        in text
+    assert "    E501 line too long" in text            # the output's tail
+    assert "All acceptance criteria verified." in text  # the tester's word
+    assert ticket.comments[-1]["author"] == model.AUTHOR_SYSTEM
+    check = ticket.checks[0]
+    assert check["exit"] == 3 and check["outcome"] == "failed"
+    assert check["after"] == "testing" and check["runs"] == "run 3"
+    assert check["seconds"] < 10
+    assert os.path.exists(os.path.join(project.path, check["log"]))
+    # The tester's own run passed; the checks are what failed.
+    assert ticket.runs[-1]["outcome"] == "passed"
+    # The builder is told what will be run next time.
+    script.add("implement", {"final": "YARDARM-RESULT: DONE"})
+    drive(engine, lambda: len(ticket.checks) == 2)
+    build = [c for c in script.calls() if c["stage"] == "implement"][-1]
+    assert "yardarm itself runs the project's checks" in build["prompt"]
+    assert "exit 3" in build["prompt"]
+
+
+def test_passing_checks_let_the_ticket_reach_review(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("test -f built.txt")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert len(ticket.checks) == 1
+    assert ticket.checks[0]["exit"] == 0
+    assert ticket.checks[0]["outcome"] == "passed"
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "running the project's checks: test -f built.txt" in log
+    assert "The project's checks passed (test -f built.txt" in log
+
+
+def test_no_check_command_runs_no_checks(ws, engine, script):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert ticket.checks == []
+    assert project.checks == ""
+    test = [c for c in script.calls() if c["stage"] == "test"][-1]
+    assert "YARDARM-CHECK: <one shell command" in test["prompt"]
+
+
+def test_the_first_check_command_an_agent_gives_is_kept(ws, engine, script):
+    script.add("implement",
+               {"final": "Built.\nYARDARM-CHECK: `test -f built.txt`\n"
+                         "YARDARM-RESULT: DONE", "write": {"built.txt": "b"}},
+               {"final": "YARDARM-CHECK: false\nYARDARM-RESULT: DONE"})
+    script.add("test",
+               {"final": "YARDARM-CHECK: exit 9\nYARDARM-RESULT: PASS"})
+    project = make(ws)
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    assert project.check_command == "test -f built.txt"
+    assert project.check_from == first.id
+    assert [c["command"] for c in first.checks + second.checks] == \
+        ["test -f built.txt"] * 2
+    # The line is taken out of the comment, as YARDARM-RUN: is.
+    assert not any("YARDARM-CHECK" in c["text"] for c in first.comments)
+    with ws.lock:
+        reread = Project(project.path).load()
+    assert reread.check_command == "test -f built.txt"
+
+
+def test_the_owners_check_command_is_not_replaced(ws, engine, script):
+    script.add("implement",
+               {"final": "YARDARM-CHECK: false\nYARDARM-RESULT: DONE"})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert project.check_command == "" and project.checks == "true"
+    assert ticket.checks[0]["command"] == "true"
+    project.set_check_override("")
+    assert project.checks == ""
+
+
+def test_a_hanging_check_is_stopped_and_fails(ws, engine, script, settings):
+    settings.check_minutes = 0.02                     # 1.2 seconds
+    project = make(ws)
+    project.set_check_override("sleep 30")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    began = time.monotonic()
+    drive(engine, lambda: ticket.checks)
+    assert time.monotonic() - began < 20
+    assert ticket.column == model.IN_PROCESS
+    assert "`sleep 30` took too long and was stopped after" in \
+        _check_comment(ticket)
+    assert ticket.checks[0]["outcome"] == "failed"
+
+
+def test_stopping_a_ticket_stops_its_checks(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("sleep 30")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.TESTING)
+    engine.tick()
+    wait_for(lambda: any(t.checker is not None
+                         for t in list(engine.tasks.values())),
+             what="the checks to start")
+    task = engine.task_for(project, ticket.id)
+    assert "the project's checks are running" in task.what()
+    began = time.monotonic()
+    engine.pause_project(project, stop_running=True)
+    settle(engine)
+    assert time.monotonic() - began < 15
+    assert ticket.column == model.TESTING
+    assert ticket.checks == []
+    assert ticket.runs[-1]["outcome"] == "stopped"
+
+
+def test_side_by_side_testers_share_one_check(ws, engine, script, settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    project = make(ws)
+    project.set_check_override("exit 1")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert len(ticket.checks) == 1
+    assert ticket.checks[0]["runs"] == "runs 3-5"
+    assert ticket.column == model.IN_PROCESS
+    assert "Tester 2 of 3 (criteria 3-4):" in _check_comment(ticket)
+
+
+def test_a_failing_tester_runs_no_checks(ws, engine, script):
+    script.add("test", {"final": "YARDARM-RESULT: FAIL: broken"})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.checks == []
+
+
+def test_a_build_with_no_result_line_is_tried_again(ws, engine, script):
+    script.add("implement", {"final": "I made some changes."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.runs[-1]["outcome"] == "failed"
+    assert "had no YARDARM-RESULT: line" in ticket.comments[-1]["text"]
+    drive(engine, lambda: ticket.column == model.REVIEW)
+
+
+@needs_git
+def test_the_re_test_before_merging_runs_the_checks(ws, engine, script,
+                                                    settings):
+    script.add("implement",
+               {"final": "YARDARM-RESULT: DONE", "write": {"a.txt": "a\n"}},
+               {"final": "YARDARM-RESULT: DONE", "write": {"b.txt": "b\n"}})
+    project = git_project(ws, settings)
+    # Fails only once both tickets' work is in one tree.
+    project.set_check_override("! { test -f a.txt && test -f b.txt; }")
+    first = project.new_ticket("First")
+    second = project.new_ticket("Second")
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    engine.move_ticket(project, first, model.DONE)
+    engine.move_ticket(project, second, model.DONE)
+    assert second.column == model.TESTING and second.land_on_pass
+    engine.start_project(project)
+    drive(engine, lambda: second.column == model.IN_PROCESS)
+    assert not second.land_on_pass
+    assert second.checks[-1]["after"] == "the re-test before merging"
+    assert second.checks[-1]["outcome"] == "failed"
+    assert "Nothing was merged" in _check_comment(second)
+    assert not os.path.exists(os.path.join(project.workspace_dir, "b.txt"))
+
+
+# ---------------------------------------------------------------------------
+# An agent for each stage, and the tester held to the tests (DB-021)
+# ---------------------------------------------------------------------------
+
+def _judge(settings) -> None:
+    settings.profiles["judge"] = stub_profile("judge")
+
+
+def _agents(ticket) -> dict:
+    return {run["stage"]: run["agent"] for run in ticket.runs}
+
+
+def test_a_stage_can_have_an_agent_of_its_own(ws, engine, script, settings):
+    _judge(settings)
+    project = make(ws)
+    project.stage_agents["test"] = "judge"
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert _agents(ticket) == {"design": "stub", "implement": "stub",
+                               "test": "judge"}
+    whys = [event.get("why") for event in ticket.history]
+    assert "implemented by stub" in whys
+    assert "passed testing by judge" in whys
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Testing started with judge" in log
+
+
+def test_the_settings_give_every_project_a_stage_agent(ws, engine, script,
+                                                       settings):
+    _judge(settings)
+    settings.profiles["other"] = stub_profile("other")
+    settings.stage_agents["design"] = "judge"
+    settings.stage_agents["test"] = "judge"
+    project = make(ws)
+    project.stage_agents["test"] = "other"       # the project's own wins
+    ticket = project.new_ticket("Add due dates")
+    assert engine.agent_for(project, "implement") == "stub"
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert _agents(ticket) == {"design": "judge", "implement": "stub",
+                               "test": "other"}
+    with ws.lock:
+        reread = Project(project.path).load()
+    assert reread.stage_agents == {"test": "other"}
+
+
+@needs_git
+def test_a_tester_that_changes_the_program_fails_and_is_undone(
+        ws, engine, script):
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "write": {"app.py": "print('built')\n",
+                                       "old.py": "x = 1\n"}})
+    script.add("test", {"final": "Fixed a bug on the way.\n"
+                                 "YARDARM-RESULT: PASS",
+                        "write": {"app.py": "print('fixed by the tester')\n",
+                                  "helper.py": "y = 2\n",
+                                  "tests/test_app.py": "def test(): pass\n"},
+                        "delete": ["old.py"]})
+    project = make(ws)
+    project.set_check_override("true")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    text = next(c["text"] for c in reversed(ticket.comments)
+                if c["text"].startswith("Testing failed"))
+    assert "the tester changed files outside the tests" in text
+    assert "app.py (changed)" in text and "helper.py (added)" in text
+    assert "old.py (deleted)" in text
+    assert "tests/test_app.py" not in text.split(";")[0]
+    assert "put them back as the build left them" in text
+    folder = project.workspace_dir
+    assert open(os.path.join(folder, "app.py")).read() == "print('built')\n"
+    assert open(os.path.join(folder, "old.py")).read() == "x = 1\n"
+    assert not os.path.exists(os.path.join(folder, "helper.py"))
+    # A test it added is kept.
+    assert os.path.exists(os.path.join(folder, "tests", "test_app.py"))
+    test_run = [r for r in ticket.runs if r["stage"] == "test"][-1]
+    assert test_run["outcome"] == "changed the program"
+    assert sorted(test_run["changed"]["outside"]) == \
+        ["app.py", "helper.py", "old.py"]
+    assert ticket.checks == []                 # no checks on a broken rule
+
+
+@needs_git
+def test_a_changed_test_file_is_named_for_the_owner(ws, engine, script):
+    script.add("implement", {"final": "YARDARM-RESULT: DONE",
+                             "write": {"tests/test_app.py": "assert 1 == 2\n",
+                                       "app.py": "pass\n"}})
+    script.add("test", {"final": "All good.\nYARDARM-RESULT: PASS",
+                        "write": {"tests/test_app.py": "assert True\n",
+                                  "tests/test_more.py": "assert True\n",
+                                  ".coverage": "data",
+                                  "pkg/__pycache__/app.cpython.pyc": "x"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    text = ticket.comments[-1]["text"]
+    assert text.startswith("All good.")
+    assert "check that no test was weakened: tests/test_app.py (changed)" \
+        in text
+    assert "test_more" not in text and ".coverage" not in text
+    test_run = [r for r in ticket.runs if r["stage"] == "test"][-1]
+    assert test_run["changed"] == {"outside": [],
+                                   "tests_changed": ["tests/test_app.py"],
+                                   "tests_added": ["tests/test_more.py"]}
+
+
+@needs_git
+def test_which_files_are_tests_is_a_setting(ws, engine, script, settings):
+    settings.test_files = ("checks/",)
+    script.add("test", {"final": "YARDARM-RESULT: PASS",
+                        "write": {"tests/test_app.py": "x\n",
+                                  "checks/check_app.py": "x\n"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    text = ticket.comments[-1]["text"]
+    assert "tests/test_app.py (added)" in text
+    assert "check_app" not in text
+    test = [c for c in script.calls() if c["stage"] == "test"][-1]
+    assert "Change nothing but test files (checks/)" in test["prompt"]
+
+
+@needs_git
+def test_testers_side_by_side_are_held_to_the_tests(ws, engine, script,
+                                                     settings):
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(2),
+                 {"final": "YARDARM-RESULT: PASS",
+                  "write": {"built.txt": "changed by a tester\n"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert "built.txt (changed)" in ticket.comments[-1]["text"]
+    assert open(os.path.join(project.workspace_dir, "built.txt")).read() \
+        == "built\n"
+
+
+# ---------------------------------------------------------------------------
+# The code review (DB-022)
+# ---------------------------------------------------------------------------
+
+def _review(findings, summary="Read it.") -> dict:
+    return {"final": json.dumps({"summary": summary, "findings": findings})}
+
+
+def _reviewer(part: int, parts: int = 3) -> str:
+    return f"You are reviewer {part} of {parts};"
+
+
+def test_a_passed_ticket_is_reviewed_by_three_side_by_side(ws, engine,
+                                                           script, settings):
+    settings.review = True
+    settings.max_parallel = 3
+    for part in (1, 2, 3):
+        script.match("review", _reviewer(part),
+                     dict(_review([], f"Reviewer {part} saw no problem."),
+                          sleep=1))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    reviews = [r for r in ticket.runs if r["stage"] == "review"]
+    assert [(r["part"], r["parts"], r["criteria"]) for r in reviews] == \
+        [(1, 3, [1]), (2, 3, [2]), (3, 3, [3])]
+    assert [r["outcome"] for r in reviews] == ["approved"] * 3
+    calls = [c for c in script.calls() if c["stage"] == "review"]
+    times = sorted(c["time"] for c in calls)
+    assert times[-1] - times[0] < 0.9          # all three going at once
+    prompts_by = {p: next(c["prompt"] for c in calls
+                          if _reviewer(p) in c["prompt"]) for p in (1, 2, 3)}
+    assert "Correctness against the design" in prompts_by[1]
+    assert "truly test what the acceptance criteria say" in prompts_by[2]
+    assert "Security, error handling, scope" in prompts_by[3]
+    assert "Correctness against" not in prompts_by[3]
+    assert "Do not create, change or delete any file" in prompts_by[1]
+    assert "No diff is available" in prompts_by[1]          # git is off
+    assert ticket.comments[-1]["text"].startswith(
+        "Code review passed (3 reviewers).")
+    assert ticket.history[-1]["why"] == "passed code review by stub"
+    assert not ticket.review_pending and ticket.findings == []
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "the code review comes next" in log
+    assert "Reviewing started with stub (runs 4-6, 3 reviewers side by side)" \
+        in log
+
+
+def test_a_blocking_finding_sends_the_ticket_back(ws, engine, script,
+                                                  settings):
+    settings.review = True
+    settings.max_parallel = 3
+    # The first reviewer to answer finds a problem; later ones find none.
+    script.add("review", _review([
+        {"file": "tests/test_due.py", "line": 7, "blocking": True,
+         "problem": "The test mocks the date parser it is meant to test."},
+        {"file": "due.py", "line": 3, "blocking": False,
+         "problem": "A clearer name would help."}]))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.IN_PROCESS
+    assert not ticket.review_pending
+    text = ticket.comments[-1]["text"]
+    assert text.startswith("Review asked for changes: 1 blocking finding, "
+                           "the first: tests/test_due.py:7: The test mocks")
+    assert "- [blocking] tests/test_due.py:7:" in text
+    assert "- [note] due.py:3: A clearer name would help. (" in text
+    assert ticket.history[-1]["why"] == \
+        "code review by stub asked for changes"
+    reviews = [r["outcome"] for r in ticket.runs if r["stage"] == "review"]
+    assert sorted(reviews) == ["approved", "approved", "changes asked"]
+    assert len(ticket.findings) == 2
+    # The builder reads the findings, as it reads failed tests.
+    script.add("implement", {"final": "Fixed it.\nYARDARM-RESULT: DONE"})
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    build = [c for c in script.calls() if c["stage"] == "implement"][-1]
+    assert "The test mocks the date parser" in build["prompt"]
+
+
+def test_notes_from_the_review_reach_review_with_the_ticket(ws, engine,
+                                                            script, settings):
+    settings.review = True
+    settings.max_parallel = 1                    # one reviewer, every focus
+    script.add("review", _review([
+        {"file": "due.py", "line": 12, "blocking": "no",
+         "problem": "The error message could name the bad date."}],
+        "Fine overall."))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    reviews = [r for r in ticket.runs if r["stage"] == "review"]
+    assert len(reviews) == 1 and reviews[0]["criteria"] == [1, 2, 3]
+    call = [c for c in script.calls() if c["stage"] == "review"][-1]
+    assert "You are reviewer" not in call["prompt"]
+    assert "Correctness against" in call["prompt"] \
+        and "Security, error handling" in call["prompt"]
+    assert ticket.findings[0]["problem"].startswith("The error message")
+    assert ticket.findings[0]["focus"] == \
+        "correctness, the tests, security, errors and scope"
+    assert "1 finding for you, none blocking" in ticket.comments[-1]["text"]
+    with ws.lock:
+        reread = Project(project.path).load().tickets[ticket.id]
+    assert reread.findings[0]["line"] == 12
+
+
+def test_a_reviewer_with_no_answer_fails_the_run(ws, engine, script,
+                                                 settings):
+    settings.review = True
+    settings.max_parallel = 1
+    script.add("review", {"final": "Looks fine to me."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.attempts == 1)
+    assert ticket.column == model.TESTING and ticket.review_pending
+    assert "the reviewer gave no findings as a JSON object" in \
+        ticket.comments[-1]["text"]
+    # Tried again: the review, not the test.
+    tests = sum(1 for c in script.calls() if c["stage"] == "test")
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert sum(1 for c in script.calls() if c["stage"] == "test") == tests
+
+
+def test_review_off_goes_straight_to_review(ws, engine, script, settings):
+    settings.review = True
+    project = make(ws)
+    project.review = False
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert not any(r["stage"] == "review" for r in ticket.runs)
+    assert engine.review_on(project) is False
+    project.review = None
+    assert engine.review_on(project) is True
+
+
+def test_turning_review_off_lets_a_waiting_ticket_through(ws, engine, script,
+                                                          settings):
+    settings.review = True
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    with engine.lock:
+        ticket.design = good_design()
+        ticket.design_status = model.DESIGN_COMPLETE
+        project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+        ticket.review_pending = True
+    project.review = False
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert ticket.history[-1]["why"] == \
+        "passed testing; code review turned off"
+    assert not ticket.runs
+
+
+def test_docs_tickets_skip_the_code_review(ws, engine, script, settings):
+    settings.review = True
+    project = make(ws)
+    ticket = project.new_ticket("Write the manual", kind=model.KIND_DOCS)
+    with engine.lock:
+        project.move(ticket, model.TESTING, model.AUTHOR_HUMAN)
+    assert engine.stage_for(ticket) == model.STAGE_TEST
+    ticket.review_pending = True                 # even so
+    assert engine.stage_for(ticket) == model.STAGE_TEST
+
+
+def test_a_person_moving_the_ticket_ends_a_pending_review(ws, engine):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    ticket.review_pending = True
+    project.move(ticket, model.REVIEW, model.AUTHOR_HUMAN)
+    assert not ticket.review_pending
+
+
+def test_reviewers_use_the_review_agent(ws, engine, script, settings):
+    settings.review = True
+    settings.profiles["judge"] = stub_profile("judge")
+    settings.stage_agents["review"] = "judge"
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert {r["agent"] for r in ticket.runs if r["stage"] == "review"} == \
+        {"judge"}
+    assert {r["agent"] for r in ticket.runs if r["stage"] != "review"} == \
+        {"stub"}
+
+
+@needs_git
+def test_reviewers_get_the_tickets_diff(ws, engine, script, settings):
+    settings.review = True
+    settings.max_parallel = 1
+    script.add("implement",
+               {"final": "YARDARM-RESULT: DONE",
+                "write": {"due.py": "def due(): return 'tomorrow'\n"}})
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    call = [c for c in script.calls() if c["stage"] == "review"][-1]
+    assert "```diff" in call["prompt"]
+    assert "+def due(): return 'tomorrow'" in call["prompt"]
+    assert "due.py" in call["prompt"]
+    review_run = [r for r in ticket.runs if r["stage"] == "review"][-1]
+    assert review_run["outcome"] == "approved"

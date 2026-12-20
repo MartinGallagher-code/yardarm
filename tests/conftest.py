@@ -32,6 +32,11 @@ def settings(tmp_path):
     out.profiles["stub"] = stub_profile()
     out.agent = "stub"
     out.git = False
+    # The code review (DB-022) is on by default; tests that are about it
+    # turn it on, so the rest keep to design, build and test.
+    out.review = False
+    # So are the questions before planning (DB-024).
+    out.questions = False
     return out
 
 

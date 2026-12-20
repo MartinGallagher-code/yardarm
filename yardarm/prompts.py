@@ -26,7 +26,10 @@ project's manual (:func:`docs_write_prompt`) and its test stage reviews it
 
 Build and test answers may carry a ``YARDARM-RUN:`` line too, and do
 whenever the project can be started: that is how yardarm knows how to run
-it without being told (:mod:`yardarm.launch`).
+it without being told (:mod:`yardarm.launch`).  They may carry a
+``YARDARM-CHECK:`` line as well: the command that runs the project's own
+checks (its tests, linter, type checker), which yardarm itself runs after a
+tester's PASS (:func:`parse_check`).
 
 The answer is read from the agent's *final message*.  The prompt itself is
 often echoed in an agent's output, so every reader here takes the **last**
@@ -37,9 +40,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import model
+from .guard import DEFAULT_TEST_FILES
 from .model import DESIGN_FIELDS, Ticket
 from .util import stamp
 
@@ -51,6 +55,8 @@ _RESULT = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RESULT:\s*\**\s*"
 RUN_MARK = "YARDARM-RUN:"
 _RUN = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RUN:\s*\**\s*"
                   r"(.*?)\s*$")
+CHECK_MARK = "YARDARM-CHECK:"
+_CHECK = re.compile(r"^\s*[*`>#-]*\s*YARDARM-CHECK:\s*\**\s*(.*?)\s*$")
 #: What a launch answer says when there is nothing to start.
 RUN_NONE = "NONE"
 _NOTHING = re.compile(r"(?i)^(none|n/a|nothing)\b|^-+$")
@@ -135,6 +141,22 @@ def _others(project_tickets: List[Ticket], skip: str = "") -> str:
     return "\n".join(rows[:80]) if rows else "(none)"
 
 
+def _conventions(text: str) -> str:
+    """The project's conventions file, AGENTS.md, as it stands."""
+    if not text.strip():
+        return ""
+    return ("# The project's conventions (AGENTS.md)\nHow this project is "
+            "built, run, tested and laid out. Keep to it.\n\n"
+            + text.strip())
+
+
+def _keep_conventions() -> str:
+    return ("- If your ticket settles one of the points in AGENTS.md (how to "
+            "run the tests, a library chosen, where something lives), "
+            "update that section of AGENTS.md, briefly. Leave CLAUDE.md as "
+            "it is.\n")
+
+
 def _how_to_run() -> str:
     return ("# How a person runs it\nIf the project can be started or tried "
             "by a person as it now stands -- a program, a server, a web page, "
@@ -145,6 +167,24 @@ def _how_to_run() -> str:
             "For a library with nothing to start, give the command that runs "
             "its demo, or its tests. Leave the line out if nothing can run "
             "yet.")
+
+
+def _how_to_check(command: str = "") -> str:
+    """Ask for the project's own checks; or say which yardarm will run."""
+    if command:
+        return ("# The project's checks\nOnce the tester passes this ticket, "
+                f"yardarm itself runs the project's checks:\n    {command}\n"
+                "from the project's directory, and the ticket goes back to be "
+                "built if they fail. Run them yourself before you finish.")
+    return ("# The project's checks\nIf the project has tests, a linter or a "
+            "type checker, also put one line of its own in your final "
+            "message, before the result line:\n"
+            f"{CHECK_MARK} <one shell command, run from the project's "
+            "directory, that runs them all and exits non-zero if any fails>\n"
+            "yardarm runs it itself after every tester's PASS, so it must "
+            "need no person and finish in minutes (for Python, say, "
+            "`.venv/bin/python -m pytest -q && .venv/bin/ruff check .`). "
+            "Leave the line out if there is nothing to check yet.")
 
 
 def _dependencies() -> str:
@@ -193,7 +233,8 @@ def _join(*parts: str) -> str:
 # ---------------------------------------------------------------------------
 
 def design_prompt(name: str, requirements: str, ticket: Ticket,
-                  others: List[Ticket]) -> str:
+                  others: List[Ticket],
+                  conventions: str = "") -> str:
     """Ask for the ticket's design document as one JSON object.
 
     A design that came back short before is included as the draft to build
@@ -229,6 +270,7 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         "directory (it may still be empty); read whatever helps. Do not "
         "create, change or delete any file.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# The ticket\n" + _ticket_header(ticket),
@@ -263,13 +305,16 @@ def _sharing(own_branch: bool) -> str:
 
 
 def implement_prompt(name: str, requirements: str, ticket: Ticket,
-                     others: List[Ticket], own_branch: bool = False) -> str:
+                     others: List[Ticket], own_branch: bool = False,
+                     check: str = "",
+                     conventions: str = "") -> str:
     return _join(
         f"You are a software engineer working on the project \"{name}\". "
         "Its code is in the current directory; you may create and change "
         "files there. Your job is to implement one ticket, as its design "
         "document describes, toward the project's requirements.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
@@ -282,9 +327,11 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "- Write the tests the test plan calls for, and run them.\n"
         "- If the discussion reports failed tests or review feedback, fix "
         "exactly that.\n"
+        + (_keep_conventions() if conventions.strip() else "")
         + _sharing(own_branch),
         _dependencies(),
         _how_to_run(),
+        _how_to_check(check),
         "# Your answer\nSummarise what you changed and how you checked it, "
         "and anything the project needs that you could not install. "
         "Then end your final message with one line of its own, exactly:\n"
@@ -295,29 +342,102 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: One tester's share of a fanned-out test: (its number, how many testers,
+#: the numbers of the acceptance criteria it checks, counting from 1).
+Share = Tuple[int, int, List[int]]
+
+
+def criteria_label(numbers: List[int]) -> str:
+    """``criteria 3-5`` or ``criterion 2``: which criteria a share holds."""
+    if not numbers:
+        return "no criteria"
+    if len(numbers) == 1:
+        return f"criterion {numbers[0]}"
+    if numbers == list(range(numbers[0], numbers[-1] + 1)):
+        return f"criteria {numbers[0]}-{numbers[-1]}"
+    return "criteria " + ", ".join(str(n) for n in numbers)
+
+
+def _share(ticket: Ticket, share: Share) -> str:
+    part, parts, numbers = share
+    items = model.as_items(ticket.design.get("acceptance_criteria"))
+    listed = "\n".join(f"{n}. {items[n - 1]}" for n in numbers
+                       if 0 < n <= len(items))
+    return (f"# Your share\nYou are tester {part} of {parts}, working at the "
+            "same time as the others. The acceptance criteria are shared out "
+            "among you: check only these, numbered as in the design "
+            "document's list. The other testers check the rest.\n" + listed)
+
+
+def _test_files_only(test_files: Sequence[str]) -> str:
+    return ("- Change nothing but test files ("
+            + ", ".join(test_files) + "). yardarm undoes a tester's change to "
+            "any other file, and the ticket fails; a change to a test that "
+            "was already there is shown to the project owner.\n")
+
+
 def test_prompt(name: str, requirements: str, ticket: Ticket,
-                others: List[Ticket]) -> str:
+                others: List[Ticket], share: Optional[Share] = None,
+                check: str = "",
+                test_files: Sequence[str] = DEFAULT_TEST_FILES,
+                conventions: str = "") -> str:
+    """Ask for the ticket to be tested: every acceptance criterion, or with
+    ``share`` only this tester's part of them, others testing beside it."""
+    if share is None:
+        todo = ("# What to do\n"
+                "- Run the project's tests. Write the tests the test plan "
+                "calls for if they are missing, and run them.\n"
+                "- Check every acceptance criterion, one by one, with "
+                "evidence.\n"
+                "- If a library the project needs is not installed, install "
+                "it inside the project's directory (for Python, into .venv) "
+                "and run the program with it.\n"
+                "- You may add or fix tests. Do not implement missing "
+                "behaviour yourself: report it, so the ticket goes back to be "
+                "built.\n" + _test_files_only(test_files).rstrip("\n"))
+        answer = "List each acceptance criterion"
+    else:
+        part = share[0]
+        suite = ("- Run the project's whole test suite, and write the tests "
+                 "the test plan calls for if they are missing.\n"
+                 if part == 1 else
+                 "- Run the tests your criteria need; tester 1 runs the "
+                 "project's whole suite.\n")
+        todo = ("# What to do\n" + suite +
+                "- Check each of your acceptance criteria, one by one, with "
+                "evidence.\n"
+                "- If a library the project needs is not installed, install "
+                "it inside the project's directory (for Python, into .venv) "
+                "and run the program with it. Another tester may be "
+                "installing at the same moment: if the install collides, wait "
+                "and try again.\n"
+                "- You may add or fix tests. Do not implement missing "
+                "behaviour yourself: report it, so the ticket goes back to be "
+                "built.\n" + _test_files_only(test_files) +
+                "- The other testers work in this directory at the same time. "
+                "Do not change or delete the files the build made, or a test "
+                "another tester may be running. Put any test you add in a new "
+                f"file of your own whose name ends in _part{part} "
+                f"(tests/test_{ticket.id.lower().replace('-', '_')}"
+                f"_part{part}.py, say), and anything else you create in a "
+                "temporary directory.")
+        answer = "List each of your acceptance criteria"
     return _join(
         f"You are the tester for the project \"{name}\". Its code is in the "
         "current directory. Ticket " + ticket.id + " has been implemented; "
         "your job is to check that it is complete and correct.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         "## Design document\n" + render_design(ticket.design),
         _notes(ticket),
         _discussion(ticket),
-        "# What to do\n"
-        "- Run the project's tests. Write the tests the test plan calls for "
-        "if they are missing, and run them.\n"
-        "- Check every acceptance criterion, one by one, with evidence.\n"
-        "- If a library the project needs is not installed, install it "
-        "inside the project's directory (for Python, into .venv) and run "
-        "the program with it.\n"
-        "- You may add or fix tests. Do not implement missing behaviour "
-        "yourself: report it, so the ticket goes back to be built.",
+        _share(ticket, share) if share is not None else "",
+        todo,
         _evidence(),
         _how_to_run(),
-        "# Your answer\nList each acceptance criterion with PASS or FAIL and "
+        _how_to_check(check),
+        f"# Your answer\n{answer} with PASS or FAIL and "
         "the evidence: for one about what the program does, the command you "
         "ran and what you saw. Then end your final message with one line of "
         "its own, exactly:\n"
@@ -327,16 +447,98 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: What each reviewer looks for, in order; a reviewer is given one or more.
+REVIEW_FOCUSES = (
+    ("correctness",
+     "Correctness against the design and the acceptance criteria: does the "
+     "change do what the design says, and meet every criterion? Look for "
+     "wrong logic, cases left out, edge cases that break, and criteria the "
+     "code does not meet."),
+    ("the tests",
+     "Whether the tests truly test what the acceptance criteria say: a test "
+     "that mocks the very thing it is meant to test, an assertion that cannot "
+     "fail, a test that passes whatever the code does, and a criterion with "
+     "no test at all."),
+    ("security, errors and scope",
+     "Security, error handling, scope and maintainability: input that is "
+     "trusted when it should not be, secrets in the code, injection; errors "
+     "swallowed or reported unclearly; changes beyond what the ticket asked "
+     "for; dead code; code that will be hard to change."),
+)
+#: The most of a diff a review prompt carries.
+MAX_DIFF = 60_000
+
+
+def focus_names(numbers: List[int]) -> str:
+    """``correctness`` or ``the tests, security, errors and scope``."""
+    return ", ".join(REVIEW_FOCUSES[n - 1][0] for n in numbers
+                     if 0 < n <= len(REVIEW_FOCUSES))
+
+
+def review_prompt(name: str, requirements: str, ticket: Ticket,
+                  others: List[Ticket], diff: str,
+                  share: Optional[Share] = None,
+                  conventions: str = "") -> str:
+    """Ask for the ticket's diff to be reviewed, for the focuses in
+    ``share`` (all of them when None)."""
+    part, parts, numbers = share if share is not None else \
+        (1, 1, list(range(1, len(REVIEW_FOCUSES) + 1)))
+    focuses = "\n".join(f"- {REVIEW_FOCUSES[n - 1][1]}" for n in numbers
+                        if 0 < n <= len(REVIEW_FOCUSES))
+    together = (f"You are reviewer {part} of {parts}; the others look at the "
+                f"rest, so keep to your focus." if parts > 1 else "")
+    if not diff.strip():
+        change = ("# The change\nNo diff is available (the project does not "
+                  "keep its tickets on git branches). Read the code in the "
+                  "current directory: it is the ticket's work.")
+    else:
+        cut = len(diff) > MAX_DIFF
+        change = ("# The change\nThe ticket's changes, against the workspace "
+                  "it branched from"
+                  + (f" (the first {MAX_DIFF} characters: read the rest in "
+                     f"the files)" if cut else "") + ":\n\n```diff\n"
+                  + diff[:MAX_DIFF] + "\n```")
+    return _join(
+        f"You are reviewing code for the project \"{name}\". Ticket "
+        f"{ticket.id} has been built and has passed its tests; your job is to "
+        "review its change before the project owner sees it. The code is in "
+        "the current directory. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# The ticket\n" + _ticket_header(ticket),
+        "## Design document\n" + render_design(ticket.design),
+        _notes(ticket),
+        _discussion(ticket),
+        change,
+        "# What to look for\n" + focuses + ("\n" + together if together
+                                            else ""),
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing after it:\n"
+        '{"summary": "a few sentences on the change", "findings": '
+        '[{"file": "path/in/the/project.py", "line": 12, "problem": "what is '
+        'wrong, and what would fix it", "blocking": true}]}\n'
+        "Mark a finding blocking only if the ticket must not be accepted "
+        "until it is fixed: a bug, a criterion not met, a test that does not "
+        "test, a security hole. Style and small improvements are not "
+        "blocking. No findings is a fine answer: \"findings\": [].",
+    )
+
+
 def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
-                limit: int = 15) -> str:
+                limit: int = 15,
+                conventions: str = "") -> str:
     return _join(
         f"You are planning the work on the software project \"{name}\". "
         "Read its requirements, and the code in the current directory if "
         "there is any. Do not create, change or delete any file.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# Tickets that already exist (do not repeat these)\n"
         + _others(tickets),
         "# What to do\n"
+        "Where the requirements have a Decisions section, it holds the "
+        "owner's answers to questions asked about them: each settles what "
+        "it answers.\n\n"
         f"Propose the tickets, at most {limit}, that would take the project "
         "from where it is to meeting every requirement not already covered "
         "by an existing ticket. Each ticket is one coherent piece of work "
@@ -356,6 +558,63 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
         '{"tickets": [{"title": "...", "description": "...", '
         '"priority": "normal", "depends_on": []}]}',
     )
+
+
+#: The most questions a questions run may ask before planning.
+MAX_QUESTIONS = 10
+
+
+def questions_prompt(name: str, requirements: str, tickets: List[Ticket],
+                     limit: int = MAX_QUESTIONS,
+                     conventions: str = "") -> str:
+    """Before planning: ask the owner what the requirements leave open."""
+    return _join(
+        f"You are about to plan the work on the software project \"{name}\". "
+        "Before any ticket is written, read its requirements, and the code "
+        "in the current directory if there is any, and find what they leave "
+        "open. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# Tickets that already exist\n" + _others(tickets),
+        "# What to do\n"
+        f"Ask the owner at most {limit} questions: only those whose answers "
+        "would change what gets built -- a gap (something the project "
+        "plainly needs that the requirements do not settle), an ambiguity "
+        "(words that could mean two different programs), or a "
+        "contradiction (two requirements that cannot both hold). Ask the "
+        "most important first. Each question is one sentence the owner can "
+        "answer in a line, and says why it matters: what would be built "
+        "differently depending on the answer.\n\n"
+        "Do not ask what the requirements or the code already answer, what "
+        "the Decisions section (if there is one) settles, matters of taste "
+        "a developer can choose well, or anything for its own sake. If "
+        "nothing is worth asking, ask nothing: an empty list is a good "
+        "answer.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing before or after it:\n"
+        '{"questions": [{"question": "...", "why": "..."}]}',
+    )
+
+
+def parse_questions(text: str, limit: int = MAX_QUESTIONS
+                    ) -> Optional[List[Dict[str, str]]]:
+    """The questions from a questions answer, at most ``limit``: [] when it
+    asks nothing, None when it holds no answer at all."""
+    obj = extract_json(text, ("questions",))
+    if obj is None or not isinstance(obj.get("questions"), list):
+        return None
+    out: List[Dict[str, str]] = []
+    for item in obj["questions"]:
+        if isinstance(item, str):
+            item = {"question": item}
+        if not isinstance(item, dict):
+            continue
+        question = " ".join(str(item.get("question") or "").split())
+        if not question:
+            continue
+        why = " ".join(str(item.get("why") or "").split())
+        out.append({"question": question[:500], "why": why[:500]})
+    return out[:limit]
 
 
 def launch_prompt(name: str, requirements: str) -> str:
@@ -428,6 +687,11 @@ How it is written:
 - Plain, exact prose for a capable reader. Every command shown is one the
   program really accepts; every output shown is what it really prints (run
   it when you can). Never invent a flag or a behaviour: read the code.
+- yardarm checks this itself. Every flag in a `bash`, `sh` or `console`
+  block that runs the program must be one its `--help` lists. Mark a shell
+  block `{.run}` (```` ```bash {.run} ````) when the block right after it
+  shows exactly what it prints: yardarm runs it in the project's directory
+  and compares. Use it for the output a reader will check theirs against.
 - No placeholders: no TODO, TBD or "coming soon". Leave a thing out rather
   than promise it."""
 
@@ -480,7 +744,8 @@ def _manual_problems(problems: List[str]) -> str:
 
 def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
                       others: List[Ticket], problems: List[str],
-                      own_branch: bool = False, cover: str = "") -> str:
+                      own_branch: bool = False, cover: str = "",
+                      conventions: str = "") -> str:
     return _join(
         f"You are the technical author of the manual for the software "
         f"project \"{name}\". Its code is in the current directory and its "
@@ -488,6 +753,7 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         "in step with the program, as the ticket says. Read the code first; "
         "the manual describes what the code does, not what anyone hopes.",
         "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
         "# How the manual is laid out and written\n" + MANUAL_RULES,
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
@@ -514,9 +780,235 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+#: The most chapters a whole manual's outline may have.
+MAX_CHAPTERS = 40
+_PART_FILE = re.compile(r"^parts/[\w.-]+\.md$")
+_CHAPTER_FILE = re.compile(r"^chapters/[\w.-]+\.md$")
+
+
+def outline_text(outline: Dict[str, Any], mark: str = "") -> str:
+    """A manual's outline as the writers read it; ``mark`` is the file of
+    the chapter the reader writes."""
+    lines = []
+    if outline.get("story"):
+        lines += ["The Guide's worked story: " + str(outline["story"]), ""]
+    number = 0
+    for part in outline.get("parts") or []:
+        lines.append(f"Part: {part.get('title', '')} ({part.get('file', '')})")
+        for chapter in part.get("chapters") or []:
+            number += 1
+            you = "   <- yours" if chapter.get("file") == mark else ""
+            lines.append(f"  {number}. {chapter.get('file')}: "
+                         f"{chapter.get('title')} {{#{chapter.get('id')}}} -- "
+                         f"{chapter.get('covers', '')}{you}")
+    return "\n".join(lines)
+
+
+def outline_prompt(name: str, requirements: str, ticket: Ticket,
+                   others: List[Ticket], problems: List[str],
+                   conventions: str = "") -> str:
+    """The first of a whole manual's steps: its plan, chapter by chapter."""
+    return _join(
+        f"You are the editor planning the manual for the software project "
+        f"\"{name}\". Its code is in the current directory and its manual, "
+        "as far as it goes, in `manual/`. Before anyone writes, plan the "
+        "whole book: each chapter will be written by a writer of its own, "
+        "side by side with the others, from your plan alone, so it must say "
+        "exactly what each chapter covers. Read the code first, then any "
+        "chapters there are. Do not create, change or delete any file.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The manual's check, as it stands\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Lay out the parts (usually Getting Started, Guide and Reference) "
+        "and, in reading order, their chapters: every chapter the book "
+        "needs, and the chapters there are now that it should keep (with "
+        "their files). The preface stays as front matter: leave it out.\n"
+        "- For each chapter give its file (`chapters/NN-name.md`, numbered "
+        "in reading order), its title, its id (unique, lower case, "
+        "hyphens) and what it covers: the commands, options, settings, "
+        "files and behaviour it describes, in a few sentences, so that no "
+        "two chapters cover the same thing and nothing is left out.\n"
+        "- Give the Guide's worked story: the one example a reader follows "
+        "from chapter to chapter, with the names and data it uses, so every "
+        "writer tells the same story.\n"
+        f"- At most {MAX_CHAPTERS} chapters; a glossary last.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing before or after it:\n"
+        '{"story": "...", "parts": [{"title": "Getting Started", '
+        '"file": "parts/1-getting-started.md", "chapters": [{"file": '
+        '"chapters/01-first-steps.md", "title": "First Steps", "id": '
+        '"first-steps", "covers": "..."}]}]}',
+    )
+
+
+def parse_outline(text: str) -> Optional[Dict[str, Any]]:
+    """A whole manual's outline from the editor's answer, cleaned up; None
+    when it holds no chapter."""
+    obj = extract_json(text, ("parts",))
+    if obj is None or not isinstance(obj.get("parts"), list):
+        return None
+    parts: List[Dict[str, Any]] = []
+    seen: set = set()
+    count = 0
+    for number, part in enumerate(obj["parts"], 1):
+        if not isinstance(part, dict):
+            continue
+        title = " ".join(str(part.get("title") or "").split())
+        file = str(part.get("file") or "").strip()
+        if not _PART_FILE.match(file):
+            file = f"parts/{number}-{_slug(title) or 'part'}.md"
+        chapters = []
+        for item in part.get("chapters") or []:
+            if not isinstance(item, dict) or count >= MAX_CHAPTERS:
+                continue
+            path = str(item.get("file") or "").strip()
+            heading = " ".join(str(item.get("title") or "").split())
+            if not _CHAPTER_FILE.match(path) or path in seen or not heading \
+                    or path.endswith("00-preface.md"):
+                continue
+            ident = _slug(str(item.get("id") or "")) or _slug(heading)
+            seen.add(path)
+            count += 1
+            chapters.append({"file": path, "title": heading, "id": ident,
+                             "covers": " ".join(str(item.get("covers")
+                                                    or "").split())})
+        if chapters:
+            parts.append({"title": title or "Part", "file": file,
+                          "chapters": chapters})
+    if not parts:
+        return None
+    return {"story": " ".join(str(obj.get("story") or "").split()),
+            "parts": parts}
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def chapter_prompt(name: str, requirements: str, ticket: Ticket,
+                   outline: Dict[str, Any], chapter: Dict[str, str],
+                   own_branch: bool = False, conventions: str = "") -> str:
+    """One writer of a whole manual: one chapter, from the outline."""
+    return _join(
+        f"You are one of several technical authors writing the manual for "
+        f"the software project \"{name}\" at the same time. Its code is in "
+        "the current directory and its manual in `manual/`. You write one "
+        f"chapter: `manual/{chapter['file']}`, \"{chapter['title']}\". The "
+        "others write the rest, from the same outline. Read the code your "
+        "chapter describes first: the manual says what the code does.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# The ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        "# The book's outline\n" + outline_text(outline, chapter["file"]),
+        "# What to do\n"
+        f"- Write `manual/{chapter['file']}`, whole: its first line is "
+        f"`# {chapter['title']} {{#{chapter['id']}}}`. It covers: "
+        f"{chapter.get('covers') or 'what its title says'}. If the file is "
+        "there already, bring it in step with the program rather than "
+        "starting over.\n"
+        "- Change no other file: not `book.json`, the parts, the other "
+        "chapters or the program. yardarm lists the chapters in book.json, "
+        "and an editor makes the book one after every chapter is written.\n"
+        "- Keep to the outline: what other chapters cover, link to "
+        "(`[their title](#their-id)`) rather than repeat; in the Guide, tell "
+        "the worked story with its own names and data.\n"
+        "- Index marks for everything a reader would look up in your "
+        "chapter.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSay briefly what the chapter covers. Then end your "
+        "final message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot write it without a decision from the project "
+        "owner:\n"
+        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+    )
+
+
+def edit_prompt(name: str, requirements: str, ticket: Ticket,
+                others: List[Ticket], problems: List[str],
+                outline: Dict[str, Any], own_branch: bool = False,
+                conventions: str = "") -> str:
+    """The last of a whole manual's steps: one editor over every chapter."""
+    return _join(
+        f"You are the editor of the manual for the software project "
+        f"\"{name}\". Its code is in the current directory and its manual in "
+        "`manual/`. Every chapter has just been written, each by a writer "
+        "of its own working from the outline below. Make it one book.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The book's outline\n" + outline_text(outline),
+        "# The manual's check\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Read the whole book, in order, against the code.\n"
+        "- The worked story: the same example, names and data from chapter "
+        "to chapter, each chapter carrying on where the last left off.\n"
+        "- Terms: one word for one thing throughout, as the glossary has "
+        "it, and every term a reader meets in the glossary.\n"
+        "- Cross-links: where a chapter mentions what another covers, a "
+        "link to it, and every link landing on a heading that exists.\n"
+        "- Index marks: the same term spelled the same way in every "
+        "chapter, subentries where a term has many places.\n"
+        "- Cut what two chapters both say, fill what the outline promised "
+        "and a chapter left out, and fix every problem the check lists.\n"
+        "- The preface, and book.json's subtitle, blurb, cover lines and "
+        "software facts, true to the book and the program.\n"
+        "- If the discussion reports review feedback or failed checks, fix "
+        "exactly that.\n"
+        "- Change only the manual: files under `manual/`.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSummarise what you changed. Then end your final "
+        "message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot finish without a decision from the project "
+        "owner:\n"
+        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+    )
+
+
+def _checklist(ticket: Ticket) -> str:
+    """A follow-up docs ticket's checklist: the merged tickets' acceptance
+    criteria, each ticket's under its own heading."""
+    blocks = []
+    for entry in ticket.checklist:
+        criteria = entry.get("criteria") or []
+        if not criteria:
+            continue
+        blocks.append(f"## {entry.get('ticket', '?')}: "
+                      f"{entry.get('title', '')}\n"
+                      + "\n".join(f"- [ ] {entry.get('ticket', '?')} "
+                                   f"criterion {n}: {c}"
+                                   for n, c in enumerate(criteria, 1)))
+    if not blocks:
+        return ""
+    return ("# Your checklist: the merged tickets' acceptance criteria\n"
+            "Each is behaviour the program now has. For every criterion a "
+            "user can see -- a command, an option, a setting, an output, a "
+            "message, a file -- find where the manual covers it: in the "
+            "guide, where a user meets it; in the reference, where it is "
+            "listed; and in the index. A criterion no user can see (how the "
+            "code is built inside) needs nothing.\n\n"
+            + "\n\n".join(blocks))
+
+
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
                        others: List[Ticket], problems: List[str],
-                       cover: str = "") -> str:
+                       cover: str = "",
+                       conventions: str = "") -> str:
     return _join(
         f"You are the reviewer of the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual "
@@ -524,6 +1016,7 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         "to check that the manual is now true to the program and complete "
         "for what the ticket covers.",
         "# How the manual is laid out and written\n" + MANUAL_RULES,
+        _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         ("# The cover\n" + cover + "\n\nFor this ticket, check that "
          "cover.latex keeps the shared cover's contract and geometry, that "
@@ -532,13 +1025,20 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         if cover else "",
         _notes(ticket),
         _discussion(ticket),
+        _checklist(ticket),
         "# The manual's check\n" + _manual_problems(problems),
         "# What to do\n"
         "- Check every command, option, setting and output the changed "
         "chapters show against the code; run them where you can.\n"
         "- Check that what the ticket covers is in the guide, the reference "
         "and the index.\n"
-        "- Any problem the manual's check lists is a FAIL.\n"
+        + ("- Go through the checklist one criterion at a time. Any "
+           "criterion a user can see that is missing from the guide, the "
+           "reference or the index is a FAIL: name each one and where it "
+           "is missing (\"TA-003 criterion 2: not in the reference or the "
+           "index\").\n" if any(e.get("criteria") for e in ticket.checklist)
+           else "")
+        + "- Any problem the manual's check lists is a FAIL.\n"
         "- Do not rewrite the manual yourself: report what is wrong, so the "
         "ticket goes back to be fixed.",
         "# Your answer\nList what you checked and what you found. Then end "
@@ -599,10 +1099,21 @@ def parse_run(text: str) -> Tuple[str, Optional[str]]:
     The command is None when there is no such line, and "" when the line
     says there is nothing to run.  Backticks around the command go.
     """
+    return _take_marked(text, _RUN)
+
+
+def parse_check(text: str) -> Tuple[str, Optional[str]]:
+    """The ``YARDARM-CHECK:`` line of ``text``, taken out of it, read as
+    :func:`parse_run` reads a ``YARDARM-RUN:`` line."""
+    return _take_marked(text, _CHECK)
+
+
+def _take_marked(text: str, marker: "re.Pattern[str]"
+                 ) -> Tuple[str, Optional[str]]:
     kept: List[str] = []
     command: Optional[str] = None
     for line in text.split("\n"):
-        match = _RUN.match(line)
+        match = marker.match(line)
         if match is None:
             kept.append(line)
             continue
@@ -632,6 +1143,35 @@ def parse_result(text: str) -> Tuple[Optional[str], str, str]:
             summary = "\n".join(lines[:index]).strip()
             return verdict, detail, summary
     return None, "", text.strip()
+
+
+def parse_review(text: str) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    """A reviewer's answer: (findings, summary), or None when it gave no
+    JSON object with findings.  Each finding has file, line (or None),
+    problem and blocking; one with no problem is dropped."""
+    data = extract_json(text, ("findings",))
+    if data is None or not isinstance(data.get("findings"), list):
+        return None
+    findings: List[Dict[str, Any]] = []
+    for item in data["findings"]:
+        if not isinstance(item, dict):
+            continue
+        problem = str(item.get("problem") or item.get("description")
+                      or "").strip()
+        if not problem:
+            continue
+        try:
+            line: Optional[int] = int(item["line"]) \
+                if item.get("line") not in (None, "") else None
+        except (TypeError, ValueError):
+            line = None
+        blocking = item.get("blocking")
+        if isinstance(blocking, str):
+            blocking = blocking.strip().lower() in ("true", "yes", "blocking")
+        findings.append({"file": str(item.get("file") or "").strip(),
+                         "line": line, "problem": problem,
+                         "blocking": bool(blocking)})
+    return findings, str(data.get("summary") or "").strip()
 
 
 def extract_json(text: str, wanted: Tuple[str, ...] = ()) -> Optional[dict]:

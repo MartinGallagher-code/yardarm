@@ -20,7 +20,7 @@ from __future__ import annotations
 import curses
 import os
 import time
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from . import files, model, theme
 from .model import Ticket
@@ -34,6 +34,15 @@ if TYPE_CHECKING:                                     # pragma: no cover
 
 #: One run of text in a row of a document: (text, role).
 Seg = Tuple[str, str]
+def run_stage(run: Dict[str, Any]) -> str:
+    """A run's stage, with which tester it was of a fanned-out test:
+    ``test 2/3``."""
+    stage = str(run.get("stage", "?"))
+    if run.get("parts"):
+        stage += f" {run.get('part', '?')}/{run.get('parts')}"
+    return stage
+
+
 #: A row of a document: its runs, left to right.
 DocRow = List[Seg]
 
@@ -222,7 +231,15 @@ class ProjectsView(View):
         self._log_h = 1
 
     def projects(self, app: "App") -> List[Project]:
-        return app.ws.sorted_projects()
+        """The projects listed: every one with archived ones shown, else
+        those not archived."""
+        return [project for project in app.ws.sorted_projects()
+                if app.show_archived or not project.archived]
+
+    @staticmethod
+    def archived_count(app: "App") -> int:
+        return sum(1 for project in app.ws.projects.values()
+                   if project.archived)
 
     def current_project(self, app: "App") -> Optional[Project]:
         found = self.projects(app)
@@ -245,8 +262,14 @@ class ProjectsView(View):
         footer = ""
         if current is not None:
             footer = truncate(current.path, max(10, w - 10))
-        window(win, y, x, list_h, w, f"Projects ({len(projects)})",
-               self.focus == "list", footer)
+        hidden = self.archived_count(app)
+        title = f"Projects ({len(projects)})"
+        if hidden:
+            title = (f"Projects ({len(projects)}, {hidden} archived)"
+                     if app.show_archived else
+                     f"Projects ({len(projects)}; {hidden} archived, "
+                     f"H shows)")
+        window(win, y, x, list_h, w, title, self.focus == "list", footer)
         self._draw_list(app, win, projects, y + 1, x + 1, list_h - 2, w - 2)
         log_h = h - list_h
         if log_h >= 3:
@@ -277,9 +300,10 @@ class ProjectsView(View):
         body = h - 1
         self._list_h = body
         if not projects:
-            theme.paint(win, y + 2, x + 2,
-                        "No projects yet: F7 (or n) creates one."[: w - 4],
-                        "paneldim")
+            hidden = self.archived_count(app)
+            text = (f"Every project is archived ({hidden}): H shows them."
+                    if hidden else "No projects yet: F7 (or n) creates one.")
+            theme.paint(win, y + 2, x + 2, text[: w - 4], "paneldim")
             return
         self.index = max(0, min(self.index, len(projects) - 1))
         self.top = max(min(self.top, self.index), self.index - body + 1, 0)
@@ -293,9 +317,12 @@ class ProjectsView(View):
             label, state_role = state_label(project)
             base = "cursor" if selected else "panel"
             name = " " + project.name + (" (auto-approve)"
-                                         if project.auto_approve else "")
+                                         if project.auto_approve else "") \
+                + (" (archived)" if project.archived else "")
             segs: DocRow = [(ljust(name, name_w),
-                             "cursorbright" if selected else "panelbright"),
+                             "cursorbright" if selected else
+                             "paneldim" if project.archived else
+                             "panelbright"),
                             (ljust(" " + label, 10),
                              base if selected else state_role)]
             for column, _ in COUNT_COLUMNS:
@@ -355,6 +382,12 @@ class ProjectsView(View):
         if key in (10, 13, curses.KEY_ENTER):
             app.act("board")
             return True
+        if key == ord("a"):
+            app.act("archive")
+            return True
+        if key == ord("H"):
+            app.act("show_archived")
+            return True
         return False
 
     def keybar(self, app: "App") -> List[Tuple[str, str]]:
@@ -364,7 +397,9 @@ class ProjectsView(View):
 
     def hint(self, app: "App") -> str:
         return ("Enter board  n new  r requirements  s start  p pause  "
-                "x run  ! shell  R restart  P plan  Tab log  Esc menu")
+                "x run  ! shell  R restart  P plan  a archive  H "
+                + ("hide archived" if app.show_archived else "show archived")
+                + "  Tab log  Esc menu")
 
 
 # ---------------------------------------------------------------------------
@@ -372,8 +407,10 @@ class ProjectsView(View):
 # ---------------------------------------------------------------------------
 
 STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
-               model.STAGE_TEST: "test", model.STAGE_PLAN: "plan",
-               model.STAGE_LAUNCH: "start"}
+               model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
+               model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start",
+               model.STAGE_QUESTIONS: "ask", model.STAGE_OUTLINE: "outline",
+               model.STAGE_CHAPTER: "write", model.STAGE_EDIT: "edit"}
 
 
 class BoardView(View):
@@ -553,7 +590,7 @@ class BoardView(View):
         if task is not None and not task.discard:
             return (f"{model.STAGE_VERBS[task.stage].capitalize()} for "
                     f"{duration(now - task.started)} with {task.agent} "
-                    f"(run {task.number}).", "busy")
+                    f"({task.what()}).", "busy")
         if ticket.column == model.CANCELLED:
             return ("Cancelled: never worked on, nothing merged. m moves it "
                     "back.", "paneldim")
@@ -788,7 +825,7 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.line(("Now ", "label"),
                  (f"{model.STAGE_VERBS[task.stage]} for "
                   f"{duration(now - task.started)} with {task.agent} "
-                  f"(run {task.number}) -- o shows its output", "busy"))
+                  f"({task.what()}) -- o shows its output", "busy"))
     elif ticket.waiting:
         doc.line(("Now ", "label"),
                  (f"waiting in Blocked for "
@@ -808,6 +845,9 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.line(("Now ", "label"),
                  (f"waiting {duration(ticket.retry_after - now)} before "
                   f"trying again", "paused"))
+    elif ticket.review_pending and ticket.column == model.TESTING:
+        doc.line(("Now ", "label"),
+                 ("passed testing; the code review is next", "busy"))
 
     doc.heading("Description")
     doc.para(ticket.description or "(none)",
@@ -878,6 +918,66 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  f"{event.get('actor', '?')}{why}", "text", 2,
                  first=[(f"{stamp(event.get('time'))}  ", "logtime")])
 
+    if ticket.findings:
+        blocking = sum(1 for f in ticket.findings if f.get("blocking"))
+        doc.heading(f"Code review ({plural(len(ticket.findings), 'finding')}"
+                    + (f", {blocking} blocking" if blocking else
+                       ", none blocking") + ")")
+        for finding in ticket.findings:
+            where = str(finding.get("file") or "")
+            if where and finding.get("line"):
+                where += f":{finding['line']}"
+            doc.para(str(finding.get("problem", "")), "text", 4,
+                     first=[("  " + ("blocking " if finding.get("blocking")
+                                     else "note     "),
+                             "bad" if finding.get("blocking") else "label"),
+                            (f"{where}  " if where else "", "panelbright")])
+            if finding.get("focus"):
+                doc.para(f"({finding['focus']})", "textdim", 4)
+
+    if ticket.whole_manual:
+        chapters = model.outline_chapters(ticket.outline)
+        done = set(ticket.chapters_done)
+        doc.heading(f"Outline ({len(done & {c['file'] for c in chapters})} "
+                    f"of {plural(len(chapters), 'chapter')} written)"
+                    if chapters else "Outline")
+        if not chapters:
+            doc.para("Not outlined yet: the first step plans the book, then "
+                     "a writer for each chapter writes it and an editor "
+                     "makes it one book.", "textdim")
+        if ticket.outline.get("story"):
+            doc.para(f"Worked story: {ticket.outline['story']}", "text", 2)
+        for part in ticket.outline.get("parts") or []:
+            doc.para(str(part.get("title", "")), "subheading", 2)
+            for chapter in part.get("chapters") or []:
+                mark = theme.glyph("check") if chapter["file"] in done \
+                    else theme.glyph("dot")
+                doc.para(f"{chapter.get('title', '')}  ({chapter['file']})",
+                         "text", 6,
+                         first=[(f"    {mark} ", "good" if chapter["file"]
+                                 in done else "label")])
+
+    if not ticket.is_docs:
+        doc.heading(f"Checks ({len(ticket.checks)})")
+        if not ticket.checks:
+            doc.para(
+                (f"No checks were run yet. yardarm runs {project.checks} "
+                 f"itself once the tester passes the ticket.")
+                if project.checks else
+                ("No checks were run: the project has no check command. "
+                 "Project > Check command sets one, or an agent gives one "
+                 "on a YARDARM-CHECK: line."), "textdim")
+        for check in reversed(ticket.checks):
+            passed = check.get("outcome") == "passed"
+            code = check.get("exit")
+            doc.para(f"{check.get('command', '?')}  "
+                     f"{'exit ' + str(code) if code is not None else 'stopped'}"
+                     f"  {duration(float(check.get('seconds') or 0))}"
+                     f"  after {check.get('after', 'testing')}"
+                     + (f" ({check['runs']})" if check.get("runs") else ""),
+                     "good" if passed else "bad", 2,
+                     first=[(f"{stamp(check.get('time'))}  ", "logtime")])
+
     doc.heading(f"Runs ({len(ticket.runs)}; "
                 f"{usage_text(app.settings, ticket)})")
     if not ticket.runs:
@@ -889,12 +989,13 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         outcome = run.get("outcome", "?")
         role = {"running": "busy", "done": "good", "passed": "good",
                 "complete": "good"}.get(outcome, "textdim")
-        if outcome in ("failed", "failed tests", "blocked", "short",
+        if outcome in ("failed", "failed tests", "changed the program",
+                       "blocked", "short",
                        "could not start"):
             role = "bad"
         used = Usage.from_dict(run.get("usage"))
         doc.line((f"  #{run.get('n', '?'):<3}", "cardid"),
-                 (f"{run.get('stage', '?'):<10}", "panelbright"),
+                 (f"{run_stage(run):<10}", "panelbright"),
                  (f"{run.get('agent', ''):<8}", "label"),
                  (f"{stamp(started)}  {took:>7}  ", "textdim"),
                  (f"{tokens(used.tokens) if used.reported else '-':>6} tok  ",

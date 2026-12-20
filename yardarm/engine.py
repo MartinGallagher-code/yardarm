@@ -16,9 +16,13 @@ What a ticket needs depends on where it is:
   times, then the ticket is Blocked.
 * **Backlog**, designed -> moved to In Process and *implemented*.
 * **In Process** -> *implemented*.  DONE moves it to Testing; BLOCKED moves
-  it to Blocked; a failed run is retried after a pause.
-* **Testing** -> *tested*.  PASS moves it to Review (and commits the code);
-  FAIL sends it back to In Process with the failure as a comment.
+  it to Blocked; a failed run -- an answer with no result line among them --
+  is retried after a pause.
+* **Testing** -> *tested*, by one run or, with ``fan_out``, several side by
+  side, each checking its share of the acceptance criteria.  PASS (from
+  every tester) runs the project's own checks, if it has a check command;
+  then it moves to Review (and commits the code).  FAIL, or failing checks,
+  sends it back to In Process with the failure as a comment.
 
 With git on, a ticket is built and tested in a worktree of its own, on its
 own branch (see :mod:`yardarm.branches`); PASS commits that branch, and a
@@ -36,7 +40,9 @@ Review.  When a project has a manual, every code ticket merged into it
 leaves a docs ticket behind it to bring the manual up to date.
 A build or test answer that says how the project is started (a
 ``YARDARM-RUN:`` line) is kept on the project, whatever the verdict, and
-the owner can ask for a *launch* run that answers only that.
+the owner can ask for a *launch* run that answers only that.  The first one
+that says how its checks are run (``YARDARM-CHECK:``) is kept the same way,
+unless the owner has set a check command.
 
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
 saying why.  Moving a ticket to Done is a person's call, from Review --
@@ -57,9 +63,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import branches, manual, model, procs, prompts
+from . import (branches, guard, launch, manual, model, procs, prompts,
+               runcheck)
 from .agent import AgentRun, RunResult
-from .config import Settings
+from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
 from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
                     Workspace, git_commit)
@@ -70,6 +77,8 @@ from .util import plural, tokens
 TICK_SECONDS = 2.0
 #: How long the engine waits before trying an agent that could not start.
 MISSING_BACKOFF = 60.0
+#: How many of the last lines of failing checks go into the comment.
+CHECK_TAIL = 40
 #: How long quitting waits for stopped runs to end.
 SHUTDOWN_GRACE = 8.0
 #: How often the agents' processes are counted against max_processes while
@@ -78,10 +87,19 @@ PROCESS_CHECK_SECONDS = 1.0
 PROCESS_IDLE_SECONDS = 10.0
 #: The key a project's planning run is filed under.
 PLAN_KEY = "#plan"
+#: The key a project's questions run, before planning, is filed under.
+QUESTIONS_KEY = "#" + model.STAGE_QUESTIONS
 #: The key a project's motif-suggesting run is filed under.
 MOTIF_KEY = "#motif"
 #: The key a project's how-to-start-it run is filed under.
 LAUNCH_KEY = "#launch"
+#: A whole manual's steps run with the agent chosen for building.
+WRITES_AS_BUILD = {model.STAGE_OUTLINE: model.STAGE_IMPLEMENT,
+                   model.STAGE_CHAPTER: model.STAGE_IMPLEMENT,
+                   model.STAGE_EDIT: model.STAGE_IMPLEMENT}
+#: The stages that work on a ticket's files, in its worktree.
+WRITING_STAGES = (model.STAGE_IMPLEMENT, model.STAGE_TEST,
+                  model.STAGE_CHAPTER, model.STAGE_EDIT)
 #: The title of the docs ticket that collects merged work for the manual.
 FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
@@ -103,9 +121,91 @@ def _thread(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="yardarm-run", daemon=True).start()
 
 
+def share_out(count: int, parts: int) -> List[List[int]]:
+    """``count`` things numbered from 1 shared among ``parts`` runs, each a
+    run of neighbours, the shares as even as they can be."""
+    out: List[List[int]] = []
+    start = 1
+    for index in range(parts):
+        size = count // parts + (1 if index < count % parts else 0)
+        out.append(list(range(start, start + size)))
+        start += size
+    return out
+
+
+@dataclass
+class Part:
+    """One of a fanned-out stage's runs, going beside the others."""
+
+    number: int
+    run: AgentRun
+    share: prompts.Share
+    result: Optional[RunResult] = None
+    #: The stage it is part of: test, or review.
+    stage: str = model.STAGE_TEST
+
+    @property
+    def who(self) -> str:
+        part, parts, numbers = self.share
+        if self.stage == model.STAGE_CHAPTER:
+            return f"Writer {part} of {parts} (chapter {numbers[0]})"
+        if self.stage == model.STAGE_REVIEW:
+            return (f"Reviewer {part} of {parts} "
+                    f"({prompts.focus_names(numbers)})")
+        return f"Tester {part} of {parts} ({prompts.criteria_label(numbers)})"
+
+
+@dataclass
+class CheckRun:
+    """One run of the project's own checks, after the testers passed."""
+
+    command: str
+    result: RunResult
+    seconds: float
+    #: Its output, relative to the project's folder.
+    log: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok
+
+    def ended(self) -> str:
+        """How it ended, for a comment: ``exited 1 after 4s``."""
+        took = _seconds(self.seconds)
+        if self.result.missing:
+            return f"could not be started ({self.result.error})"
+        if self.result.timed_out:
+            return f"took too long and was stopped after {took}"
+        if self.result.cancelled:
+            return f"was stopped after {took}"
+        return f"exited {self.result.exit_code} after {took}"
+
+
+def _where(finding: Dict[str, Any]) -> str:
+    """``app.py:12: `` for a finding, or nothing when it names no file."""
+    if not finding.get("file"):
+        return ""
+    line = finding.get("line")
+    return f"{finding['file']}:{line}: " if line else f"{finding['file']}: "
+
+
+def _finding_line(finding: Dict[str, Any]) -> str:
+    mark = "blocking" if finding.get("blocking") else "note"
+    focus = f" ({finding['focus']})" if finding.get("focus") else ""
+    return f"- [{mark}] {_where(finding)}{finding.get('problem', '')}{focus}"
+
+
+def _seconds(value: float) -> str:
+    value = max(0, int(round(value)))
+    if value < 120:
+        return f"{value}s"
+    return f"{value // 60}m {value % 60:02d}s"
+
+
 @dataclass
 class Task:
-    """One agent run in flight."""
+    """One ticket's stage in flight: one agent run, or for a fanned-out
+    stage several side by side (``parts``)."""
 
     project: Project
     ticket_id: str
@@ -122,6 +222,47 @@ class Task:
     cwd: str = ""
     #: Whether ``cwd`` is the ticket's own worktree and branch.
     own_branch: bool = False
+    #: A fanned-out stage's runs, ``run`` unused; empty for a single run.
+    parts: List[Part] = field(default_factory=list)
+    #: The project's checks, once the testers passed: the run while it goes
+    #: (so that stopping the task stops it), then how it went.
+    checker: Optional[AgentRun] = None
+    check: Optional[CheckRun] = None
+    #: A test stage's files as they were before it ran, then what the
+    #: testers changed (yardarm.guard).
+    snapshot: Optional[guard.Snapshot] = None
+    changes: Optional[guard.Changes] = None
+    #: What the manual says of the program that is not so, tried on it
+    #: after a docs ticket's reviewer passed it (yardarm.runcheck).
+    manual_problems: List[str] = field(default_factory=list)
+
+    @property
+    def size(self) -> int:
+        """How many agent runs this is."""
+        return len(self.parts) or 1
+
+    def agent_runs(self) -> List[AgentRun]:
+        if self.parts:
+            return [part.run for part in self.parts]
+        return [self.run] if self.run is not None else []
+
+    @property
+    def label(self) -> str:
+        """``run 4``, or ``runs 4-6`` for a fanned-out stage."""
+        if len(self.parts) > 1:
+            return f"runs {self.parts[0].number}-{self.parts[-1].number}"
+        return f"run {self.number}"
+
+    def what(self) -> str:
+        """Which runs, for the screen: ``run 4``, or ``runs 4-6, 3 testers
+        side by side``."""
+        if self.checker is not None and self.check is None:
+            return f"{self.label} passed; the project's checks are running"
+        noun = {model.STAGE_REVIEW: "reviewers",
+                model.STAGE_CHAPTER: "writers"}.get(self.stage, "testers")
+        if len(self.parts) > 1:
+            return f"{self.label}, {len(self.parts)} {noun} side by side"
+        return self.label
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -246,7 +387,7 @@ class Engine:
             runs = 0
             for task in list(self.tasks.values()):
                 if not task.discard:
-                    runs += 1
+                    runs += task.size
                 self._stop_task(task, reason)
             for project in self.ws.projects.values():
                 if project.state == model.RUNNING:
@@ -288,8 +429,7 @@ class Engine:
                 for ticket in project.tickets.values():
                     if ticket.active is None:
                         continue
-                    self._close_run(ticket, ticket.active.get("run"),
-                                    "interrupted")
+                    self._close_open_runs(ticket, "interrupted")
                     ticket.active = None
                     project.save_ticket(ticket)
                     project.log(ticket.id, LOG_EVENT,
@@ -322,13 +462,42 @@ class Engine:
         with self.lock:
             return [t for t in self.tasks.values() if not t.discard]
 
+    def live_runs(self) -> int:
+        """How many agent runs are going and wanted, each part of a
+        fanned-out stage one."""
+        return sum(task.size for task in self.live())
+
+    def runs_going(self) -> int:
+        """How many agent runs are going, stopped ones that have not ended
+        yet included; the caller holds the lock."""
+        return sum(task.size for task in self.tasks.values())
+
     def limit_for(self, project: Project) -> int:
+        """How many of a project's tickets may be worked on at once."""
         return project.parallel or self.settings.project_parallel
+
+    def review_on(self, project: Project) -> bool:
+        """Whether the project's code tickets are reviewed after testing."""
+        return self.settings.review if project.review is None \
+            else project.review
+
+    def agent_for(self, project: Project, stage: str) -> str:
+        """The agent a ticket's stage runs with: the project's own for that
+        stage, else the settings' for that stage, else the project's agent,
+        else the settings' default."""
+        stage = WRITES_AS_BUILD.get(stage, stage)
+        name = project.stage_agents.get(stage) \
+            or self.settings.stage_agents.get(stage) or project.agent
+        return self.settings.profile(name).name
+
+    def fan_out_for(self, project: Project) -> int:
+        """How many runs side by side one ticket's stage may use."""
+        return max(1, min(MAX_FAN_OUT,
+                          project.fan_out or self.settings.fan_out))
 
     def status(self) -> str:
         """The status line's summary of the engine."""
-        running = self.live()
-        text = f"Agents {len(running)}/{self.settings.max_parallel}"
+        text = f"Agents {self.live_runs()}/{self.settings.max_parallel}"
         total = self.process_total()
         if total:
             text += (f" {glyph('dot')} {total} proc "
@@ -363,30 +532,47 @@ class Engine:
     @staticmethod
     def stage_for(ticket: Ticket) -> str:
         if ticket.is_docs:
-            return model.STAGE_TEST if ticket.column == model.TESTING \
-                else model.STAGE_IMPLEMENT
+            if ticket.column == model.TESTING:
+                return model.STAGE_TEST
+            if not ticket.whole_manual:
+                return model.STAGE_IMPLEMENT
+            if not model.outline_chapters(ticket.outline):
+                return model.STAGE_OUTLINE
+            if model.chapters_to_write(ticket):
+                return model.STAGE_CHAPTER
+            return model.STAGE_EDIT
         if not ticket.design_complete:
             return model.STAGE_DESIGN
         if ticket.column == model.TESTING:
-            return model.STAGE_TEST
+            return model.STAGE_REVIEW if ticket.review_pending \
+                else model.STAGE_TEST
         return model.STAGE_IMPLEMENT
 
     def _schedule(self, project: Project, now: float) -> None:
         self._wait_for_dependencies(project)
         if project.auto_approve:
             self._auto_approve(project)
-        free = self.settings.max_parallel - len(self.tasks)
+        # max_parallel counts agent runs, a fanned-out stage's parts each;
+        # the project's own limit counts its tickets.
+        free = self.settings.max_parallel - self.runs_going()
         mine = sum(1 for t in self.tasks.values() if t.project is project)
-        slots = min(free, self.limit_for(project) - mine)
+        tickets = self.limit_for(project) - mine
         for ticket in self.candidates(project):
-            if slots <= 0:
+            if free <= 0 or tickets <= 0:
                 return
             if (project.slug, ticket.id) in self.tasks:
                 continue
             if ticket.retry_after > now:
                 continue
-            self._begin(project, ticket, self.stage_for(ticket))
-            slots -= 1
+            stage = self.stage_for(ticket)
+            if stage == model.STAGE_REVIEW and not self.review_on(project):
+                # Turned off while it waited: it has passed what is asked.
+                project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                             "passed testing; code review turned off")
+                continue
+            task = self._begin(project, ticket, stage, room=free)
+            free -= task.size
+            tickets -= 1
 
     def _wait_for_dependencies(self, project: Project) -> None:
         """Park the tickets that cannot start yet, and bring back those that
@@ -481,9 +667,12 @@ class Engine:
 
     # -- starting a run --------------------------------------------------------
     def _prompt(self, project: Project, ticket: Optional[Ticket],
-                stage: str, own_branch: bool = False, cwd: str = "") -> str:
+                stage: str, own_branch: bool = False, cwd: str = "",
+                share: Optional[prompts.Share] = None) -> str:
         requirements = project.requirements
         others = list(project.tickets.values())
+        # As the stage's folder has them: a build may have changed them.
+        rules = project.conventions(cwd)
         if stage == model.STAGE_MOTIF:
             current = manual.load_motif(project.manual_dir)
             return prompts.motif_prompt(
@@ -492,12 +681,34 @@ class Engine:
                 self._motif_wishes.get(project.slug, ""))
         if stage == model.STAGE_LAUNCH:
             return prompts.launch_prompt(project.name, requirements)
+        if stage == model.STAGE_QUESTIONS:
+            return prompts.questions_prompt(project.name, requirements,
+                                            others, conventions=rules)
         if stage == model.STAGE_PLAN or ticket is None:
-            return prompts.plan_prompt(project.name, requirements, others)
+            return prompts.plan_prompt(project.name, requirements, others,
+                                       conventions=rules)
+        if ticket.is_docs and stage == model.STAGE_CHAPTER:
+            chapters = model.outline_chapters(ticket.outline)
+            number = share[2][0] if share is not None else \
+                (model.chapters_to_write(ticket) or [1])[0]
+            return prompts.chapter_prompt(
+                project.name, requirements, ticket, ticket.outline,
+                chapters[number - 1], own_branch=own_branch,
+                conventions=rules)
         if ticket.is_docs:
             folder = os.path.join(cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
             problems = manual.check(folder)
+            if stage == model.STAGE_OUTLINE:
+                return prompts.outline_prompt(project.name, requirements,
+                                              ticket, others, problems,
+                                              conventions=rules)
+            if stage == model.STAGE_EDIT:
+                return prompts.edit_prompt(project.name, requirements,
+                                           ticket, others, problems,
+                                           ticket.outline,
+                                           own_branch=own_branch,
+                                           conventions=rules)
             cover = ""
             if ticket.title.startswith(manual.COVER_TITLE):
                 motif = manual.load_motif(folder) or manual.MOTIFS[0]
@@ -507,25 +718,64 @@ class Engine:
             if stage == model.STAGE_TEST:
                 return prompts.docs_review_prompt(project.name, requirements,
                                                   ticket, others, problems,
-                                                  cover=cover)
+                                                  cover=cover,
+                                                  conventions=rules)
             return prompts.docs_write_prompt(project.name, requirements,
                                              ticket, others, problems,
                                              own_branch=own_branch,
-                                             cover=cover)
+                                             cover=cover,
+                                             conventions=rules)
         if stage == model.STAGE_IMPLEMENT:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
-                                            own_branch=own_branch)
-        build = {
-            model.STAGE_DESIGN: prompts.design_prompt,
-            model.STAGE_IMPLEMENT: prompts.implement_prompt,
-            model.STAGE_TEST: prompts.test_prompt,
-        }[stage]
-        return build(project.name, requirements, ticket, others)
+                                            own_branch=own_branch,
+                                            check=project.checks,
+                                            conventions=rules)
+        if stage == model.STAGE_REVIEW:
+            diff = branches.ticket_diff(project.workspace_dir, ticket.id) \
+                if self.settings.git and own_branch else ""
+            return prompts.review_prompt(project.name, requirements, ticket,
+                                         others, diff, share=share,
+                                         conventions=rules)
+        if stage == model.STAGE_TEST:
+            return prompts.test_prompt(project.name, requirements, ticket,
+                                       others, share=share,
+                                       check=project.checks,
+                                       test_files=self.settings.test_files,
+                                       conventions=rules)
+        return prompts.design_prompt(project.name, requirements, ticket,
+                                     others, conventions=rules)
+
+    def _shares(self, project: Project, ticket: Optional[Ticket],
+                stage: str, room: int) -> List[List[int]]:
+        """How a stage's work is shared out among runs side by side: the
+        acceptance criteria each tester checks, or [] for one run as ever.
+
+        Only a code ticket's test fans out, into no more runs than
+        ``fan_out``, the room left under ``max_parallel`` and its criteria.
+        """
+        if ticket is not None and stage == model.STAGE_CHAPTER:
+            # A writer for each chapter, as many at once as there is room
+            # for; the rest wait for the next round.
+            waiting = model.chapters_to_write(ticket)
+            count = max(1, min(self.fan_out_for(project), room, len(waiting)))
+            return [[number] for number in waiting[:count]]
+        if ticket is not None and not ticket.is_docs \
+                and stage == model.STAGE_REVIEW:
+            # Every focus is looked at, by as many reviewers as there is
+            # room for: one reviewer may have them all.
+            focuses = len(prompts.REVIEW_FOCUSES)
+            return share_out(focuses, max(1, min(focuses, room)))
+        if ticket is None or ticket.is_docs or stage != model.STAGE_TEST:
+            return []
+        count = len(model.as_items(ticket.design.get("acceptance_criteria")))
+        parts = min(self.fan_out_for(project), room, count)
+        return share_out(count, parts) if parts > 1 else []
 
     def _begin(self, project: Project, ticket: Optional[Ticket],
-               stage: str) -> Task:
-        """Start one run; the caller holds the lock."""
+               stage: str, room: int = 1) -> Task:
+        """Start a stage: one run, or for a fanned-out stage several side by
+        side, no more than ``room``; the caller holds the lock."""
         owner = ticket.id if ticket is not None else stage
         directory = project.run_dir(owner)
         os.makedirs(directory, exist_ok=True)
@@ -534,56 +784,85 @@ class Engine:
         else:
             number = 1 + sum(1 for name in os.listdir(directory)
                              if name.endswith(".log"))
-        base = os.path.join(directory, f"{number:02d}-{stage}")
-        writes = stage in (model.STAGE_IMPLEMENT, model.STAGE_TEST)
+        writes = stage in WRITING_STAGES
         cwd, own_branch = project.workspace_dir, False
-        if writes and ticket is not None:
+        if ticket is not None and (writes or stage in (
+                model.STAGE_REVIEW, model.STAGE_OUTLINE)):
+            # Brought up to date with the workspace before a build, never
+            # while chapters are being written side by side.
             cwd, own_branch = self._worktree(
-                project, ticket, sync=stage == model.STAGE_IMPLEMENT)
-        prompt = self._prompt(project, ticket, stage, own_branch, cwd)
-        with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
-            handle.write(prompt)
-        profile = self.settings.profile(project.agent)
-        argv = profile.argv(writes, {
-            "last_message": base + ".result.md",
-            "workspace": cwd,
-            "project": project.path,
-            "ticket": owner,
-            "stage": stage,
-        })
+                project, ticket, sync=stage in (
+                    model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
+                    model.STAGE_EDIT))
+        profile = self.settings.profile(
+            self.agent_for(project, stage) if ticket is not None
+            else project.agent)
+        shares = self._shares(project, ticket, stage, room)
         now = time.time()
+        if ticket is not None and ticket.column == model.BACKLOG and \
+                stage in (model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
+                          model.STAGE_CHAPTER, model.STAGE_EDIT):
+            project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                         "picked up")
+        started: List[Tuple[int, AgentRun, Optional[prompts.Share]]] = []
+        for index, criteria in enumerate(shares or [None]):
+            n = number + index
+            share = (index + 1, len(shares), criteria) \
+                if criteria is not None else None
+            base = os.path.join(directory, f"{n:02d}-{stage}")
+            prompt = self._prompt(project, ticket, stage, own_branch, cwd,
+                                  share)
+            with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
+                handle.write(prompt)
+            argv = profile.argv(writes, {
+                "last_message": base + ".result.md",
+                "workspace": cwd,
+                "project": project.path,
+                "ticket": owner,
+                "stage": stage,
+            })
+            if ticket is not None:
+                record: Dict[str, Any] = {
+                    "n": n, "stage": stage, "agent": profile.name,
+                    "started": now, "ended": None, "outcome": "running",
+                    "log": os.path.relpath(base + ".log", project.path),
+                }
+                if share is not None:
+                    record.update(part=share[0], parts=share[1],
+                                  criteria=share[2])
+                ticket.runs.append(record)
+            prefix = f"[{share[0]}/{share[1]}] " if share is not None else ""
+
+            def on_line(line: str, prefix: str = prefix) -> None:
+                project.log(owner if ticket is not None else stage,
+                            LOG_AGENT, prefix + line)
+
+            run = self.runner(argv, cwd, prompt, base + ".log",
+                              final_path=base + ".result.md",
+                              on_line=on_line,
+                              timeout=self.settings.timeout_minutes * 60,
+                              output=profile.output,
+                              tag=procs.run_tag(self.ws.root, project.slug),
+                              nice=self.settings.nice,
+                              max_processes=self.settings.max_processes)
+            started.append((n, run, share))
+        task = Task(project=project, ticket_id=ticket.id if ticket else "",
+                    stage=stage, number=number, agent=profile.name,
+                    run=None if shares else started[0][1], started=now,
+                    cwd=cwd, own_branch=own_branch,
+                    parts=[Part(n, run, share, stage=stage)
+                           for n, run, share in started
+                           if share is not None])
         if ticket is not None:
-            if stage == model.STAGE_IMPLEMENT and \
-                    ticket.column == model.BACKLOG:
-                project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                             "picked up")
             ticket.active = {"stage": stage, "started": now, "run": number,
                              "agent": profile.name}
-            ticket.runs.append({
-                "n": number, "stage": stage, "agent": profile.name,
-                "started": now, "ended": None, "outcome": "running",
-                "log": os.path.relpath(base + ".log", project.path),
-            })
+            if shares:
+                ticket.active["runs"] = [n for n, _, _ in started]
             project.save_ticket(ticket)
         verb = model.STAGE_VERBS[stage].capitalize()
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
-                               f"(run {number})")
-        tag = owner
-
-        def on_line(line: str) -> None:
-            project.log(tag, LOG_AGENT, line)
-
-        run = self.runner(argv, cwd, prompt, base + ".log",
-                          final_path=base + ".result.md", on_line=on_line,
-                          timeout=self.settings.timeout_minutes * 60,
-                          output=profile.output,
-                          tag=procs.run_tag(self.ws.root, project.slug),
-                          nice=self.settings.nice,
-                          max_processes=self.settings.max_processes)
-        task = Task(project=project, ticket_id=ticket.id if ticket else "",
-                    stage=stage, number=number, agent=profile.name, run=run,
-                    started=now, cwd=cwd, own_branch=own_branch)
+                               f"({task.what()})")
         self.tasks[task.key] = task
         self.spawn(lambda: self._execute(task))
         return task
@@ -621,12 +900,38 @@ class Engine:
         return path, True
 
     def _execute(self, task: Task) -> None:
-        """A run's thread: run it, then settle the result under the lock."""
-        assert task.run is not None
-        try:
-            result = task.run.run()
-        except Exception as exc:              # the runner itself broke
-            result = RunResult(error=f"run failed: {exc!r}")
+        """A stage's thread: run it, then settle the result under the lock."""
+        if task.stage == model.STAGE_TEST and task.ticket_id:
+            self._take_snapshot(task)
+        if task.parts:
+            self._run_parts(task)
+            result = RunResult()              # each part keeps its own
+        else:
+            assert task.run is not None
+            try:
+                result = task.run.run()
+            except Exception as exc:          # the runner itself broke
+                result = RunResult(error=f"run failed: {exc!r}")
+        if task.snapshot is not None:
+            if task.discard:
+                task.snapshot.close()
+            else:
+                task.changes = guard.check_tester(task.snapshot,
+                                                  self.settings.test_files)
+            task.snapshot = None
+        if task.stage == model.STAGE_TEST and task.ticket_id:
+            try:
+                self._run_checks(task, result)
+            except Exception as exc:          # never lose the run over it
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"Could not run the project's checks: "
+                                 f"{exc!r}")
+            try:
+                self._try_manual(task, result)
+            except Exception as exc:
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"Could not try the manual's commands: "
+                                 f"{exc!r}")
         after: Optional[Callable[[], None]] = None
         with self.lock:
             try:
@@ -645,6 +950,143 @@ class Engine:
                                  f"After the run: {exc!r}")
         self.wake()
 
+    def _try_manual(self, task: Task, result: RunResult) -> None:
+        """After a docs ticket's reviewer passed it, try the commands the
+        manual shows on the program (yardarm.runcheck).  Not under the
+        lock: it runs the program."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if ticket is None or not ticket.is_docs or task.discard or \
+                    not result.ok:
+                return
+            if prompts.parse_result(result.final)[0] != "PASS":
+                return
+            directory = task.cwd or project.workspace_dir
+            found = launch.resolve(project, directory)
+        task.manual_problems = runcheck.check_commands(
+            os.path.join(directory, manual.MANUAL_DIR), directory,
+            found.command if found else "")
+
+    def _take_snapshot(self, task: Task) -> None:
+        """Before a code ticket's test, note its files, so that what the
+        testers change can be told apart afterwards.  Not under the lock."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if ticket is None or ticket.is_docs or task.discard:
+                return
+            directory = task.cwd or project.workspace_dir
+        try:
+            task.snapshot = guard.Snapshot(directory).take()
+        except guard.GuardError as exc:
+            with self.lock:
+                project.log(task.ticket_id, LOG_ERROR,
+                            f"The tester's changes cannot be checked: {exc}")
+
+    def _run_checks(self, task: Task, result: RunResult) -> None:
+        """Once every tester has passed a code ticket, run the project's own
+        checks in its worktree, as an agent is run: at low priority, under
+        the process limits and a timeout.  Not under the lock."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if ticket is None or ticket.is_docs or task.discard \
+                    or (task.changes is not None and task.changes.outside):
+                return
+            results = [p.result for p in task.parts] if task.parts \
+                else [result]
+            passed = True
+            for each in results:
+                if each is None:
+                    passed = False
+                    continue
+                # Learn the command first: the first tester to say it.
+                rest, command = prompts.parse_check(each.final)
+                if command:
+                    project.set_check_command(command, ticket.id)
+                verdict = prompts.parse_result(prompts.parse_run(rest)[0])[0]
+                if verdict != "PASS" or each.cancelled \
+                        or each.exit_code not in (0, None):
+                    passed = False
+            command = project.checks
+            if not passed or not command:
+                return
+            directory = project.run_dir(ticket.id)
+            base = os.path.join(directory, f"{task.number:02d}-check")
+            with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
+                handle.write(f"# The project's checks\n\n    {command}\n")
+            checker = self.runner(
+                ["/bin/sh", "-c", command], task.cwd or project.workspace_dir,
+                "", base + ".log",
+                on_line=lambda line: project.log(ticket.id, LOG_AGENT,
+                                                 "[check] " + line),
+                timeout=self.settings.check_minutes * 60,
+                tag=procs.run_tag(self.ws.root, project.slug),
+                nice=self.settings.nice,
+                max_processes=self.settings.max_processes)
+            task.checker = checker
+            if ticket.active is not None:
+                ticket.active["checking"] = command
+            project.log(ticket.id, LOG_EVENT,
+                        f"Testing passed; running the project's checks: "
+                        f"{command}")
+        began = time.monotonic()
+        try:
+            outcome = checker.run()
+        except Exception as exc:              # the runner itself broke
+            outcome = RunResult(error=f"run failed: {exc!r}")
+        task.check = CheckRun(command, outcome, time.monotonic() - began,
+                              os.path.relpath(base + ".log", project.path))
+
+    def _run_parts(self, task: Task) -> None:
+        """Run a fanned-out stage's parts side by side and wait for them all.
+
+        Each part's tokens are counted the moment it ends; once the ticket is
+        past its cap, the parts still going are stopped.
+        """
+        def one(part: Part) -> None:
+            try:
+                result = part.run.run()
+            except Exception as exc:          # the runner itself broke
+                result = RunResult(error=f"run failed: {exc!r}")
+            with self.lock:
+                part.result = result
+                try:
+                    self._part_ended(task, part)
+                except Exception as exc:
+                    task.project.log(task.ticket_id, LOG_ERROR,
+                                     f"Could not record run {part.number}: "
+                                     f"{exc!r}")
+
+        threads = [threading.Thread(target=one, args=(part,), daemon=True,
+                                    name="yardarm-part")
+                   for part in task.parts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _part_ended(self, task: Task, part: Part) -> None:
+        """Count a part's tokens, and stop the rest past the ticket's cap;
+        the caller holds the lock."""
+        project = task.project
+        ticket = project.tickets.get(task.ticket_id)
+        if ticket is None or part.result is None:
+            return
+        self._record_usage(project, ticket, part.number, part.result)
+        cap = self.settings.ticket_tokens
+        if not cap or task.discard \
+                or ticket.usage.tokens - ticket.budget_from < cap:
+            return
+        going = [p for p in task.parts if p.result is None]
+        if going:
+            project.log(ticket.id, LOG_EVENT,
+                        f"Over the token cap: stopping the other "
+                        f"{plural(len(going), 'tester')}")
+            for other in going:
+                other.run.cancel()
+
     # -- settling a run --------------------------------------------------------
     @staticmethod
     def _close_run(ticket: Ticket, number, outcome: str) -> None:
@@ -653,6 +1095,14 @@ class Engine:
                 run["ended"] = time.time()
                 run["outcome"] = outcome
                 return
+
+    @staticmethod
+    def _close_open_runs(ticket: Ticket, outcome: str) -> None:
+        """Close every run still marked as going: all of a stage's parts."""
+        for run in ticket.runs:
+            if run.get("ended") is None:
+                run["ended"] = time.time()
+                run["outcome"] = outcome
 
     def _finish(self, task: Task, result: RunResult
                 ) -> Optional[Callable[[], None]]:
@@ -665,27 +1115,32 @@ class Engine:
         if not task.ticket_id:
             if task.stage == model.STAGE_MOTIF:
                 return self._finish_motif(task, result)
+            if task.stage == model.STAGE_QUESTIONS:
+                return self._finish_questions(task, result)
             return self._finish_plan(task, result)
         ticket = project.tickets.get(task.ticket_id)
         if ticket is None:
             return None
         ticket.active = None
-        self._record_usage(project, ticket, task, result)
-        after = self._settle(project, ticket, task, result)
+        if task.parts:
+            after = self._settle_parts(project, ticket, task)
+        else:
+            self._record_usage(project, ticket, task.number, result)
+            after = self._settle(project, ticket, task, result)
         self._hold_to_cap(project, ticket)
         return after
 
-    def _record_usage(self, project: Project, ticket: Ticket, task: Task,
+    def _record_usage(self, project: Project, ticket: Ticket, number: int,
                       result: RunResult) -> None:
         if not result.usage.reported:
             return
         for run in reversed(ticket.runs):
-            if run.get("n") == task.number:
+            if run.get("n") == number:
                 run["usage"] = result.usage.to_dict()
                 break
         price = self.settings.price(result.usage)
         project.log(ticket.id, LOG_EVENT,
-                    f"Run {task.number} used {tokens(result.usage.tokens)} "
+                    f"Run {number} used {tokens(result.usage.tokens)} "
                     f"tokens" + (f" ({tokens(result.usage.cached)} cached)"
                                  if result.usage.cached else "")
                     + (f", ${price:.2f}" if price else "")
@@ -733,8 +1188,11 @@ class Engine:
         if task.stage == model.STAGE_DESIGN:
             self._finish_design(project, ticket, task, result)
             return None
-        if task.stage == model.STAGE_IMPLEMENT:
+        if task.stage in (model.STAGE_IMPLEMENT, model.STAGE_EDIT):
             self._finish_implement(project, ticket, task, result)
+            return None
+        if task.stage == model.STAGE_OUTLINE:
+            self._finish_outline(project, ticket, task, result)
             return None
         return self._finish_test(project, ticket, task, result)
 
@@ -743,8 +1201,8 @@ class Engine:
         """Count a failed attempt: retry later, or give up to Blocked."""
         ticket.attempts += 1
         project.comment(ticket, model.AUTHOR_SYSTEM,
-                        f"Run {task.number} ({task.stage}) failed: {reason}",
-                        stage=task.stage)
+                        f"{task.label.capitalize()} ({task.stage}) failed: "
+                        f"{reason}", stage=task.stage)
         if ticket.attempts >= self.settings.max_attempts:
             project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
                          f"gave up after {plural(ticket.attempts, 'attempt')}"
@@ -822,17 +1280,21 @@ class Engine:
                     f"(attempt {ticket.design_attempts} of {limit})")
 
     @staticmethod
-    def _take_run_line(project: Project, ticket: Ticket, text: str) -> str:
-        """Keep a YARDARM-RUN: line's command; the answer without it."""
+    def _take_lines(project: Project, ticket: Ticket, text: str) -> str:
+        """Keep a YARDARM-RUN: line's command, and the first YARDARM-CHECK:
+        line's; the answer without them."""
         rest, command = prompts.parse_run(text)
         if command:
             project.set_run_command(command, ticket.id)
+        rest, check = prompts.parse_check(rest)
+        if check:
+            project.set_check_command(check, ticket.id)
         return rest
 
     def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
                           result: RunResult) -> None:
         verdict, detail, summary = prompts.parse_result(
-            self._take_run_line(project, ticket, result.final))
+            self._take_lines(project, ticket, result.final))
         if verdict == "BLOCKED":
             self._close_run(ticket, task.number, "blocked")
             # The reason first: the board shows a comment's first line.
@@ -843,33 +1305,39 @@ class Engine:
             project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
                          detail or "the agent needs help")
             return
-        if verdict == "DONE" or (verdict is None and result.ok):
+        if verdict == "DONE" and result.exit_code in (0, None) \
+                and not result.agent_error:
             self._close_run(ticket, task.number, "done")
             ticket.retry_after = 0.0
             if summary:
                 project.comment(ticket, model.AUTHOR_AGENT, summary,
                                 stage=task.stage)
-            if verdict is None:
-                project.log(ticket.id, LOG_EVENT,
-                            "No result line in the answer; taking the "
-                            "clean exit as done")
             project.move(ticket, model.TESTING, model.AUTHOR_SYSTEM,
-                         "implemented")
+                         f"edited by {task.agent}"
+                         if task.stage == model.STAGE_EDIT else
+                         f"implemented by {task.agent}")
             return
+        # No DONE, not even after a clean exit, is a failed run: the agent
+        # may have stopped half way.
         self._close_run(ticket, task.number, "failed")
-        reason = result.failure() if not result.ok else \
-            f"the answer ended {verdict or 'without a result line'}" \
-            + (f": {detail}" if detail else "")
+        if not result.ok:
+            reason = result.failure()
+        elif verdict is None:
+            reason = (f"the answer had no {prompts.RESULT_MARK} line, so "
+                      f"there is no telling whether the build was finished")
+        else:
+            reason = f"the answer ended {verdict}" \
+                + (f": {detail}" if detail else "")
         self._fail(project, ticket, task, reason)
 
     def _finish_test(self, project: Project, ticket: Ticket, task: Task,
                      result: RunResult) -> Optional[Callable[[], None]]:
         verdict, detail, summary = prompts.parse_result(
-            self._take_run_line(project, ticket, result.final))
+            self._take_lines(project, ticket, result.final))
         if ticket.is_docs and verdict == "PASS":
             folder = os.path.join(task.cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
-            problems = manual.check(folder)
+            problems = manual.check(folder) + task.manual_problems
             if ticket.title.startswith(manual.COVER_TITLE):
                 problems += [p for p in manual.check_cover(folder, True)
                              if p not in problems]
@@ -877,65 +1345,427 @@ class Engine:
                 verdict = "FAIL"
                 detail = ("the reviewer passed it, but the manual's check "
                           "does not: " + "; ".join(problems[:12]))
+        summary = self._note_changes(project, ticket, task, summary)
+        if task.changes is not None and task.changes.outside:
+            self._close_run(ticket, task.number, "changed the program")
+            self._tester_overstepped(project, ticket, task,
+                                     detail if verdict == "FAIL" else "",
+                                     summary)
+            return None
         if verdict == "PASS" and result.exit_code in (0, None):
             self._close_run(ticket, task.number, "passed")
-            ticket.retry_after = 0.0
-            if summary:
-                project.comment(ticket, model.AUTHOR_AGENT, summary,
-                                stage=task.stage)
-            message = f"{ticket.id}: {ticket.title}"
-            if self.settings.git and task.own_branch:
-                note = branches.commit_ticket(task.cwd, message)
-                if note:
-                    project.log(ticket.id, LOG_EVENT, f"git: {note} on "
-                                f"{branches.branch_name(ticket.id)}")
-                if ticket.land_on_pass:
-                    column, why = self._land(project, ticket)
-                    if column != model.TESTING:
-                        ticket.land_on_pass = False
-                    project.move(ticket, column, model.AUTHOR_SYSTEM,
-                                 why or "passed again on the latest "
-                                        "workspace; merged")
-                    project.save_ticket(ticket)
-                    return None
-            ticket.land_on_pass = False
-            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
-                         "passed testing")
-            if not self.settings.git or task.own_branch:
+            if self._checks_failed(project, ticket, task, summary):
                 return None
-            directory = project.workspace_dir
-
-            def commit() -> None:
-                note = git_commit(directory, message)
-                if note:
-                    project.log(ticket.id, LOG_EVENT, f"git: {note}")
-            return commit
+            return self._test_passed(project, ticket, task, summary)
         if verdict == "FAIL":
             self._close_run(ticket, task.number, "failed tests")
-            ticket.attempts += 1
-            landing = ticket.land_on_pass
-            ticket.land_on_pass = False
-            project.comment(ticket, model.AUTHOR_AGENT,
-                            f"Tests failed: {detail or 'no detail given'}"
-                            + ("\n\nThis was the re-test on top of the "
-                               "latest workspace, before merging: the ticket "
-                               "passed alone but not with what was merged "
-                               "since. Nothing was merged." if landing else "")
-                            + (f"\n\n{summary}" if summary else ""),
-                            stage=task.stage)
-            if ticket.attempts >= self.settings.max_attempts:
-                project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
-                             f"failed testing "
-                             f"{plural(ticket.attempts, 'time')}")
-                return None
-            project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
-                         "failed testing")
+            self._test_failed(project, ticket, task, detail, summary)
             return None
         self._close_run(ticket, task.number, "failed")
         reason = result.failure() if not result.ok else \
             "the tester gave no PASS or FAIL"
         self._fail(project, ticket, task, reason)
         return None
+
+    def _test_passed(self, project: Project, ticket: Ticket, task: Task,
+                     summary: str) -> Optional[Callable[[], None]]:
+        """The ticket passed testing: commit it and move it to Review, or
+        merge it if this was the re-test before merging."""
+        ticket.retry_after = 0.0
+        if summary:
+            project.comment(ticket, model.AUTHOR_AGENT, summary,
+                            stage=task.stage)
+        message = f"{ticket.id}: {ticket.title}"
+        if self.settings.git and task.own_branch:
+            note = branches.commit_ticket(task.cwd, message)
+            if note:
+                project.log(ticket.id, LOG_EVENT, f"git: {note} on "
+                            f"{branches.branch_name(ticket.id)}")
+            if ticket.land_on_pass:
+                column, why = self._land(project, ticket)
+                if column != model.TESTING:
+                    ticket.land_on_pass = False
+                project.move(ticket, column, model.AUTHOR_SYSTEM,
+                             why or "passed again on the latest "
+                                    "workspace; merged")
+                project.save_ticket(ticket)
+                return None
+        ticket.land_on_pass = False
+        if not ticket.is_docs and self.review_on(project):
+            # Stays in Testing: the code review comes first.
+            ticket.review_pending = True
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_OK,
+                        f"Testing passed by {task.agent}; the code review "
+                        f"comes next")
+        else:
+            project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                         f"passed testing by {task.agent}")
+        if not self.settings.git or task.own_branch:
+            return None
+        directory = project.workspace_dir
+
+        def commit() -> None:
+            note = git_commit(directory, message)
+            if note:
+                project.log(ticket.id, LOG_EVENT, f"git: {note}")
+        return commit
+
+    def _test_failed(self, project: Project, ticket: Ticket, task: Task,
+                     detail: str, summary: str, heading: str = "Tests failed",
+                     author: str = model.AUTHOR_AGENT, why: str = "") -> None:
+        """The ticket failed testing: back to be built, or Blocked after
+        too many tries."""
+        ticket.attempts += 1
+        landing = ticket.land_on_pass
+        ticket.land_on_pass = False
+        project.comment(ticket, author,
+                        f"{heading}: {detail or 'no detail given'}"
+                        + ("\n\nThis was the re-test on top of the "
+                           "latest workspace, before merging: the ticket "
+                           "passed alone but not with what was merged "
+                           "since. Nothing was merged." if landing else "")
+                        + (f"\n\n{summary}" if summary else ""),
+                        stage=task.stage)
+        if ticket.attempts >= self.settings.max_attempts:
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         f"failed testing "
+                         f"{plural(ticket.attempts, 'time')}")
+            return
+        ticket.review_pending = False
+        project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                     why or f"failed testing by {task.agent}")
+
+    def _settle_parts(self, project: Project, ticket: Ticket, task: Task
+                      ) -> Optional[Callable[[], None]]:
+        """Act on a fanned-out test: it passes only if every tester passes.
+
+        Any tester's FAIL fails the ticket, with every failing tester's
+        detail; a tester that broke (no result line, an error) fails the
+        run, to be tried again.
+        """
+        if task.discard:
+            for part in task.parts:
+                self._close_run(ticket, part.number, "stopped")
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Runs stopped"
+                        + (f": {task.reason}" if task.reason else ""))
+            return None
+        if any(part.result is not None and part.result.missing
+               for part in task.parts):
+            for part in task.parts:
+                self._close_run(ticket, part.number, "could not start")
+            project.save_ticket(ticket)
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(ticket.id, LOG_ERROR,
+                        f"{task.agent} could not be started. Is it "
+                        f"installed and on the PATH? Trying again in "
+                        f"{int(MISSING_BACKOFF)}s.")
+            return None
+        if task.stage == model.STAGE_REVIEW:
+            self._settle_review(project, ticket, task)
+            return None
+        if task.stage == model.STAGE_CHAPTER:
+            self._settle_chapters(project, ticket, task)
+            return None
+        passed: List[Tuple[str, str]] = []
+        failed: List[Tuple[str, str, str]] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            verdict, detail, summary = prompts.parse_result(
+                self._take_lines(project, ticket, result.final))
+            if result.cancelled:
+                stopped.append(part.who)
+                outcome = "stopped"
+            elif verdict == "PASS" and result.exit_code in (0, None):
+                passed.append((part.who, summary))
+                outcome = "passed"
+            elif verdict == "FAIL":
+                failed.append((part.who, detail, summary))
+                outcome = "failed tests"
+            else:
+                reason = result.failure() if not result.ok else \
+                    "the tester gave no PASS or FAIL"
+                broken.append(f"{part.who} (run {part.number}): {reason}")
+                outcome = "failed"
+            self._close_run(ticket, part.number, outcome)
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT,
+                        "Testing stopped before every tester finished: "
+                        + ", ".join(stopped))
+            return None
+        notes = self._note_changes(project, ticket, task, "")
+        if task.changes is not None and task.changes.outside:
+            self._tester_overstepped(
+                project, ticket, task,
+                "; ".join(f"{who}: {what or 'no detail given'}"
+                          for who, what, _ in failed),
+                "\n\n".join([f"{who}:\n{text}" for who, _, text in failed
+                             if text] + ([notes] if notes else [])))
+            return None
+        if failed:
+            detail = "; ".join(f"{who}: {what or 'no detail given'}"
+                               for who, what, _ in failed)
+            if broken:
+                detail += "; and " + "; ".join(broken)
+            summary = "\n\n".join([f"{who}:\n{text}" for who, _, text
+                                    in failed if text]
+                                   + ([notes] if notes else []))
+            self._test_failed(project, ticket, task, detail, summary)
+            return None
+        if broken:
+            self._fail(project, ticket, task, "; ".join(broken))
+            return None
+        summary = "\n\n".join([f"{who}:\n{text}" if text else
+                                f"{who}: passed" for who, text in passed]
+                               + ([notes] if notes else []))
+        if self._checks_failed(project, ticket, task, summary):
+            return None
+        return self._test_passed(project, ticket, task, summary)
+
+    def _finish_outline(self, project: Project, ticket: Ticket, task: Task,
+                        result: RunResult) -> None:
+        """A whole manual's outline: kept on the ticket and listed in
+        book.json, for the chapters' writers."""
+        outline = prompts.parse_outline(result.final) if result.ok else None
+        if outline is None:
+            self._close_run(ticket, task.number, "failed")
+            reason = result.failure() if not result.ok else \
+                "the answer held no outline (one JSON object with parts " \
+                "and chapters)"
+            self._fail(project, ticket, task, reason)
+            return
+        self._close_run(ticket, task.number, "done")
+        ticket.outline = outline
+        ticket.chapters_done = []
+        ticket.retry_after = 0.0
+        manual.apply_outline(os.path.join(task.cwd or project.workspace_dir,
+                                          manual.MANUAL_DIR), outline)
+        chapters = model.outline_chapters(outline)
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        f"Outline: {plural(len(chapters), 'chapter')} in "
+                        f"{plural(len(outline['parts']), 'part')}.\n\n"
+                        + prompts.outline_text(outline), stage=task.stage)
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_OK,
+                    f"Outlined by {task.agent}: "
+                    f"{plural(len(chapters), 'chapter')}, each to be "
+                    f"written by a writer of its own")
+
+    def _settle_chapters(self, project: Project, ticket: Ticket,
+                         task: Task) -> None:
+        """A round of chapter writers: what each wrote is kept, and only the
+        chapters that failed are written again."""
+        chapters = model.outline_chapters(ticket.outline)
+        written: List[str] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        blocked: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            chapter = chapters[part.share[2][0] - 1]["file"] \
+                if part.share[2][0] <= len(chapters) else "?"
+            verdict, detail, _ = prompts.parse_result(
+                self._take_lines(project, ticket, result.final))
+            if result.cancelled:
+                stopped.append(chapter)
+                outcome = "stopped"
+            elif verdict == "DONE" and result.exit_code in (0, None) \
+                    and not result.agent_error:
+                written.append(chapter)
+                outcome = "done"
+            elif verdict == "BLOCKED":
+                blocked.append(f"{chapter}: {detail or 'no reason given'}")
+                outcome = "blocked"
+            else:
+                reason = result.failure() if not result.ok else \
+                    f"the answer had no {prompts.RESULT_MARK} DONE line"
+                broken.append(f"{chapter} (run {part.number}): {reason}")
+                outcome = "failed"
+            self._close_run(ticket, part.number, outcome)
+        ticket.chapters_done = list(dict.fromkeys(ticket.chapters_done
+                                                  + written))
+        left = len(model.chapters_to_write(ticket))
+        if written:
+            project.log(ticket.id, LOG_OK,
+                        f"{plural(len(written), 'chapter')} written: "
+                        + ", ".join(written)
+                        + (f"; {left} to go" if left else
+                           "; the editor is next"))
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Writing stopped before every "
+                        "writer finished: " + ", ".join(stopped))
+            return
+        if blocked:
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            "Blocked: " + "; ".join(blocked),
+                            stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         blocked[0])
+            return
+        if broken:
+            self._fail(project, ticket, task,
+                       "; ".join(broken) + " -- only "
+                       + ("that chapter is" if len(broken) == 1 else
+                          "those chapters are") + " written again")
+            return
+        ticket.retry_after = 0.0
+        project.save_ticket(ticket)
+
+    def _settle_review(self, project: Project, ticket: Ticket,
+                       task: Task) -> None:
+        """Act on the code review: any blocking finding sends the ticket
+        back; otherwise it goes to Review, the other findings kept on it."""
+        findings: List[Dict[str, Any]] = []
+        summaries: List[str] = []
+        broken: List[str] = []
+        stopped: List[str] = []
+        for part in task.parts:
+            result = part.result or RunResult(error="the run gave no result")
+            parsed = prompts.parse_review(result.final) \
+                if result.ok and not result.cancelled else None
+            if result.cancelled:
+                stopped.append(part.who)
+                outcome = "stopped"
+            elif parsed is None:
+                reason = result.failure() if not result.ok else \
+                    "the reviewer gave no findings as a JSON object"
+                broken.append(f"{part.who} (run {part.number}): {reason}")
+                outcome = "failed"
+            else:
+                found, summary = parsed
+                focus = prompts.focus_names(part.share[2])
+                for item in found:
+                    item.update(focus=focus, reviewer=part.share[0])
+                findings += found
+                if summary:
+                    summaries.append(f"{part.who}: {summary}")
+                outcome = "changes asked" if any(f["blocking"]
+                                                 for f in found) \
+                    else "approved"
+            self._close_run(ticket, part.number, outcome)
+        if stopped:
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT,
+                        "Review stopped before every reviewer finished: "
+                        + ", ".join(stopped))
+            return
+        blocking = [f for f in findings if f["blocking"]]
+        if broken and not blocking:
+            self._fail(project, ticket, task, "; ".join(broken))
+            return
+        ticket.findings = [dict(f, time=time.time()) for f in findings]
+        listing = "\n".join(_finding_line(f) for f in
+                            blocking + [f for f in findings
+                                        if not f["blocking"]])
+        body = "\n\n".join(part for part in ("\n\n".join(summaries),
+                                              listing) if part)
+        reviewers = plural(len(task.parts), "reviewer")
+        if blocking:
+            first = blocking[0]
+            self._test_failed(
+                project, ticket, task,
+                f"{plural(len(blocking), 'blocking finding')}, the first: "
+                f"{_where(first)}{first['problem']}"
+                + (f"; and {'; '.join(broken)}" if broken else ""),
+                body, heading="Review asked for changes",
+                why=f"code review by {task.agent} asked for changes")
+            return
+        ticket.review_pending = False
+        ticket.retry_after = 0.0
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        f"Code review passed ({reviewers}"
+                        + (f"; {plural(len(findings), 'finding')} for you, "
+                           f"none blocking" if findings else "") + ")."
+                        + (f"\n\n{body}" if body else ""),
+                        stage=task.stage)
+        project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
+                     f"passed code review by {task.agent}")
+
+    def _note_changes(self, project: Project, ticket: Ticket, task: Task,
+                      summary: str) -> str:
+        """Keep what the testers changed on their runs, and add to
+        ``summary`` the test files that were there before and changed, so
+        that a weakened test is seen."""
+        changes = task.changes
+        if changes is None:
+            return summary
+        kept = guard.summary(changes)
+        numbers = [p.number for p in task.parts] or [task.number]
+        for run in ticket.runs:
+            if run.get("n") in numbers and any(kept.values()):
+                run["changed"] = kept
+        if changes.error:
+            project.log(ticket.id, LOG_ERROR,
+                        f"The tester's changes could not be checked: "
+                        f"{changes.error}")
+        if not changes.tests_changed:
+            return summary
+        note = ("The tester changed test files that were already there; "
+                "check that no test was weakened: "
+                + guard.Changes.describe(changes.tests_changed) + ".")
+        return f"{summary}\n\n{note}" if summary else note
+
+    def _tester_overstepped(self, project: Project, ticket: Ticket,
+                            task: Task, failed: str, summary: str) -> None:
+        """The testers changed files outside the tests: undone, and the
+        ticket back to be built."""
+        changes = task.changes
+        assert changes is not None
+        what = ("yardarm put them back as the build left them"
+                if changes.undone else
+                f"they could not be put back ({changes.error}), so look at "
+                f"the ticket's folder")
+        detail = (f"the tester changed files outside the tests, which a "
+                  f"tester may not do: "
+                  f"{guard.Changes.describe(changes.outside)}; {what}")
+        if failed:
+            detail += f". It also reported: {failed}"
+        project.log(ticket.id, LOG_ERROR,
+                    f"The tester changed {plural(len(changes.outside), 'file')}"
+                    f" outside the tests"
+                    + ("; undone" if changes.undone else ""))
+        self._test_failed(project, ticket, task, detail, summary,
+                          heading="Testing failed",
+                          author=model.AUTHOR_SYSTEM)
+
+    def _checks_failed(self, project: Project, ticket: Ticket, task: Task,
+                       summary: str) -> bool:
+        """Record the project's checks, run after the testers passed, and
+        send the ticket back if they failed; whether they did."""
+        check = task.check
+        if check is None:
+            return False
+        ticket.checks.append({
+            "time": time.time(), "command": check.command,
+            "exit": check.result.exit_code, "seconds": round(check.seconds, 1),
+            "outcome": "passed" if check.ok else "failed",
+            "after": "the re-test before merging" if ticket.land_on_pass
+            else "testing", "runs": task.label,
+            "log": check.log,
+        })
+        if check.ok:
+            project.log(ticket.id, LOG_OK,
+                        f"The project's checks passed ({check.command}, "
+                        f"{_seconds(check.seconds)})")
+            return False
+        lines = [line for line in check.result.tail.split("\n")
+                 if line.strip()][-CHECK_TAIL:]
+        output = "\n".join("    " + line for line in lines) \
+            or "    (no output)"
+        detail = (f"the tester passed it, but the project's checks did not: "
+                  f"`{check.command}` {check.ended()}")
+        self._test_failed(
+            project, ticket, task, detail,
+            f"The last lines of its output ({check.log}):\n\n{output}"
+            + (f"\n\nThe tester said:\n{summary}" if summary else ""),
+            heading="Checks failed", author=model.AUTHOR_SYSTEM)
+        return True
 
     def _finish_plan(self, task: Task, result: RunResult
                      ) -> Optional[Callable[[], None]]:
@@ -992,6 +1822,40 @@ class Engine:
                        if waiting else "")
                     + ("" if project.state == model.RUNNING else
                        "; start the project to work on them"))
+        return None
+
+    def _finish_questions(self, task: Task, result: RunResult
+                          ) -> Optional[Callable[[], None]]:
+        """The questions before planning: keep them for the owner, or, with
+        none worth asking, go on to plan."""
+        project = task.project
+        tag = model.STAGE_QUESTIONS
+        if task.discard or result.cancelled:
+            project.log(tag, LOG_EVENT, "Questions stopped; no planning")
+            return None
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(tag, LOG_ERROR, result.error)
+            return None
+        questions = prompts.parse_questions(result.final)
+        if questions is None:
+            why = result.failure() if not result.ok else \
+                "the answer held no questions"
+            project.log(tag, LOG_ERROR, f"No questions came back ({why}); "
+                                        f"planning goes ahead without them")
+        elif not questions:
+            project.log(tag, LOG_OK, "Nothing to ask about the requirements; "
+                                     "planning goes ahead")
+        else:
+            project.set_questions(questions)
+            project.log(tag, LOG_OK,
+                        f"{plural(len(questions), 'question')} about the "
+                        f"requirements before planning: P on the project "
+                        f"answers them")
+            return None
+        project.clear_questions()
+        self._begin(project, None, model.STAGE_PLAN)
         return None
 
     def _finish_launch(self, task: Task, result: RunResult) -> None:
@@ -1067,6 +1931,8 @@ class Engine:
                 "subtitle, blurb, cover lines and the software's version, "
                 "licence and repository from the project.",
                 actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+            ticket.whole_manual = True
+            project.save_ticket(ticket)
             self._cover_ticket(project, motif)
             project.log("", LOG_OK, f"Manual started, in the "
                                     f"{motif.name} motif")
@@ -1084,6 +1950,8 @@ class Engine:
                 "and the index. Fix what has drifted, add what is missing, "
                 "and take out what the program no longer does.",
                 actor=model.AUTHOR_HUMAN, kind=model.KIND_DOCS)
+            ticket.whole_manual = True
+            project.save_ticket(ticket)
         self.wake()
         return ticket
 
@@ -1162,11 +2030,19 @@ class Engine:
         summary = str(merged.design.get("summary") or merged.description
                       or "").strip()
         meets = str(merged.design.get("user_experience") or "").strip()
+        criteria = model.as_items(merged.design.get("acceptance_criteria"))
         lines = [f"## {merged.id}: {merged.title}"]
         if summary:
             lines.append(summary)
         if meets:
             lines.append("How users meet it: " + meets)
+        if criteria:
+            lines.append("Its acceptance criteria (what a user can see of "
+                         "them belongs in the guide, the reference and the "
+                         "index):\n" + "\n".join(
+                             f"{n}. {c}" for n, c in enumerate(criteria, 1)))
+        entry = {"ticket": merged.id, "title": merged.title,
+                 "criteria": criteria}
         if code:
             shown = ", ".join(code[:25]) + (" ..." if len(code) > 25 else "")
             lines.append(f"Files changed: {shown}")
@@ -1178,6 +2054,7 @@ class Engine:
             ticket = waiting[0]
             ticket.description = (ticket.description.rstrip() + "\n\n"
                                   + section)
+            ticket.checklist.append(entry)
             project.save_ticket(ticket)
             project.log(ticket.id, LOG_EVENT, f"{merged.id} added to the "
                                               f"manual's follow-up")
@@ -1189,6 +2066,8 @@ class Engine:
             "change, the reference where it is listed, the glossary and "
             "the index. Read the code for the details.\n\n" + section,
             actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
+        ticket.checklist.append(entry)
+        project.save_ticket(ticket)
         project.log(ticket.id, LOG_EVENT, f"Docs follow-up for {merged.id}")
 
     # -- stopping runs ---------------------------------------------------------
@@ -1197,8 +2076,10 @@ class Engine:
             return
         task.discard = True
         task.reason = reason
-        if task.run is not None:
-            task.run.cancel()
+        for run in task.agent_runs():
+            run.cancel()
+        if task.checker is not None:
+            task.checker.cancel()
 
     def stop_project_runs(self, project: Project, reason: str) -> int:
         with self.lock:
@@ -1252,8 +2133,7 @@ class Engine:
             for ticket in project.tickets.values():
                 changed = False
                 if ticket.active is not None:
-                    self._close_run(ticket, ticket.active.get("run"),
-                                    "stopped")
+                    self._close_open_runs(ticket, "stopped")
                     ticket.active = None
                     changed = True
                 if ticket.column in model.WORK_COLUMNS:
@@ -1275,17 +2155,44 @@ class Engine:
                                        f"{plural(work, 'ticket')} to work on")
         self.wake()
 
-    def plan(self, project: Project) -> bool:
-        """Start a planning run; False when one is already going."""
+    def plan(self, project: Project, ask: Optional[bool] = None) -> bool:
+        """Start planning; False when it is already going.
+
+        With ``ask`` (by default the ``questions`` setting), a questions run
+        goes first: its questions wait for the owner (:meth:`answer`), and
+        with none worth asking the planning run follows by itself.
+        """
         with self.lock:
-            if (project.slug, PLAN_KEY) in self.tasks:
+            if self.planning(project):
                 return False
-            self._begin(project, None, model.STAGE_PLAN)
+            if ask is None:
+                ask = self.settings.questions
+            self._begin(project, None, model.STAGE_QUESTIONS if ask
+                        else model.STAGE_PLAN)
             return True
 
     def planning(self, project: Project) -> bool:
+        """Whether a planning run, or the questions before it, is going."""
         with self.lock:
-            return (project.slug, PLAN_KEY) in self.tasks
+            return any((project.slug, key) in self.tasks
+                       for key in (PLAN_KEY, QUESTIONS_KEY))
+
+    def answer(self, project: Project,
+               answers: List[Tuple[str, str]]) -> bool:
+        """The owner's answers to the waiting questions: added to the
+        requirements under Decisions (a blank one is left out), and the
+        planning run started.  False when planning is already going."""
+        with self.lock:
+            if self.planning(project):
+                return False
+            added = project.add_decisions(answers)
+            project.clear_questions()
+            project.log(model.STAGE_QUESTIONS, LOG_EVENT,
+                        f"{plural(added, 'answer')} added to the "
+                        f"requirements, under Decisions" if added else
+                        "Planning without answering the questions")
+            self._begin(project, None, model.STAGE_PLAN)
+            return True
 
     def launch(self, project: Project) -> bool:
         """Ask the agent how the project is started; False when that is

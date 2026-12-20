@@ -19,7 +19,9 @@ import os
 import re
 import shlex
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Tuple
+
+from .guard import DEFAULT_TEST_FILES
 
 DEFAULT_ROOT = "~/yardarm-projects"
 #: Where the projects lived when yardarm was called dropbuild: used when it
@@ -54,6 +56,12 @@ BUILTIN_PROFILES: Dict[str, Dict[str, str]] = {
 #: The agent used when nothing says otherwise.
 DEFAULT_AGENT = "codex"
 
+#: The most parallel runs one ticket's stage may be fanned out into.
+MAX_FAN_OUT = 8
+
+#: The stages that can have an agent of their own (``use_<stage>``).
+STAGE_AGENT_KEYS = ("design", "implement", "test", "review")
+
 #: How an agent's output is read: plain text, or Claude Code's JSON events.
 OUTPUT_KINDS = ("text", "claude-stream-json")
 
@@ -71,12 +79,30 @@ git = yes
 ; Which agent does the work: codex (the default) or claude, or the name of an
 ; [agent:<name>] section of your own.  A project can choose its own.
 use = codex
+; An agent for one stage of every project, so that the agent that judges a
+; ticket need not be the one that built it: use_design, use_implement,
+; use_test, use_review.  Blank uses the project's agent.  A project can set
+; its own per stage (Project > Agent > By stage).
+use_design =
+use_implement =
+use_test =
+use_review =
+; Which files a tester may change: the tests.  A pattern ending in / is a
+; directory anywhere in the path; any other is matched against the file's
+; name.  A tester's change to any other file is undone and fails the ticket.
+test_files = tests/, test/, __tests__/, spec/, test_*.py, *_test.py, conftest.py, *_test.go, *.test.js, *.test.ts, *.spec.js, *.spec.ts, *_spec.rb
 ; How many agent runs may go at once, across every project.  Each run is
 ; many processes -- the agent, a shell per command, builds, installs, tests --
 ; so keep this small on a laptop.
 max_parallel = 2
-; How many of those may work on one project at once.
+; How many tickets of one project may be worked on at once.
 project_parallel = 1
+; How many testers may check one ticket at once.  Above 1, a ticket's
+; acceptance criteria are shared out among that many test runs going side by
+; side, and the ticket passes only if every one of them passes.  Each tester
+; is a run of its own and counts toward max_parallel.  A project can set its
+; own (Project > Parallel work).
+fan_out = 1
 ; If the agents' processes, all of them together, ever pass this many, every
 ; run is stopped and every project paused, before they take the machine
 ; over.  0 turns the check off.
@@ -97,6 +123,18 @@ design_attempts = 3
 ; A run that takes longer than this many minutes is stopped and counted as
 ; a failure.
 timeout_minutes = 60
+; Whether a code ticket that passes testing has its diff reviewed, by up to
+; three reviewers side by side (correctness, the tests, and security, errors
+; and scope), before it goes to Review.  A blocking finding sends it back.
+; A project can turn it on or off for itself (Project > Code review).
+review = yes
+; Whether planning (P) first has the agent read the requirements and ask
+; you about what they leave open; your answers are added to them, under
+; Decisions, before the tickets are planned.
+questions = yes
+; How long the project's own checks (its check command, run by yardarm
+; after a tester's PASS) may take before they are stopped and fail.
+check_minutes = 15
 ; The most tokens (read and written, not counting cached reads) one ticket
 ; may use before it is moved to Blocked for a person to look at; 0 for no
 ; cap.  Moving the ticket on again gives it the same allowance afresh.
@@ -193,12 +231,23 @@ class Settings:
     agent: str = DEFAULT_AGENT
     max_parallel: int = 2
     project_parallel: int = 1
+    #: How many parallel runs one ticket's fanned-out stage may use.
+    fan_out: int = 1
+    #: An agent for one stage of every project: stage -> profile name.
+    stage_agents: Dict[str, str] = field(default_factory=dict)
+    #: Which files a tester may change (see yardarm.guard.matches).
+    test_files: Tuple[str, ...] = DEFAULT_TEST_FILES
     max_processes: int = 300
     max_memory: int = 50
     nice: int = 10
     max_attempts: int = 3
     design_attempts: int = 3
     timeout_minutes: float = 60.0
+    check_minutes: float = 15.0
+    #: Whether code tickets are reviewed after testing.
+    review: bool = True
+    #: Whether planning first asks the owner about the requirements.
+    questions: bool = True
     ticket_tokens: int = 0
     usd_per_million_input: float = 0.0
     usd_per_million_output: float = 0.0
@@ -358,6 +407,16 @@ def load() -> Settings:
         .strip() or DEFAULT_AGENT
     settings.max_parallel = _int(parser, "agent", "max_parallel", 2)
     settings.project_parallel = _int(parser, "agent", "project_parallel", 1)
+    settings.fan_out = min(MAX_FAN_OUT, _int(parser, "agent", "fan_out", 1))
+    for stage in STAGE_AGENT_KEYS:
+        name = parser.get("agent", f"use_{stage}", fallback="").strip()
+        if name:
+            settings.stage_agents[stage] = name
+    files = parser.get("agent", "test_files", fallback="")
+    patterns = tuple(p.strip() for p in files.replace("\n", ",").split(",")
+                     if p.strip())
+    if patterns:
+        settings.test_files = patterns
     settings.max_processes = _int(parser, "agent", "max_processes", 300,
                                   low=0)
     settings.nice = min(19, _int(parser, "agent", "nice", 10, low=0))
@@ -370,6 +429,20 @@ def load() -> Settings:
             1.0, parser.getfloat("agent", "timeout_minutes", fallback=60.0))
     except ValueError:
         settings.timeout_minutes = 60.0
+    try:
+        settings.review = parser.getboolean("agent", "review", fallback=True)
+    except ValueError:
+        settings.review = True
+    try:
+        settings.questions = parser.getboolean("agent", "questions",
+                                               fallback=True)
+    except ValueError:
+        settings.questions = True
+    try:
+        settings.check_minutes = max(
+            1.0, parser.getfloat("agent", "check_minutes", fallback=15.0))
+    except ValueError:
+        settings.check_minutes = 15.0
     settings.ticket_tokens = _int(parser, "agent", "ticket_tokens", 0, low=0)
     for key in ("usd_per_million_input", "usd_per_million_output"):
         try:

@@ -12,7 +12,8 @@ INTRO = (
     "requirements, its tickets and its code. While yardarm is open, every "
     "running project's tickets in Backlog, In Process and Testing are worked "
     "on, several at once: each ticket is first written up as a full design "
-    "document, then built, then tested. Passing tickets wait in Review for "
+    "document, then built, then tested, then its code reviewed. Passing "
+    "tickets wait in Review for "
     "you; only you move a ticket from Review to Done, unless you let the "
     "project approve its own (Project > Auto-approve tickets). A ticket the "
     "agent cannot finish goes to Blocked with a comment saying why."
@@ -29,12 +30,17 @@ SECTIONS = (
                         "picked up again next time."),
         ("Bksp  q", "Back to the previous screen."),
         ("r  F2", "Edit the project's requirements."),
+        ("C", "Edit the project's conventions, workspace/AGENTS.md: how it "
+              "is built, run and tested. Every run reads it."),
         ("s  F5", "Start processing the project."),
         ("p  F6", "Pause processing: stop running work now, or let it "
                   "finish."),
         ("R", "Restart from the current state: stop, re-read the project "
               "from disk, clear retry counts, start again."),
-        ("P", "Plan tickets from the requirements (added to the Backlog)."),
+        ("P", "Plan tickets from the requirements (added to the Backlog). "
+              "The agent first asks about what they leave open; your "
+              "answers go into them under Decisions. P again answers "
+              "questions that wait."),
         ("K", "Stop every agent run now, everything they started with them, "
               "and pause every project. The status line counts the agents' "
               "processes; past max_processes (300) yardarm does this itself."),
@@ -64,6 +70,11 @@ SECTIONS = (
         ("F4", "The activity log, full size."),
         ("F8", "Restart from the current state."),
         ("F9", "Plan tickets from the requirements."),
+        ("a", "Archive the project (asks first): it goes from this list, "
+              "and nothing else about it changes. On an archived project, "
+              "a brings it back."),
+        ("H", "Show archived projects too, marked as such, or hide them "
+              "again (also View > Archived projects too)."),
     )),
     HelpSection("Board", (
         ("Left/Right Tab", "Move between columns."),
@@ -114,8 +125,16 @@ SECTIONS = (
     HelpSection("The columns", (
         ("Backlog", "Waiting. The design document is written here first."),
         ("In Process", "Being built by the agent."),
-        ("Testing", "Being checked against its acceptance criteria. A "
-                    "failure sends it back to In Process."),
+        ("Testing", "Being checked against its acceptance criteria, by "
+                    "several testers side by side with fan_out above 1; "
+                    "then yardarm runs the project's own checks (Project > "
+                    "Check command). A failure sends it back to In "
+                    "Process, and so does a tester's change to anything "
+                    "but the tests (test_files), which is undone. Project "
+                    "> Agent > By stage gives testing an agent of its "
+                    "own. Then up to three reviewers read the diff side by "
+                    "side (Project > Code review): a blocking finding "
+                    "sends it back, the rest wait on the ticket for you."),
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment. Or it "
                     "waits for the tickets it depends on, and goes back by "
@@ -135,9 +154,16 @@ SECTIONS = (
         ("Build", "The book as one page: title, copyright, contents, "
                   "chapters, index. Print it to PDF for paper."),
         ("Check", "What the book's frame is missing: listed chapters, ids, "
-                  "links, index marks."),
+                  "links, index marks. And what it shows of the program "
+                  "that is not so: flags --help does not list, {.run} "
+                  "blocks that print something else."),
         ("Docs tickets", "Marked 'manual' on the board. Each merged code "
                          "ticket leaves one behind to bring the manual up "
-                         "to date; they skip the design."),
+                         "to date, with its acceptance criteria as the "
+                         "reviewer's checklist; they skip the design."),
+        ("Whole manual", "The first edition and Update it all: an outline, "
+                         "then a writer for each chapter (up to fan_out side "
+                         "by side; a failed chapter is written again alone), "
+                         "then one editor, then the review."),
     )),
 )

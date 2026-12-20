@@ -10,6 +10,37 @@ import os
 from yardarm import manual
 
 
+#: The program good_files() describes, beside its manual (DB-025).
+TODO_PROGRAM = """\
+import argparse
+import sys
+
+parser = argparse.ArgumentParser(prog="todo")
+commands = parser.add_subparsers(dest="command")
+add = commands.add_parser("add", help="add a todo")
+add.add_argument("text")
+add.add_argument("--due", metavar="DATE")
+add.add_argument("--list", metavar="NAME")
+add.add_argument("-q", "--quiet", action="store_true")
+commands.add_parser("list", help="list the todos")
+args = parser.parse_args()
+if args.command == "add":
+    print("added 1")
+elif args.command == "list":
+    print("1  milk")
+    print("2  bread")
+else:
+    parser.print_help()
+    sys.exit(2)
+"""
+
+
+def todo_run_command() -> str:
+    import shlex
+    import sys
+    return f"{shlex.quote(sys.executable)} todo.py"
+
+
 def good_files(name: str = "Todo") -> dict:
     """A small manual that passes the check, as {path: text} under manual/."""
     book = {
@@ -54,6 +85,7 @@ def good_files(name: str = "Todo") -> dict:
         "manual/chapters/03-glossary.md":
             "# Glossary {#glossary}\n\n**due date**: when it is due.\n",
         "manual/motif.json": json.dumps(manual.MOTIFS[0].to_dict()),
+        "todo.py": TODO_PROGRAM,
     }
 
 
@@ -172,3 +204,18 @@ def test_a_cover_that_reaches_outside_itself_is_refused(tmp_path):
     assert "holds a <script>" in problems
     path, _ = manual.build_html(directory, str(tmp_path / "out.html"))
     assert "<script>" not in open(path, encoding="utf-8").read()
+
+
+def test_an_outline_is_listed_in_the_book(tmp_path):
+    """DB-026: yardarm lists a whole manual's outline in book.json."""
+    directory = str(tmp_path / "manual")
+    manual.create(directory, "Todo", "Martin", manual.MOTIFS[0])
+    manual.apply_outline(directory, {"story": "", "parts": [
+        {"title": "Using It", "file": "parts/1-using-it.md", "chapters": [
+            {"file": "chapters/01-a.md"}, {"file": "chapters/02-b.md"}]}]})
+    book = manual.load_book(directory)
+    assert book["front"] == ["chapters/00-preface.md"]
+    assert book["parts"] == [{"file": "parts/1-using-it.md", "chapters": [
+        "chapters/01-a.md", "chapters/02-b.md"]}]
+    with open(os.path.join(directory, "parts", "1-using-it.md")) as handle:
+        assert handle.read() == "# Using It {.part}\n"

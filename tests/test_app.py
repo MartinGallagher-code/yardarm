@@ -15,11 +15,12 @@ import pytest
 from yardarm import app as app_module
 from yardarm import config, model, theme
 from yardarm.app import App, FKEYS, LETTERS, MENUS, main
+from yardarm.store import Project
 from yardarm.views import (BoardView, FilesView, FileView, LogView,
                              ProjectsView, RunLogView, TicketView)
 
 from support import (ScriptedDialogs, StubScreen, good_design, screen_text,
-                     script_keys, with_curses_screen)
+                     script_keys, wait_for, with_curses_screen)
 
 
 @pytest.fixture
@@ -184,6 +185,72 @@ def test_plan(app, monkeypatch, engine, script):
     engine.shutdown(grace=10)
 
 
+QUESTIONS = [{"question": "Should a due date carry a time?",
+              "why": "Times need a time zone."},
+             {"question": "Can a todo be in two lists?", "why": ""}]
+
+
+def test_waiting_questions_are_answered_with_p(app, monkeypatch, engine,
+                                               script, settings):
+    settings.questions = True
+    project = project_with_board(app)
+    key(app, "P")
+    assert "reading Todo app's requirements" in app.message
+    wait_for(lambda: not engine.planning(project), what="planning")
+    project.set_questions(QUESTIONS)
+    scripted = ScriptedDialogs(monkeypatch, menu=[0],
+                               prompt=["Dates only.", None])
+    key(app, "P")
+    menu = scripted.seen[0]
+    assert menu[1] == "Questions · Todo app"
+    assert "2 questions" in menu[3] and "Decisions" in menu[3]
+    first = scripted.seen[1]
+    assert first[1] == "Question 1 of 2"
+    assert "Should a due date carry a time?" in first[4]
+    assert "Why it matters: Times need a time zone." in first[4]
+    assert "Blank skips it. Esc plans with the answers so far." in first[4]
+    assert app.message == ("1 answer added to the requirements; planning "
+                           "tickets for Todo app with stub.")
+    assert "Dates only." in project.requirements
+    assert project.questions() == []
+    wait_for(lambda: not engine.planning(project), what="planning")
+    assert [c["stage"] for c in script.calls()] == ["questions", "plan",
+                                                    "plan"]
+    engine.shutdown(grace=10)
+
+
+def test_questions_can_wait_or_be_passed_over(app, monkeypatch, engine,
+                                              script):
+    project = project_with_board(app)
+    project.set_questions(QUESTIONS)
+    ScriptedDialogs(monkeypatch, menu=[None])
+    app.act("plan")
+    assert "The questions wait" in app.message
+    assert project.questions() == QUESTIONS
+    ScriptedDialogs(monkeypatch, menu=[1])
+    app.act("plan")
+    assert app.message == "Planning tickets for Todo app with stub."
+    assert project.questions() == []
+    assert "## Decisions" not in project.requirements
+    wait_for(lambda: not engine.planning(project), what="planning")
+    engine.shutdown(grace=10)
+
+
+def test_questions_that_arrive_open_by_themselves_once(app, monkeypatch):
+    project = project_with_board(app)
+    project.set_questions(QUESTIONS)
+    scripted = ScriptedDialogs(monkeypatch, menu=[2])
+    app.offer_questions()
+    assert scripted.seen[0][0] == "menu"
+    app.offer_questions()                    # not again for the same ones
+    assert len(scripted.seen) == 1
+    # Questions from before yardarm opened wait for P.
+    project.set_questions(QUESTIONS)
+    app.opened = project.questions_asked() + 1
+    app.offer_questions()
+    assert len(scripted.seen) == 1
+
+
 def test_plan_warns_about_empty_requirements(app, monkeypatch, ws, engine):
     with ws.lock:
         project = ws.create_project("Empty", git=False)
@@ -219,20 +286,89 @@ def test_requirements_in_an_outside_editor(app, monkeypatch, settings):
     assert scripted.messages()[0][1] == "Editor"
 
 
+def test_conventions_are_edited_with_c(app, monkeypatch):
+    project = project_with_board(app)
+    assert "## Stack" in project.conventions()
+    ScriptedDialogs(monkeypatch, edit=["# Todo: conventions\n\nUse tabs."])
+    key(app, "C")
+    assert project.conventions() == "# Todo: conventions\n\nUse tabs.\n"
+    assert "AGENTS.md saved" in app.message
+    log = [line.text for line in project.log_snapshot()]
+    assert "Conventions updated (AGENTS.md)" in log
+    ScriptedDialogs(monkeypatch, edit=[None])
+    key(app, "C")
+    assert project.conventions().endswith("Use tabs.\n")
+
+
+def test_a_project_without_conventions_is_offered_them(app, monkeypatch):
+    project = project_with_board(app)
+    os.remove(project.conventions_file)
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False])
+    app.act("conventions")
+    assert not os.path.exists(project.conventions_file)
+    assert "no AGENTS.md yet" in str(scripted.seen)
+    ScriptedDialogs(monkeypatch, confirm=[True], edit=[None])
+    app.act("conventions")
+    assert "## Done means" in project.conventions()
+    log = [line.text for line in project.log_snapshot()]
+    assert "Conventions file made: workspace/AGENTS.md" in log
+
+
 def test_agent_and_parallel(app, monkeypatch, settings):
     settings.profiles["zzz"] = settings.profiles["stub"]
     project = project_with_board(app)
-    ScriptedDialogs(monkeypatch, menu=[3], prompt=["3"])
+    scripted = ScriptedDialogs(monkeypatch, menu=[3], prompt=["3", "2"])
     app.act("agent")
     assert project.agent == "zzz"
     app.act("parallel")
     assert project.parallel == 3
+    assert project.fan_out == 2
+    assert "tickets of" in str(scripted.seen[1])
+    assert "testers" in str(scripted.seen[2])
+    assert "up to 3 tickets at once, 2 testers a ticket" in app.message
     ScriptedDialogs(monkeypatch, menu=[0], prompt=["many"])
     app.act("agent")
     assert project.agent == ""
     app.act("parallel")
     assert "not a number" in app.message
     assert project.parallel == 3
+    # A tester count that is not a number leaves the testers as they were;
+    # one past the most is held to it.
+    ScriptedDialogs(monkeypatch, prompt=["2", "few"])
+    app.act("parallel")
+    assert project.parallel == 2 and project.fan_out == 2
+    assert "the testers were not a number" in app.message
+    ScriptedDialogs(monkeypatch, prompt=["2", "99"])
+    app.act("parallel")
+    assert project.fan_out == 8
+
+
+def test_an_agent_for_each_stage(app, monkeypatch, settings):
+    settings.profiles["zzz"] = settings.profiles["stub"]
+    project = project_with_board(app)
+    # By stage... is the last choice; then test, then zzz; Esc, Esc.
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 4, None])
+    app.act("agent")
+    assert project.stage_agents == {"test": "zzz"}
+    assert "test now runs with" in app.message
+    stages = scripted.seen[1][2]
+    assert stages[2].startswith("Test") and "the project's agent" in stages[2]
+    assert "(no choice of its own)" in scripted.seen[2][2][0]
+    # The list now says the project chose it; the no-choice entry clears it.
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 0, None])
+    app.act("agent")
+    assert "this project's choice" in scripted.seen[1][2][2]
+    assert project.stage_agents == {}
+    # A stage of the settings' is named as such.
+    settings.stage_agents["design"] = "zzz"
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, None])
+    app.act("agent")
+    assert "the settings' use_design" in scripted.seen[1][2][0]
+    # Choosing the project's agent says which stages keep their own.
+    project.stage_agents["test"] = "zzz"
+    ScriptedDialogs(monkeypatch, menu=[0])
+    app.act("agent")
+    assert "except where a stage has its own (test)" in app.message
 
 
 def test_auto_approve_asks_before_it_goes_on(app, monkeypatch, settings):
@@ -857,7 +993,10 @@ def test_w_opens_a_file_with_its_app(app, monkeypatch, tmp_path):
     scripted = ScriptedDialogs(monkeypatch, menu=[0])
     app.handle_key(ord("W"))
     menu = scripted.seen[0]
-    assert sorted(menu[2]) == ["docs/guide.pdf", "docs/notes.txt"]
+    # The conventions files every project has are offered too.
+    assert sorted(menu[2]) == ["AGENTS.md", "CLAUDE.md", "docs/guide.pdf",
+                               "docs/notes.txt"]
+    assert menu[2][0].startswith("docs/")             # newest first
     assert "my-viewer --new" in menu[3]
     argv, detached = launched[0]
     assert argv[:2] == ["my-viewer", "--new"] and detached
@@ -1101,6 +1240,32 @@ def test_the_owners_run_command(app, monkeypatch, no_screen):
     assert project.run_override == ""
 
 
+def test_the_owners_check_command(app, monkeypatch):
+    project = project_with_board(app)
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "check_command"]
+    assert entry, "Project > Check command is in the menu"
+    scripted = ScriptedDialogs(monkeypatch, prompt=["pytest -q && ruff ."])
+    app.act("check_command")
+    assert project.check_override == "pytest -q && ruff ."
+    assert project.checks == "pytest -q && ruff ."
+    assert "After every PASS, yardarm runs: pytest -q && ruff ." \
+        in app.message
+    assert "join them with &&" in str(scripted.seen[0])
+    # The agent's is named, and is what blank goes back to.
+    project.check_command = "make check"
+    scripted = ScriptedDialogs(monkeypatch, prompt=[""])
+    app.act("check_command")
+    assert "The agent's: make check" in str(scripted.seen[0])
+    assert project.check_override == "" and project.checks == "make check"
+    assert "the agent's is used: make check" in app.message
+    # Offered back unchanged, or cancelled: nothing changes.
+    ScriptedDialogs(monkeypatch, prompt=["make check"])
+    app.act("check_command")
+    ScriptedDialogs(monkeypatch, prompt=[None])
+    app.act("check_command")
+    assert project.check_override == ""
+
 
 # ---------------------------------------------------------------------------
 # Holding a ticket, and cancelling one
@@ -1185,3 +1350,74 @@ def test_the_ticket_page_says_held_and_cancelled(app, ws):
     app.views.pop()
     text = draw(app, TicketView(project, gone.id))
     assert "cancelled: never worked on" in text and "Cancelled" in text
+
+
+# ---------------------------------------------------------------------------
+# Archiving a project (DB-028)
+# ---------------------------------------------------------------------------
+
+def test_archiving_hides_a_project_and_H_shows_it_again(app, monkeypatch):
+    with app.ws.lock:
+        keep = app.ws.create_project("Alpha", git=False)
+        hide = app.ws.create_project("Beta", git=False)
+    projects = app.views[0]
+    projects.select(app, hide)
+    # Asked first; No keeps it.
+    scripted = ScriptedDialogs(monkeypatch, confirm=[False, True])
+    key(app, "a")
+    assert not hide.archived
+    assert "Nothing is deleted" in str(scripted.seen[0])
+    key(app, "a")
+    assert hide.archived
+    assert "Beta is archived" in app.message
+    assert projects.projects(app) == [keep]
+    with app.ws.lock:
+        assert Project(hide.path).load().archived     # kept on disk
+    assert os.path.isdir(hide.path)                    # nothing deleted
+    # H lists every project, archived ones too; a brings one back.
+    key(app, "H")
+    assert app.show_archived
+    assert projects.projects(app) == [keep, hide]
+    assert "Archived projects shown (1)" in app.message
+    entry = [i for i in app._menu_items(3) if i.get("name") ==
+             "show_archived"]
+    assert entry and entry[0]["checked"]
+    projects.select(app, hide)
+    ScriptedDialogs(monkeypatch)                       # no question
+    key(app, "a")
+    assert not hide.archived
+    assert "back on the projects screen" in app.message
+    key(app, "H")
+    assert not app.show_archived
+    assert projects.projects(app) == [keep, hide]
+
+
+def test_archiving_from_its_board_goes_back_to_the_projects(app,
+                                                           monkeypatch):
+    project = project_with_board(app)
+    project.state = model.RUNNING
+    scripted = ScriptedDialogs(monkeypatch, confirm=[True])
+    app.act("archive")
+    assert "goes on working while it is hidden" in str(scripted.seen[0])
+    assert project.archived and project.state == model.RUNNING
+    assert len(app.views) == 1
+    assert app.project() is None
+    entry = [i for i in app._menu_items(1) if i.get("name") == "archive"]
+    assert entry and entry[0].get("disabled")
+
+
+def test_code_review_can_be_turned_off_for_a_project(app, settings):
+    project = project_with_board(app)
+    settings.review = True
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "code_review"]
+    assert entry and entry[0]["checked"]
+    app.act("code_review")
+    assert project.review is False
+    assert "code review off" in app.message
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "code_review"]
+    assert not entry[0]["checked"]
+    app.act("code_review")
+    assert project.review is None          # follows the settings again
+    assert "code review on" in app.message
