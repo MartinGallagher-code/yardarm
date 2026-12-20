@@ -28,7 +28,6 @@ class FakeOllama:
     def __init__(self) -> None:
         self.tools = True
         self.pull_error = ""
-        self.pulls = 0
         self.created: list = []
         self.asked: list = []
         self.files: dict = {}
@@ -66,7 +65,6 @@ class FakeOllama:
                 body = json.loads(self.rfile.read(
                     int(self.headers["Content-Length"])))
                 if self.path == "/api/pull":
-                    outer.pulls += 1
                     self.send_response(200)
                     self.end_headers()
                     if outer.pull_error:
@@ -140,9 +138,7 @@ def _tgz(files: dict) -> bytes:
 # -- choosing -------------------------------------------------------------------
 def test_the_recommendation_follows_the_memory():
     assert localmodel.recommended(24.0).tag == "qwen3.5:9b"
-    assert localmodel.recommended(32.0).tag == "qwen3-coder:30b"
-    assert localmodel.recommended(16.0).tag == "qwen3.5:9b"
-    assert localmodel.fits(localmodel.CATALOGUE[-1], 16.0)
+    assert localmodel.recommended(32.0).tag == "qwen3.5:27b"
     assert localmodel.recommended(128.0).tag == localmodel.CATALOGUE[0].tag
     # Too little for any: the smallest, rather than nothing.
     assert localmodel.recommended(8.0).tag == "qwen3.5:9b"
@@ -160,10 +156,7 @@ def test_names_and_release_files():
     assert localmodel.asset_name("Linux", "aarch64") == \
         "ollama-linux-arm64.tar.zst"
     assert localmodel.asset_name("Windows", "AMD64") == ""
-    memory = localmodel.memory_gb()
-    assert memory > 0
-    # In 2**30-byte GB, as Apple counts: a whole number on a Mac or PC.
-    assert abs(memory - round(memory)) < 0.6 or sys.platform != "darwin"
+    assert localmodel.memory_gb() > 0
 
 
 def test_describe():
@@ -405,12 +398,12 @@ def test_setup_downloads_and_starts_ollama_when_none_runs(
     try:
         fake.up = False
 
-        def start(url, command, wait=60.0):
+        def start(url, command):
             calls.append(command)
             fake.up = True
-            return FakeProcess(command), ""
+            return ""
 
-        monkeypatch.setattr(localmodel, "start_server", start)
+        monkeypatch.setattr(localmodel, "ensure_server", start)
         outcome = localmodel.setup("m", url=fake.url)
     finally:
         fake.close()
@@ -443,98 +436,3 @@ def test_the_command_line_runs_the_setup(monkeypatch, capsys):
     monkeypatch.setattr(localmodel, "setup", failing)
     assert app.main(["--local-model"]) == 1
     assert "no luck" in capsys.readouterr().err
-
-
-# -- an Ollama too old for the model (DB-030) ---------------------------------------
-TOO_OLD = ("pull model manifest: 412: \nThe model you are attempting to pull "
-           "requires a newer version of Ollama.\n")
-
-
-class FakeProcess:
-    def __init__(self, name):
-        self.name = name
-
-
-def test_a_too_old_ollama_the_setup_started_is_replaced(claude_on_path,
-                                                        monkeypatch):
-    fake = FakeOllama()
-    fake.up = False
-    fake.pull_error = TOO_OLD
-    events = []
-    monkeypatch.setattr(localmodel, "find_ollama", lambda: "/old/ollama")
-
-    def start(url, command, wait=60.0):
-        events.append(("start", command))
-        fake.up = True
-        if command.startswith("/new/"):
-            fake.pull_error = ""
-        return FakeProcess(command), ""
-
-    def stop(process, url, wait=15.0):
-        events.append(("stop", process.name))
-        fake.up = False
-
-    monkeypatch.setattr(localmodel, "start_server", start)
-    monkeypatch.setattr(localmodel, "stop_server", stop)
-    monkeypatch.setattr(localmodel, "download_ollama", lambda *a: events.append(
-        ("download",)) or "/new/ollama")
-    seen = []
-    try:
-        outcome = localmodel.setup("m", url=fake.url,
-                                   progress=lambda *a: seen.append(a[0]))
-    finally:
-        fake.close()
-    assert events == [("start", "/old/ollama serve"),
-                      ("stop", "/old/ollama serve"), ("download",),
-                      ("start", "/new/ollama serve")]
-    assert fake.pulls == 2
-    assert any("too old for m" in what for what in seen)
-    assert config.load().profiles["local"].serve == "/new/ollama serve"
-    assert any("downloaded" in note for note in outcome.notes)
-
-
-def test_a_too_old_ollama_already_running_is_named(ollama, claude_on_path):
-    ollama.pull_error = TOO_OLD
-    path = config.ensure_config()
-    before = open(path, encoding="utf-8").read()
-    with pytest.raises(SetupError) as caught:
-        localmodel.setup("m", url=ollama.url)
-    message = str(caught.value)
-    assert "already running" in message and "9.9.9" in message
-    assert "ollama.com/download" in message
-    assert not isinstance(caught.value, localmodel.TooOld)
-    assert open(path, encoding="utf-8").read() == before
-
-
-def test_other_pull_errors_are_not_too_old(ollama):
-    ollama.pull_error = "file does not exist"
-    with pytest.raises(SetupError) as caught:
-        localmodel.pull(ollama.url, "m")
-    assert not isinstance(caught.value, localmodel.TooOld)
-    ollama.pull_error = TOO_OLD
-    with pytest.raises(localmodel.TooOld, match="newer version"):
-        localmodel.pull(ollama.url, "m")
-
-
-def test_yardarms_own_ollama_comes_before_the_path(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    on_path = tmp_path / "bin"
-    on_path.mkdir()
-    (on_path / "ollama").write_text("#!/bin/sh\n")
-    (on_path / "ollama").chmod(0o755)
-    monkeypatch.setenv("PATH", str(on_path))
-    assert localmodel.find_ollama() == str(on_path / "ollama")
-    own = tmp_path / "data" / "yardarm" / "ollama"
-    own.mkdir(parents=True)
-    (own / "ollama").write_text("#!/bin/sh\n")
-    (own / "ollama").chmod(0o755)
-    assert localmodel.find_ollama() == str(own / "ollama")
-
-
-def test_start_and_stop_a_real_process(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    url = "http://127.0.0.1:9"
-    process, problem = localmodel.start_server(url, "sleep 30", wait=1)
-    assert process is None and "nothing answered" in problem
-    process, problem = localmodel.start_server(url, "true", wait=5)
-    assert process is None

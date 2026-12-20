@@ -40,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional
 
 from . import config
 
@@ -55,7 +55,7 @@ CONTEXT = 65536
 PROFILE = "local"
 #: Memory a model needs beyond its own size: the 64k context and room to
 #: work, in GB.
-OVERHEAD_GB = 5.0
+OVERHEAD_GB = 6.0
 #: The share of the machine's memory a model and its context may take.
 MEMORY_SHARE = 0.75
 
@@ -85,10 +85,6 @@ class SetupError(Exception):
     """A step failed; the message says which and what to do."""
 
 
-class TooOld(SetupError):
-    """The Ollama answering is too old for the model asked for."""
-
-
 class Cancelled(SetupError):
     """The person stopped the setup."""
 
@@ -103,19 +99,18 @@ def _quiet(what: str, done: int, total: int) -> None:
 
 # -- the machine ----------------------------------------------------------------
 def memory_gb() -> float:
-    """The machine's memory in GB as Apple and the model sizes count it
-    (2**30 bytes: a 16 GB Mac is 16), or 0 when it cannot be told."""
+    """The machine's memory in GB, or 0 when it cannot be told."""
     try:
         pages = os.sysconf("SC_PHYS_PAGES")
         size = os.sysconf("SC_PAGE_SIZE")
         if pages > 0 and size > 0:
-            return pages * size / 2**30
+            return pages * size / 1e9
     except (ValueError, OSError, AttributeError):
         pass
     try:
         out = subprocess.run(["sysctl", "-n", "hw.memsize"],
                              capture_output=True, text=True, timeout=5)
-        return int(out.stdout.strip()) / 2**30
+        return int(out.stdout.strip()) / 1e9
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0.0
 
@@ -152,18 +147,13 @@ def own_ollama_dir() -> str:
 
 
 def find_ollama() -> str:
-    """The ``ollama`` program: yardarm's own copy (it is only there
-    because another was missing or too old), on the PATH, or inside the
-    Ollama app; "" when there is none."""
-    own = own_ollama_dir()
-    places = [os.path.join(own, "ollama"), os.path.join(own, "bin", "ollama")]
-    for place in places:
-        if os.path.isfile(place) and os.access(place, os.X_OK):
-            return place
+    """The ``ollama`` program: on the PATH, yardarm's own copy, or inside
+    the Ollama app; "" when there is none."""
     found = shutil.which("ollama")
     if found:
         return found
-    places = []
+    own = own_ollama_dir()
+    places = [os.path.join(own, "ollama"), os.path.join(own, "bin", "ollama")]
     for apps in ("/Applications", os.path.expanduser("~/Applications")):
         places.append(os.path.join(apps, "Ollama.app", "Contents",
                                    "Resources", "ollama"))
@@ -334,61 +324,35 @@ def server_log() -> str:
     return os.path.join(data_dir(), "ollama-serve.log")
 
 
-def start_server(url: str, command: str, wait: float = 60.0
-                 ) -> Tuple[Optional[subprocess.Popen], str]:
-    """Start ``command`` (an Ollama server) for ``url``: the process and
-    "" once it answers, else what went wrong.
+def ensure_server(url: str, command: str, wait: float = 60.0) -> str:
+    """Start ``command`` (an Ollama server) unless something answers at
+    ``url`` already; "" once one answers, else what went wrong.
 
     The server is started in a session of its own, so it outlives the run
     and yardarm and serves the next run too.
     """
+    if server_version(url):
+        return ""
     if not command.strip():
-        return None, f"nothing answers at {url}, and no serve command is set"
+        return f"nothing answers at {url}, and no serve command is set"
     os.makedirs(data_dir(), exist_ok=True)
     env = dict(os.environ)
     host = url.split("://", 1)[-1].rstrip("/")
     env.setdefault("OLLAMA_HOST", host)
     try:
         with open(server_log(), "ab") as log:
-            process = subprocess.Popen(
-                shlex.split(command), stdin=subprocess.DEVNULL, stdout=log,
-                stderr=log, env=env, start_new_session=True)
+            subprocess.Popen(shlex.split(command), stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=log, env=env,
+                             start_new_session=True)
     except (OSError, ValueError) as exc:
-        return None, f"could not start {command!r}: {exc}"
+        return f"could not start {command!r}: {exc}"
     deadline = time.time() + wait
     while time.time() < deadline:
         if server_version(url):
-            return process, ""
-        if process.poll() is not None:
-            break
+            return ""
         time.sleep(0.5)
-    stop_server(process, url)
-    return None, (f"started {command!r}, but nothing answered at {url}; "
-                  f"see {server_log()}")
-
-
-def stop_server(process: subprocess.Popen, url: str,
-                wait: float = 15.0) -> None:
-    """Stop a server :func:`start_server` started, and wait until nothing
-    answers at ``url``."""
-    for sig_send in (process.terminate, process.kill):
-        if process.poll() is None:
-            try:
-                sig_send()
-                process.wait(wait)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-    deadline = time.time() + wait
-    while server_version(url, timeout=1.0) and time.time() < deadline:
-        time.sleep(0.3)
-
-
-def ensure_server(url: str, command: str, wait: float = 60.0) -> str:
-    """Start ``command`` unless something answers at ``url`` already; ""
-    once one answers, else what went wrong."""
-    if server_version(url):
-        return ""
-    return start_server(url, command, wait)[1]
+    return (f"started {command!r}, but nothing answered at {url} within "
+            f"{wait:.0f} s; see {server_log()}")
 
 
 # -- the model -----------------------------------------------------------------
@@ -407,7 +371,8 @@ def pull(url: str, tag: str, progress: Progress = _quiet,
                 except ValueError:
                     continue
                 if event.get("error"):
-                    _refused(tag, str(event["error"]))
+                    raise SetupError(f"Ollama could not pull {tag}: "
+                                     f"{event['error']}")
                 status = str(event.get("status", ""))
                 if status.startswith("pulling") and event.get("total"):
                     status = f"Downloading {tag}"
@@ -416,15 +381,8 @@ def pull(url: str, tag: str, progress: Progress = _quiet,
                 if status == "success":
                     return
     except (OSError, urllib.error.URLError) as exc:
-        _refused(tag, _error_text(exc), exc)
+        raise SetupError(f"Ollama could not pull {tag}: {_error_text(exc)}") from exc
     raise SetupError(f"Ollama stopped pulling {tag} before it finished.")
-
-
-def _refused(tag: str, text: str, cause: Optional[Exception] = None):
-    """Raise the pull's refusal: :class:`TooOld` when Ollama says the model
-    needs a newer Ollama."""
-    kind = TooOld if "newer version" in text.lower() else SetupError
-    raise kind(f"Ollama could not pull {tag}: {text.strip()}") from cause
 
 
 def capabilities(url: str, model: str) -> List[str]:
@@ -533,45 +491,20 @@ def setup(tag: str, make_default: bool = True, progress: Progress = _quiet,
     binary = find_ollama()
     progress("Looking for Ollama", 0, 0)
     version = server_version(url)
-    started: Optional[subprocess.Popen] = None
-
-    def download() -> str:
-        got = download_ollama(progress, cancel, releases)
-        outcome.notes.append(f"Ollama downloaded to {os.path.dirname(got)}")
-        return got
-
-    def start() -> subprocess.Popen:
-        progress("Starting Ollama", 0, 0)
-        process, problem = start_server(url, serve_command(binary))
-        if process is None:
-            raise SetupError(f"Ollama would not start: {problem}")
-        outcome.notes.append(f"Ollama {server_version(url)} started at {url}")
-        return process
-
     if version:
         outcome.notes.append(f"Ollama {version} was already running at {url}")
     else:
         if not binary:
-            binary = download()
-        started = start()
+            binary = download_ollama(progress, cancel, releases)
+            outcome.notes.append(f"Ollama downloaded to {os.path.dirname(binary)}")
+        progress("Starting Ollama", 0, 0)
+        problem = ensure_server(url, serve_command(binary))
+        if problem:
+            raise SetupError(f"Ollama would not start: {problem}")
+        outcome.notes.append(f"Ollama {server_version(url)} started at {url}")
     if cancel.is_set():
         raise Cancelled("stopped")
-    try:
-        pull(url, tag, progress, cancel)
-    except TooOld:
-        if started is None:
-            raise SetupError(
-                f"The Ollama already running at {url} (version {version}) "
-                f"is too old for {tag}. Update it -- quit the Ollama app and "
-                f"install the latest from https://ollama.com/download, or "
-                f"stop that server so yardarm starts its own -- then try "
-                f"again.") from None
-        progress(f"Ollama {server_version(url)} is too old for {tag}: "
-                 f"getting the latest", 0, 0)
-        stop_server(started, url)
-        binary = download()
-        started = start()
-        pull(url, tag, progress, cancel)
+    pull(url, tag, progress, cancel)
     if "tools" not in capabilities(url, tag):
         raise SetupError(f"{tag} cannot call tools, and an agent must, to "
                          f"read and change files. Choose another model.")
