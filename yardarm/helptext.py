@@ -28,6 +28,9 @@ SECTIONS = (
         ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
                              "on a model in Ollama's cloud, with your "
                              "Ollama API key."),
+        ("≡ > Antigravity", "Add the agent 'agy': Google's Antigravity "
+                            "CLI, signed in with your own Google account "
+                            "(agy login)."),
         ("≡ > Google Gemini", "Add the agent 'gemini': Google's Gemini CLI "
                               "on a Gemini model, with your Gemini API "
                               "key."),

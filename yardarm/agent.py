@@ -11,8 +11,9 @@ the engine gives every run a thread of its own -- and ends with a
 
 **The final message** is what the verdict is read from.  Codex writes it to
 the file named by ``-o`` (``{last_message}`` in the command); Claude Code's
-``stream-json`` output ends with a ``result`` event that carries it; for any
-other agent it is the tail of the output.
+``stream-json`` output ends with a ``result`` event that carries it, and so
+does the Antigravity CLI's (``agy-stream-json``, which is sent its task as
+one JSON message); for any other agent it is the tail of the output.
 
 **Tokens** are read from whatever the agent reports (:class:`UsageMeter`):
 Claude Code's ``result`` event, codex's ``turn.completed`` events when it
@@ -36,7 +37,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Deque, List, Optional
+from typing import Any, Callable, Deque, List, Optional
 
 from . import procs
 
@@ -143,6 +144,17 @@ class UsageMeter:
             fresh = max(0, fresh - cached)
         return Usage(input=fresh, output=num("output_tokens"), cached=cached)
 
+    @staticmethod
+    def _from_agy(counts: dict) -> Usage:
+        """The Antigravity CLI's counts: thinking is billed as output."""
+        def num(key: str) -> int:
+            value = counts.get(key)
+            return int(value) if isinstance(value, (int, float)) \
+                and value > 0 else 0
+        return Usage(input=num("input_tokens"),
+                     output=num("output_tokens") + num("thinking_tokens"),
+                     cached=num("cache_read_tokens"))
+
     def feed(self, raw: str) -> None:
         text = raw.strip()
         if text.startswith("{"):
@@ -151,6 +163,12 @@ class UsageMeter:
             except ValueError:
                 event = None
             if isinstance(event, dict):
+                if event.get("event") == "result" and \
+                        isinstance(event.get("result"), dict):
+                    counts = event["result"].get("usage")
+                    if isinstance(counts, dict):
+                        self._result = self._from_agy(counts)
+                    return
                 kind = event.get("type")
                 counts = event.get("usage")
                 if kind == "result" and isinstance(counts, dict):
@@ -298,6 +316,88 @@ class ClaudeStream:
                 bits.append(f"${cost:.2f}")
             return [f"result: {', '.join(bits)}"]
         return []
+
+
+#: The fields an Antigravity CLI step may carry something readable in.
+_AGY_TEXT_KEYS = ("text", "content", "message", "summary", "description",
+                  "command", "path", "file_path", "query", "title")
+
+
+def _agy_text(data, depth: int = 0) -> str:
+    """The first readable string in an Antigravity CLI event, looked for
+    under :data:`_AGY_TEXT_KEYS`; "" for none."""
+    if depth > 6:
+        return ""
+    if isinstance(data, dict):
+        for key in _AGY_TEXT_KEYS:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for value in data.values():
+            if isinstance(value, (dict, list)):
+                found = _agy_text(value, depth + 1)
+                if found:
+                    return found
+    elif isinstance(data, list):
+        for value in data:
+            found = _agy_text(value, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+class AgyStream:
+    """Turns the Antigravity CLI's ``stream-json`` events (``init``,
+    ``step_update``, ``result``) into readable log lines.
+
+    The ``result`` event is what counts: its ``response`` is the final
+    message, and a ``status`` other than ``SUCCESS`` is a failure the agent
+    reported, its ``error`` the reason.  What a step carries is not set
+    down anywhere, so each one is shown by the first readable text in it,
+    and the whole event is in the run's log file either way.
+    """
+
+    def __init__(self) -> None:
+        self.final = ""
+        self.is_error = False
+        self.got_result = False
+        self._last = ""
+
+    def lines(self, raw: str) -> List[str]:
+        raw = raw.strip()
+        if not raw:
+            return []
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            return [raw]                     # stderr, or anything not JSON
+        if not isinstance(event, dict):
+            return [raw]
+        kind = event.get("event") or event.get("type")
+        if kind == "init":
+            model = _agy_text({"text": event.get("model")}) \
+                if isinstance(event.get("model"), str) else ""
+            return [f"session started{f' ({model})' if model else ''}"]
+        if kind == "result":
+            result = event.get("result")
+            result = result if isinstance(result, dict) else event
+            self.got_result = True
+            status = str(result.get("status") or "")
+            self.is_error = status != "SUCCESS"
+            error = str(result.get("error") or "")
+            self.final = str(result.get("response") or "") or error
+            bits = [status.lower() or "done"]
+            turns = result.get("num_turns")
+            if turns:
+                bits.append(f"{turns} turns")
+            if self.is_error and error:
+                bits.append(error[:200])
+            return [f"result: {', '.join(bits)}"]
+        text = _agy_text(event).split("\n")[0][:200]
+        if not text or text == self._last:
+            return []
+        self._last = text
+        return [text]
 
 
 def read_key(path: str) -> str:
@@ -458,8 +558,11 @@ class AgentRun:
             timer = threading.Timer(self.timeout, self._on_timeout)
             timer.daemon = True
             timer.start()
-            stream = ClaudeStream() if self.output == "claude-stream-json" \
-                else None
+            stream: Optional[Any] = None
+            if self.output == "claude-stream-json":
+                stream = ClaudeStream()
+            elif self.output == "agy-stream-json":
+                stream = AgyStream()
             meter = UsageMeter()
             try:
                 assert proc.stdout is not None
@@ -503,7 +606,13 @@ class AgentRun:
         """Send the prompt, then close standard input so the agent starts."""
         try:
             assert proc.stdin is not None
-            proc.stdin.write(self.prompt.encode("utf-8"))
+            prompt = self.prompt
+            if self.output == "agy-stream-json":
+                # The Antigravity CLI reads its task from standard input
+                # only as one stream-json message.
+                prompt = json.dumps({"event": "user", "message": {
+                    "content": prompt}}) + "\n"
+            proc.stdin.write(prompt.encode("utf-8"))
             proc.stdin.close()
         except (BrokenPipeError, OSError, ValueError):
             pass

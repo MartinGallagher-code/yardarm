@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.13.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.14.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -97,6 +97,8 @@ yardarm
   default, and exits (see [Ollama's cloud models](#ollamas-cloud-models)).
 - `--gemini [MODEL]` sets up the agent `gemini`, makes it the default, and
   exits (see [Google's Gemini models](#googles-gemini-models)).
+- `--agy [MODEL]` sets up the agent `agy`, makes it the default, and exits
+  (see [Google's Antigravity CLI](#googles-antigravity-cli-agy)).
 - `-V` prints the version.
 
 Only one yardarm runs on a given root at a time.
@@ -632,6 +634,43 @@ it or a folder above it. The agent's output is read as plain text, so
 yardarm does not count a Gemini run's tokens. To use another model, set up
 again, or change `--model` in the section's `command`.
 
+### Google's Antigravity CLI (agy)
+
+≡ → Antigravity (or `yardarm --agy [MODEL]`) adds the agent `agy`:
+[Google's Antigravity CLI](https://antigravity.google/docs/cli/headless),
+signed in with your own Google account rather than an API key. A school
+or work (Workspace) account works where your organisation allows it, which
+makes this the agent to use when a Gemini API key is not available to you
+(see [Google's Gemini models](#googles-gemini-models)). Install it
+(`curl -fsSL https://antigravity.google/cli/install.sh | bash`) and sign in
+once in a terminal with `agy login`.
+
+1. It checks that `agy` is installed and signed in (`agy login --status`),
+   and says what to do if not.
+2. It lists the models `agy models` offers, after "agy's own choice of
+   model" (no `--model`, so agy picks).
+3. It runs a one-word task through agy exactly as the agent's reading runs
+   will be run. A refused sign-in or an unknown model stops it with
+   nothing changed.
+4. It writes `[agent:agy]` into the settings (another setup replaces it)
+   and, if you say so, sets `[agent] use = agy`. The running yardarm reads
+   the settings again.
+
+yardarm keeps no key for it: agy keeps its own sign-in. Reading runs
+(design, review) use `--mode plan`; building and testing runs use
+`--dangerously-skip-permissions`, which lets it edit files and run commands
+without asking, as the other agents' writing runs do.
+
+Each run sends the task on standard input as one `stream-json` message
+(`output = agy-stream-json`) rather than with `agy -p`, which takes its
+task on the command line and has been seen to hang, or print nothing, when
+no one is at a terminal. agy's closing `result` event gives the reply, the
+tokens used and whether it succeeded; a run that is signed out ends at
+once with agy's reason, which the ticket's history shows. The steps in
+between are shown by the first readable text in each, and every event is
+in the run's log file. To use another model, set up again, or change
+`--model` in the section's `command`.
+
 ### An agent for each stage
 
 A project works with one agent unless you say otherwise, but the agent that
@@ -677,9 +716,9 @@ yardarm (≡ → Settings file). It is never rewritten as a whole after
 that, so a file made by an older yardarm has no line for a setting added
 since: such a setting has its default (below) until you add the line
 yourself. Only a few choices write single lines or a section back,
-keeping the rest: the colour scheme (View → Colours), the Ollama cloud
-setup's `[agent:ollama-cloud]` and `use`, and the Gemini setup's
-`[agent:gemini]` and `use`.
+keeping the rest: the colour scheme (View → Colours), and the agent
+setups' sections (`[agent:ollama-cloud]`, `[agent:gemini]`, `[agent:agy]`)
+and `use`.
 
 yardarm was called dropbuild. The first time it starts it moves
 dropbuild's settings (`~/.config/dropbuild`) and projects

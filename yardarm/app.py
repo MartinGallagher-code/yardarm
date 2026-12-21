@@ -31,9 +31,9 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, config, dialogs, files, gemini, helptext,
-               launch, manual, model, ollamacloud, oldnames, runcheck,
-               textedit, theme)
+from . import (__version__, agy, config, dialogs, files, gemini,
+               helptext, launch, manual, model, ollamacloud, oldnames,
+               runcheck, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -85,6 +85,7 @@ MENUS: List[dict] = [
         {"label": "~S~ettings file...", "name": "settings"},
         {"label": "~O~llama cloud...", "name": "ollama_cloud"},
         {"label": "Google ~G~emini...", "name": "gemini"},
+        {"label": "Antigravit~y~ (agy)...", "name": "agy"},
     ]},
     {"label": "~P~roject", "name": "project", "items": [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
@@ -503,6 +504,7 @@ class App:
             "settings": self.a_settings, "help": self.a_help,
             "ollama_cloud": self.a_ollama_cloud,
             "gemini": self.a_gemini,
+            "agy": self.a_agy,
             "quit": self.a_quit, "back": self.a_back,
             "projects": self.a_projects, "new": self.a_new,
             "new_project": self.a_new_project, "board": self.a_board,
@@ -1086,6 +1088,62 @@ class App:
         self.say(f"Google Gemini: asking {name} for a reply...")
         self.cloud_setup = threading.Thread(target=work, daemon=True,
                                             name="gemini")
+        self.cloud_setup.start()
+
+    def a_agy(self) -> None:
+        """Set up the agent 'agy': Google's Antigravity CLI, signed in with
+        the person's own Google account."""
+        if self.cloud_setup is not None and self.cloud_setup.is_alive():
+            self.say("Still checking the model...")
+            return
+        self.say("Antigravity: checking agy is signed in...")
+        try:
+            agy.check_signed_in()
+            names = agy.models()
+        except agy.AgyError as exc:
+            dialogs.message(self.stdscr, "Antigravity", str(exc), error=True)
+            return
+        labels = ["agy's own choice of model"] + names
+        picked = dialogs.menu(
+            self.stdscr, "Antigravity", labels,
+            text="Which model? Google's Antigravity CLI (agy) works with it "
+                 "as the agent 'agy',\nsigned in with your own Google "
+                 "account (agy login).")
+        if picked is None:
+            return
+        name = "" if picked == 0 else names[picked - 1]
+        shown = name or "agy's choice"
+        default = dialogs.confirm(
+            self.stdscr, "Antigravity",
+            f"Make 'agy' ({shown}) the agent every project uses? A project "
+            f"with an agent of its own keeps it. No adds the agent only: "
+            f"choose it with Project > Agent.", default_yes=True)
+
+        def work() -> None:
+            try:
+                outcome = agy.setup(name, make_default=default)
+            except agy.AgyError as exc:
+                self.say(f"Antigravity: {exc} Nothing was changed.")
+                return
+            except Exception as exc:              # never lose the thread
+                self.say(f"Antigravity setup failed: {exc!r}")
+                return
+            self.reload_settings()
+            with self.ws.lock:
+                projects = list(self.ws.projects.values())
+            for project in projects:
+                project.log("", LOG_EVENT, f"Agent 'agy' set up: the "
+                            f"Antigravity CLI on {shown}"
+                            + (", the default agent" if outcome.default
+                               else ""))
+            self.say(f"Antigravity ready: agy answered "
+                     f"{outcome.reply[:30]!r}; "
+                     + ("it is now the default agent." if outcome.default
+                        else "choose it with Project > Agent."))
+
+        self.say(f"Antigravity: asking agy ({shown}) for a reply...")
+        self.cloud_setup = threading.Thread(target=work, daemon=True,
+                                            name="agy")
         self.cloud_setup.start()
 
     def a_quit(self) -> None:
@@ -2352,6 +2410,25 @@ def gemini_cli(model: str) -> int:
     return 0
 
 
+def agy_cli(model: str) -> int:
+    """``yardarm --agy [MODEL]``: the setup, on the terminal."""
+    config.ensure_config()
+    print(f"Asking agy{f' ({model})' if model else ''} for a reply...")
+    try:
+        outcome = agy.setup(model, make_default=True)
+    except agy.AgyError as exc:
+        print(f"yardarm: {exc} Nothing was changed.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped; nothing was changed.", file=sys.stderr)
+        return 130
+    print(f"agy answered: {outcome.reply[:40]!r}")
+    print(f"Agent 'agy' is in {config.config_path()} and is now the default "
+          f"agent. A yardarm already running takes it up with ≡ > Settings "
+          f"file (save it) or a restart.")
+    return 0
+
+
 def main(argv: List[str] | None = None) -> int:
     import argparse
 
@@ -2382,6 +2459,11 @@ def main(argv: List[str] | None = None) -> int:
                              "agent, and exit; the API key comes from "
                              f"${gemini.KEY_ENV}, the saved key, or is "
                              "asked for")
+    parser.add_argument("--agy", nargs="?", const="", metavar="MODEL",
+                        help="set up the agent 'agy', Google's Antigravity "
+                             "CLI signed in with your Google account (agy "
+                             "login first; default: agy's own choice of "
+                             "model), make it the default agent, and exit")
     parser.add_argument("-V", "--version", action="version",
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
@@ -2389,6 +2471,8 @@ def main(argv: List[str] | None = None) -> int:
         return ollama_cloud_cli(args.ollama_cloud)
     if args.gemini is not None:
         return gemini_cli(args.gemini)
+    if args.agy is not None:
+        return agy_cli(args.agy)
 
     # yardarm was called dropbuild: its folders move to yardarm's names.
     notes = oldnames.move_from_dropbuild(root_given=bool(args.root))

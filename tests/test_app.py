@@ -1488,6 +1488,51 @@ def test_gemini_refused_key_stops_before_the_models(app, monkeypatch):
     assert app.cloud_setup is None
 
 
+# -- the Antigravity CLI agent (DB-038) -----------------------------------------
+def test_agy_checks_the_sign_in_then_sets_up(app, monkeypatch):
+    from yardarm import agy, config
+    project_with_board(app)
+    monkeypatch.setattr(agy, "check_signed_in", lambda: None)
+    monkeypatch.setattr(agy, "models",
+                        lambda: ["gemini-3.1-pro", "gemini-3-flash"])
+    got = []
+
+    def fake_setup(model, make_default):
+        got.append((model, make_default))
+        config.write_section("agent:agy", agy.profile_lines(model))
+        config.save_value("agent", "use", "agy")
+        return agy.Outcome(model, "ready", True)
+
+    monkeypatch.setattr(agy, "setup", fake_setup)
+    script = ScriptedDialogs(monkeypatch, menu=[2], confirm=[True])
+    app.act("agy")
+    app.cloud_setup.join(10)
+    assert script.seen[0][2] == ["agy's own choice of model",
+                                 "gemini-3.1-pro", "gemini-3-flash"]
+    assert got == [("gemini-3-flash", True)]
+    assert app.settings.agent == "agy"
+    assert "Antigravity ready" in app.message
+    # agy's own choice: no model named.
+    ScriptedDialogs(monkeypatch, menu=[0], confirm=[False])
+    app.act("agy")
+    app.cloud_setup.join(10)
+    assert got[-1] == ("", False)
+
+
+def test_agy_signed_out_says_how_and_asks_nothing_more(app, monkeypatch):
+    from yardarm import agy
+
+    def signed_out():
+        raise agy.AgyError("agy is not signed in. Run `agy login`.")
+
+    monkeypatch.setattr(agy, "check_signed_in", signed_out)
+    script = ScriptedDialogs(monkeypatch)
+    app.act("agy")
+    assert app.cloud_setup is None
+    assert script.seen == [("message", "Antigravity",
+                            "agy is not signed in. Run `agy login`.", True)]
+
+
 # -- the Ollama cloud agent (DB-032) ------------------------------------------
 def test_ollama_cloud_sets_up_and_reloads_the_settings(app, monkeypatch):
     from yardarm import config, ollamacloud

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.0 — 2026-12-21
+
+- An agent on Google's Antigravity CLI, `agy` (DB-038), signed in with
+  your own Google account rather than an API key, so a school or work
+  account can be used where its organisation allows. ≡ → Antigravity, or
+  `yardarm --agy [MODEL]`, checks agy is installed and signed in, lists
+  the models it offers (or leaves the choice to agy), runs a one-word task
+  the way the agent's runs will be run, and writes `[agent:agy]`
+  (`--mode plan` for reading runs, `--dangerously-skip-permissions` for
+  building ones), optionally as the default agent. Nothing changes if any
+  step fails.
+- A new `output` kind for agents, `agy-stream-json`: the task is sent as
+  one stream-json message on standard input, and the closing `result`
+  event gives the final message, the tokens used and whether the run
+  succeeded. A signed-out agy now fails at once with its reason instead of
+  waiting for a browser sign-in.
+- Builds on 0.13.0 (Google Gemini, DB-037), whose pull request is not
+  merged yet; 0.13.0 is published with it or not at all.
 ## 0.13.0 — 2026-12-21
 
 - An agent on Google's Gemini models (DB-037). ≡ → Google Gemini, or
