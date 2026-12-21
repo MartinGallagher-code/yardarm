@@ -61,6 +61,8 @@ the workspace's lock, by the engine and the screen alike.
 from __future__ import annotations
 
 import os
+import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -68,7 +70,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import (branches, guard, launch, manual, model, procs, prompts,
                runcheck)
-from .agent import AgentRun, RunResult
+from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
 from .store import (LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, Project,
@@ -80,8 +82,56 @@ from .util import plural, tokens
 TICK_SECONDS = 2.0
 #: How long the engine waits before trying an agent that could not start.
 MISSING_BACKOFF = 60.0
+#: How long an agent that ran out of tokens is left before it is tried
+#: again, by how many times in a row it has (DB-046): the last repeats for
+#: as long as it takes.  A message that says when the tokens are back is
+#: taken at its word instead, plus a minute.
+TOKEN_WAITS = (120.0, 300.0, 600.0, 900.0, 1800.0)
+#: The longest a message's own "try again in" is waited for before trying
+#: anyway.
+TOKEN_WAIT_MOST = 6 * 3600.0
 #: How many of the last lines of failing checks go into the comment.
 CHECK_TAIL = 40
+
+#: The test, lint and type-check tools yardarm installs into a project's own
+#: .venv when its checks fail for want of one (DB-045), by the name a missing
+#: command or module goes by, to the package that installs it.  Only these:
+#: a name an error message gives is never installed unless it is one of them.
+CHECK_TOOLS = {
+    "pytest": "pytest", "py.test": "pytest", "ruff": "ruff", "mypy": "mypy",
+    "black": "black", "flake8": "flake8", "isort": "isort",
+    "pylint": "pylint", "pyright": "pyright", "coverage": "coverage",
+    "pyflakes": "pyflakes", "pycodestyle": "pycodestyle",
+    "bandit": "bandit",
+}
+_NO_MODULE = re.compile(r"No module named ['\"]?([A-Za-z_][\w.]*)")
+_NO_COMMAND = re.compile(
+    r"(?:^|[\s/:'\"])([A-Za-z_][\w.-]*)['\"]?:? (?:command )?not found"
+    r"|(?:^|[\s/:'\"])\.venv/bin/([A-Za-z_][\w.-]*)['\"]?: "
+    r"No such file or directory", re.M)
+
+
+#: The Python a project's .venv is made with, when its checks name one it
+#: does not have: the one yardarm runs on unless set.
+VENV_PYTHON = ""
+
+
+def missing_tools(output: str, command: str = "") -> List[str]:
+    """The check tools a failed check's output says are missing, as the
+    packages that install them, in the order it names them.  When the
+    missing command is the .venv's own Python, the tools are those the
+    check command runs with it (``-m pytest``)."""
+    names: List[str] = []
+    for match in _NO_MODULE.finditer(output):
+        names.append(match.group(1).split(".")[0])
+    for match in _NO_COMMAND.finditer(output):
+        name = match.group(1) or match.group(2)
+        if re.fullmatch(r"python[\d.]*", name):
+            names += re.findall(r"\s-m\s+([\w.]+)", command)
+        else:
+            names.append(name)
+    packages = [CHECK_TOOLS[n] for n in names if n in CHECK_TOOLS]
+    return list(dict.fromkeys(packages))
 #: How long quitting waits for stopped runs to end.
 SHUTDOWN_GRACE = 8.0
 #: How often the agents' processes are counted against max_processes while
@@ -187,6 +237,10 @@ class CheckRun:
     seconds: float
     #: Its output, relative to the project's folder.
     log: str = ""
+    #: What yardarm did about tools the checks found missing (DB-045):
+    #: installed them into .venv and ran the checks again, or why it could
+    #: not.
+    note: str = ""
 
     @property
     def ok(self) -> bool:
@@ -213,9 +267,22 @@ def _where(finding: Dict[str, Any]) -> str:
 
 
 def _finding_line(finding: Dict[str, Any]) -> str:
-    mark = "blocking" if finding.get("blocking") else "note"
-    focus = f" ({finding['focus']})" if finding.get("focus") else ""
-    return f"- [{mark}] {_where(finding)}{finding.get('problem', '')}{focus}"
+    return prompts.finding_line(finding)
+
+
+def _previous_findings(ticket: Ticket, share: Optional[prompts.Share]
+                       ) -> List[Dict[str, Any]]:
+    """The blocking findings of the code review that sent the ticket back,
+    that this reviewer is to check: those of its focuses, and to the first
+    reviewer any of no focus (DB-042)."""
+    blocking = [f for f in ticket.findings if f.get("blocking")]
+    if share is None:
+        return blocking
+    mine = [prompts.REVIEW_FOCUSES[n - 1][0] for n in share[2]
+            if 0 < n <= len(prompts.REVIEW_FOCUSES)]
+    return [f for f in blocking
+            if any(name in str(f.get("focus") or "") for name in mine)
+            or (not f.get("focus") and share[0] == 1)]
 
 
 def _seconds(value: float) -> str:
@@ -311,6 +378,10 @@ class Engine:
         #: Why no runs start just now, when an agent could not be started.
         self.problem = ""
         self.problem_until = 0.0
+        #: Agents out of tokens, and when to try each again (DB-046).
+        self.token_until: Dict[str, float] = {}
+        #: How many times in a row each agent has run out of tokens.
+        self.token_runs: Dict[str, int] = {}
         #: How many processes each project's agents have: slug -> n.
         self.process_counts: Dict[str, int] = {}
         #: How much memory all the agents' processes have, in bytes.
@@ -504,6 +575,12 @@ class Engine:
         return self.settings.review if project.review is None \
             else project.review
 
+    def design_review_on(self, project: Project) -> bool:
+        """Whether the project's code tickets have their design reviewed
+        before they are built (DB-042)."""
+        return self.settings.design_review if project.design_review is None \
+            else project.design_review
+
     def agent_for(self, project: Project, stage: str) -> str:
         """The agent a ticket's stage runs with: the project's own for that
         stage, else the settings' for that stage, else the project's agent,
@@ -527,6 +604,11 @@ class Engine:
                      f"{procs.human_bytes(self.process_memory)}")
         if self.problem and time.time() < self.problem_until:
             text = f"{self.problem}  {text}"
+        waiting = self.tokens_waiting()
+        if waiting:
+            text = "Out of tokens: " + ", ".join(
+                f"{agent} until {time.strftime('%H:%M', time.localtime(at))}"
+                for agent, at in sorted(waiting.items())) + f"  {text}"
         if self.alarm:
             text = f"STOPPED  {text}"
         return text
@@ -564,6 +646,8 @@ class Engine:
             if model.chapters_to_write(ticket):
                 return model.STAGE_CHAPTER
             return model.STAGE_EDIT
+        if ticket.design_in_review:
+            return model.STAGE_DESIGN_REVIEW
         if not ticket.design_complete:
             return model.STAGE_DESIGN
         if ticket.column == model.TESTING:
@@ -593,6 +677,13 @@ class Engine:
                 # Turned off while it waited: it has passed what is asked.
                 project.move(ticket, model.REVIEW, model.AUTHOR_SYSTEM,
                              "passed testing; code review turned off")
+                continue
+            if stage == model.STAGE_DESIGN_REVIEW and \
+                    not self.design_review_on(project):
+                self._design_done(project, ticket,
+                                  "Design complete; design review turned off")
+                continue
+            if self.agent_for(project, stage) in self.tokens_waiting(now):
                 continue
             task = self._begin(project, ticket, stage, room=free)
             free -= task.size
@@ -756,19 +847,30 @@ class Engine:
                                             check=project.checks,
                                             conventions=rules)
         if stage == model.STAGE_REVIEW:
+            git = self.settings.git and own_branch
             diff = branches.ticket_diff(project.workspace_dir, ticket.id) \
-                if self.settings.git and own_branch else ""
+                if git else ""
+            previous = _previous_findings(ticket, share)
+            since = branches.diff_since(project.workspace_dir, ticket.id,
+                                        ticket.review_commit) \
+                if git and previous and ticket.review_commit else ""
             return prompts.review_prompt(project.name, requirements, ticket,
                                          others, diff, share=share,
-                                         conventions=rules)
+                                         conventions=rules,
+                                         previous=previous, since=since)
+        if stage == model.STAGE_DESIGN_REVIEW:
+            return prompts.design_review_prompt(project.name, requirements,
+                                                ticket, others,
+                                                conventions=rules)
         if stage == model.STAGE_TEST:
             return prompts.test_prompt(project.name, requirements, ticket,
                                        others, share=share,
                                        check=project.checks,
                                        test_files=self.settings.test_files,
                                        conventions=rules)
-        return prompts.design_prompt(project.name, requirements, ticket,
-                                     others, conventions=rules)
+        return prompts.design_prompt(
+            project.name, requirements, ticket, others, conventions=rules,
+            design_review=self.design_review_on(project))
 
     def _shares(self, project: Project, ticket: Optional[Ticket],
                 stage: str, room: int) -> List[List[int]]:
@@ -986,7 +1088,7 @@ class Engine:
             if ticket is None or not ticket.is_docs or task.discard or \
                     not result.ok:
                 return
-            if prompts.parse_result(result.final)[0] != "PASS":
+            if prompts.read_verdict(result.final, result.said)[0] != "PASS":
                 return
             directory = task.cwd or project.workspace_dir
             found = launch.resolve(project, directory)
@@ -1031,7 +1133,9 @@ class Engine:
                 rest, command = prompts.parse_check(each.final)
                 if command:
                     project.set_check_command(command, ticket.id)
-                verdict = prompts.parse_result(prompts.parse_run(rest)[0])[0]
+                verdict = prompts.read_verdict(
+                    prompts.parse_run(rest)[0],
+                    prompts.parse_check(prompts.parse_run(each.said)[0])[0])[0]
                 if verdict != "PASS" or each.cancelled \
                         or each.exit_code not in (0, None):
                     passed = False
@@ -1042,28 +1146,90 @@ class Engine:
             base = os.path.join(directory, f"{task.number:02d}-check")
             with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
                 handle.write(f"# The project's checks\n\n    {command}\n")
-            checker = self.runner(
-                ["/bin/sh", "-c", command], task.cwd or project.workspace_dir,
-                "", base + ".log",
-                on_line=lambda line: project.log(ticket.id, LOG_AGENT,
-                                                 "[check] " + line),
-                timeout=self.settings.check_minutes * 60,
-                tag=procs.run_tag(self.ws.root, project.slug),
-                nice=self.settings.nice,
-                max_processes=self.settings.max_processes)
-            task.checker = checker
+            cwd = task.cwd or project.workspace_dir
+            ticket_id = ticket.id
+
+            def run(argv: List[str], log: str) -> RunResult:
+                """Run one command as the checks are run, stoppably."""
+                checker = self.runner(
+                    argv, cwd, "", log,
+                    on_line=lambda line: project.log(ticket_id, LOG_AGENT,
+                                                     "[check] " + line),
+                    timeout=self.settings.check_minutes * 60,
+                    tag=procs.run_tag(self.ws.root, project.slug),
+                    nice=self.settings.nice,
+                    max_processes=self.settings.max_processes)
+                task.checker = checker
+                try:
+                    return checker.run()
+                except Exception as exc:          # the runner itself broke
+                    return RunResult(error=f"run failed: {exc!r}")
+
             if ticket.active is not None:
                 ticket.active["checking"] = command
             project.log(ticket.id, LOG_EVENT,
                         f"Testing passed; running the project's checks: "
                         f"{command}")
         began = time.monotonic()
-        try:
-            outcome = checker.run()
-        except Exception as exc:              # the runner itself broke
-            outcome = RunResult(error=f"run failed: {exc!r}")
+        outcome = run(["/bin/sh", "-c", command], base + ".log")
+        note = ""
+        tools = [] if outcome.ok or outcome.cancelled or outcome.timed_out \
+            or outcome.missing else missing_tools(outcome.tail, command)
+        venv = os.path.join(cwd, ".venv")
+        if tools and not task.discard \
+                and (".venv" in command or os.path.isdir(venv)):
+            note = self._install_tools(project, ticket_id, cwd, tools,
+                                       base, run)
+            if note.startswith("installed") and not task.discard:
+                with open(base + ".log", "a", encoding="utf-8") as handle:
+                    handle.write(f"\n# yardarm {note}\n\n")
+                outcome = run(["/bin/sh", "-c", command], base + ".again.log")
+                base += ".again"
         task.check = CheckRun(command, outcome, time.monotonic() - began,
-                              os.path.relpath(base + ".log", project.path))
+                              os.path.relpath(base + ".log", project.path),
+                              note)
+
+    def _install_tools(self, project: Project, ticket_id: str, cwd: str,
+                       tools: List[str], base: str,
+                       run: Callable[[List[str], str], RunResult]) -> str:
+        """Install the check tools the project's checks found missing into
+        its own .venv, making the .venv if there is none (DB-045); what was
+        done, starting "installed" if it worked."""
+        names = ", ".join(tools)
+        python = os.path.join(cwd, ".venv", "bin", "python")
+        log = base + ".install.log"
+        if not os.path.exists(python):
+            project.log(ticket_id, LOG_EVENT,
+                        "The project's checks need a .venv it does not have; "
+                        "making one")
+            made = run([VENV_PYTHON or sys.executable, "-m", "venv", ".venv"],
+                       log)
+            if not made.ok or not os.path.exists(python):
+                why = made.failure() if not made.ok else "no .venv/bin/python"
+                project.log(ticket_id, LOG_ERROR,
+                            f"Could not make the project's .venv: {why}")
+                return (f"could not make a .venv to install {names} into "
+                        f"({why})")
+        project.log(ticket_id, LOG_EVENT,
+                    f"The project's checks failed for want of {names}; "
+                    f"installing {'it' if len(tools) == 1 else 'them'} "
+                    f"into .venv and running the checks again")
+        done = run([python, "-m", "pip", "install",
+                    "--disable-pip-version-check", *tools],
+                   base + ".install.log")
+        if not done.ok:
+            last = next((line.strip() for line in
+                         reversed(done.tail.split("\n")) if line.strip()),
+                        "")
+            why = done.failure() + (f": {last}" if last else "")
+            project.log(ticket_id, LOG_ERROR,
+                        f"Could not install {names} into .venv: {why}")
+            return (f"could not install {names} into .venv ({why}); the "
+                    f"build must install {'it' if len(tools) == 1 else 'them'}"
+                    f" itself, listed with the project's development "
+                    f"dependencies")
+        project.log(ticket_id, LOG_OK, f"Installed {names} into .venv")
+        return f"installed {names} into .venv and ran the checks again"
 
     def _run_parts(self, task: Task) -> None:
         """Run a fanned-out stage's parts side by side and wait for them all.
@@ -1192,6 +1358,41 @@ class Engine:
         project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
                      f"over its token cap ({tokens(spent)} of {tokens(cap)})")
 
+    def tokens_waiting(self, now: Optional[float] = None) -> Dict[str, float]:
+        """The agents out of tokens just now, and when each is tried
+        again."""
+        now = time.time() if now is None else now
+        return {agent: at for agent, at in self.token_until.items()
+                if at > now}
+
+    def _tokens_out(self, project: Project, where: str, agent: str,
+                    line: str, again: bool = True) -> float:
+        """An agent ran out of tokens: leave it until they are back, by
+        what it said or a growing wait, without counting a failed attempt
+        (DB-046); when it is tried again."""
+        runs = self.token_runs.get(agent, 0) + 1
+        self.token_runs[agent] = runs
+        said = token_wait(line)
+        wait = min(said + 60.0, TOKEN_WAIT_MOST) if said is not None \
+            else TOKEN_WAITS[min(runs, len(TOKEN_WAITS)) - 1]
+        at = max(self.token_until.get(agent, 0.0), time.time() + wait)
+        self.token_until[agent] = at
+        project.log(where, LOG_EVENT,
+                    f"{agent} is out of tokens ({line}); "
+                    + (f"its runs wait until "
+                       f"{time.strftime('%H:%M', time.localtime(at))} and "
+                       f"are then tried again. Not counted as a failed "
+                       f"attempt." if again else
+                       f"ask again after "
+                       f"{time.strftime('%H:%M', time.localtime(at))}."))
+        self.wake()
+        return at
+
+    def _tokens_back(self, agent: str) -> None:
+        """A run of the agent ended other than out of tokens."""
+        self.token_runs.pop(agent, None)
+        self.token_until.pop(agent, None)
+
     def _settle(self, project: Project, ticket: Ticket, task: Task,
                 result: RunResult) -> Optional[Callable[[], None]]:
         """Act on a ticket's run: move it on, send it back, or retry."""
@@ -1213,8 +1414,19 @@ class Engine:
                         f"{result.error}. {hint} Trying again in "
                         f"{int(MISSING_BACKOFF)}s.")
             return None
+        line = out_of_tokens(result)
+        if line:
+            self._close_run(ticket, task.number, "out of tokens")
+            ticket.retry_after = self._tokens_out(project, ticket.id,
+                                                  task.agent, line)
+            project.save_ticket(ticket)
+            return None
+        self._tokens_back(task.agent)
         if task.stage == model.STAGE_DESIGN:
             self._finish_design(project, ticket, task, result)
+            return None
+        if task.stage == model.STAGE_DESIGN_REVIEW:
+            self._finish_design_review(project, ticket, task, result)
             return None
         if task.stage in (model.STAGE_IMPLEMENT, model.STAGE_EDIT):
             self._finish_implement(project, ticket, task, result)
@@ -1264,7 +1476,7 @@ class Engine:
                         "complete" if not problems else "short")
         if question:
             ticket.design_problems = problems
-            ticket.design_status = (model.DESIGN_COMPLETE if not problems
+            ticket.design_status = (self._cleared(project) if not problems
                                     else model.DESIGN_PENDING)
             project.comment(ticket, model.AUTHOR_AGENT,
                             f"The design needs a decision: {question}",
@@ -1273,20 +1485,111 @@ class Engine:
                          "the design needs a decision")
             return
         if not problems:
-            ticket.design_status = model.DESIGN_COMPLETE
-            ticket.design_problems = []
-            ticket.design_attempts = 0
-            ticket.retry_after = 0.0
-            project.save_ticket(ticket)
-            project.log(ticket.id, LOG_OK, "Design document complete: every "
-                                           "field filled in")
+            if self._cleared(project) == model.DESIGN_REVIEW:
+                # Its attempts count on: a design that the review keeps
+                # sending back ends in Blocked, as one short of its bars does.
+                ticket.design_status = model.DESIGN_REVIEW
+                ticket.design_problems = []
+                ticket.retry_after = 0.0
+                project.save_ticket(ticket)
+                project.log(ticket.id, LOG_OK, "Design document complete: "
+                            "every field filled in; the design review is next")
+                return
+            self._design_done(project, ticket, "Design document complete: "
+                                               "every field filled in")
             return
         self._design_shortfall(project, ticket, task,
                                f"{plural(len(problems), 'field')} still "
                                f"short", problems)
 
+    def _cleared(self, project: Project) -> str:
+        """What a design that clears its bars becomes: one for the design
+        review, or complete when the project has none."""
+        return model.DESIGN_REVIEW if self.design_review_on(project) \
+            else model.DESIGN_COMPLETE
+
+    def _design_done(self, project: Project, ticket: Ticket,
+                     note: str) -> None:
+        """The design is complete: the ticket is built next."""
+        ticket.design_status = model.DESIGN_COMPLETE
+        ticket.design_problems = []
+        ticket.design_attempts = 0
+        ticket.retry_after = 0.0
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_OK, note)
+
+    def _finish_design_review(self, project: Project, ticket: Ticket,
+                              task: Task, result: RunResult) -> None:
+        """Act on the design review: a blocking finding sends the design
+        back to its author, counting as a design attempt; with none the
+        design is complete, the other findings kept on the ticket."""
+        parsed = prompts.parse_review(result.final) if result.ok else None
+        if parsed is None:
+            reason = result.failure() if not result.ok else \
+                ("the design reviewer gave no findings as a JSON object; "
+                 + prompts.no_verdict(result.final))
+            self._close_run(ticket, task.number, "failed")
+            self._design_review_failed(project, ticket, task, reason)
+            return
+        findings, summary = parsed
+        blocking = [f for f in findings if f["blocking"]]
+        ticket.design_findings = [dict(f, time=time.time())
+                                  for f in findings]
+        self._close_run(ticket, task.number,
+                        "changes asked" if blocking else "approved")
+        listing = "\n".join(_finding_line(f) for f in
+                            blocking + [f for f in findings
+                                        if not f["blocking"]])
+        body = "\n\n".join(part for part in (summary, listing) if part)
+        if blocking:
+            project.comment(ticket, model.AUTHOR_AGENT,
+                            f"Design review asked for changes "
+                            f"({plural(len(blocking), 'blocking finding')})."
+                            + (f"\n\n{body}" if body else ""),
+                            stage=task.stage)
+            self._design_shortfall(
+                project, ticket, task,
+                f"the design review found "
+                f"{plural(len(blocking), 'blocking problem')}",
+                [f"Design review: {_where(f)}{f['problem']}"
+                 for f in blocking], reviewed=True)
+            return
+        project.comment(ticket, model.AUTHOR_AGENT,
+                        "Design review passed"
+                        + (f" ({plural(len(findings), 'note')}, none "
+                           f"blocking)" if findings else "") + "."
+                        + (f"\n\n{body}" if body else ""),
+                        stage=task.stage)
+        self._design_done(project, ticket,
+                          f"Design review passed by {task.agent}")
+
+    def _design_review_failed(self, project: Project, ticket: Ticket,
+                              task: Task, reason: str) -> None:
+        """The design review could not be done: tried again after a wait,
+        counting as a design attempt, until Blocked."""
+        ticket.design_attempts += 1
+        limit = self.settings.design_attempts
+        if ticket.design_attempts >= limit:
+            project.comment(ticket, model.AUTHOR_SYSTEM,
+                            f"The design review could not be done after "
+                            f"{plural(ticket.design_attempts, 'attempt')}; "
+                            f"the last: {reason}. Move the ticket back to "
+                            f"Backlog to try again, or turn the design "
+                            f"review off for the project (Project > Design "
+                            f"review).", stage=task.stage)
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         "the design review could not be done")
+            return
+        wait = backoff(ticket.design_attempts)
+        ticket.retry_after = time.time() + wait
+        project.save_ticket(ticket)
+        project.log(ticket.id, LOG_ERROR,
+                    f"Design review failed (attempt {ticket.design_attempts} "
+                    f"of {limit}): {reason}. Retrying in {int(wait)}s.")
+
     def _design_shortfall(self, project: Project, ticket: Ticket, task: Task,
-                          reason: str, problems: List[str]) -> None:
+                          reason: str, problems: List[str],
+                          reviewed: bool = False) -> None:
         ticket.design_status = model.DESIGN_PENDING
         ticket.design_problems = problems
         ticket.design_attempts += 1
@@ -1294,11 +1597,18 @@ class Engine:
         if ticket.design_attempts >= limit:
             listed = "\n".join(f"- {p}" for p in problems) or f"- {reason}"
             project.comment(ticket, model.AUTHOR_SYSTEM,
-                            f"The design document is still incomplete after "
-                            f"{plural(ticket.design_attempts, 'attempt')}:\n"
-                            f"{listed}\nFill in these fields (Ticket > Edit "
-                            f"design field) or add a note, then move the "
-                            f"ticket back to Backlog.", stage=task.stage)
+                            (f"The design review still has blocking findings "
+                             f"after {plural(ticket.design_attempts, 'attempt')}"
+                             f":\n{listed}\nEdit the design yourself (Ticket "
+                             f"> Edit design field: what you write is taken as "
+                             f"it is) or add a note and send it back through "
+                             f"design (D), then move the ticket back to "
+                             f"Backlog." if reviewed else
+                             f"The design document is still incomplete after "
+                             f"{plural(ticket.design_attempts, 'attempt')}:\n"
+                             f"{listed}\nFill in these fields (Ticket > Edit "
+                             f"design field) or add a note, then move the "
+                             f"ticket back to Backlog."), stage=task.stage)
             project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
                          "design incomplete")
             return
@@ -1319,10 +1629,26 @@ class Engine:
             project.set_check_command(check, ticket.id)
         return rest
 
+    def _verdict(self, project: Project, ticket: Ticket, result: RunResult,
+                 who: str = "") -> Tuple[Optional[str], str, str]:
+        """A run's verdict, its detail and its summary: from its final
+        message (whose YARDARM-RUN: and YARDARM-CHECK: lines are kept), or,
+        when that has none, from what it said earlier in the run, which the
+        log then says (DB-043)."""
+        final = self._take_lines(project, ticket, result.final)
+        said = prompts.parse_check(prompts.parse_run(result.said)[0])[0]
+        verdict, detail, summary, earlier = prompts.read_verdict(final, said)
+        if earlier:
+            project.log(ticket.id, LOG_EVENT,
+                        f"{who or 'The run'}: no {prompts.RESULT_MARK} line "
+                        f"in the final message; took {verdict} from earlier "
+                        f"in what it said")
+        return verdict, detail, summary
+
     def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
                           result: RunResult) -> None:
-        verdict, detail, summary = prompts.parse_result(
-            self._take_lines(project, ticket, result.final))
+        verdict, detail, summary = self._verdict(project, ticket, result,
+                                                 f"Run {task.number}")
         if verdict == "BLOCKED":
             self._close_run(ticket, task.number, "blocked")
             # The reason first: the board shows a comment's first line.
@@ -1352,7 +1678,8 @@ class Engine:
             reason = result.failure()
         elif verdict is None:
             reason = (f"the answer had no {prompts.RESULT_MARK} line, so "
-                      f"there is no telling whether the build was finished")
+                      f"there is no telling whether the build was finished; "
+                      f"{prompts.no_verdict(result.final)}")
         else:
             reason = f"the answer ended {verdict}" \
                 + (f": {detail}" if detail else "")
@@ -1360,8 +1687,8 @@ class Engine:
 
     def _finish_test(self, project: Project, ticket: Ticket, task: Task,
                      result: RunResult) -> Optional[Callable[[], None]]:
-        verdict, detail, summary = prompts.parse_result(
-            self._take_lines(project, ticket, result.final))
+        verdict, detail, summary = self._verdict(project, ticket, result,
+                                                 f"Run {task.number}")
         if ticket.is_docs and verdict == "PASS":
             folder = os.path.join(task.cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
@@ -1391,7 +1718,7 @@ class Engine:
             return None
         self._close_run(ticket, task.number, "failed")
         reason = result.failure() if not result.ok else \
-            "the tester gave no PASS or FAIL"
+            f"the tester gave no PASS or FAIL; {prompts.no_verdict(result.final)}"
         self._fail(project, ticket, task, reason)
         return None
 
@@ -1545,6 +1872,19 @@ class Engine:
                         f"installed and on the PATH? Trying again in "
                         f"{int(MISSING_BACKOFF)}s.")
             return None
+        limited = [out_of_tokens(part.result) for part in task.parts
+                   if part.result is not None]
+        if any(limited):
+            for part in task.parts:
+                self._close_run(ticket, part.number, "out of tokens"
+                                if part.result is not None
+                                and out_of_tokens(part.result) else "stopped")
+            ticket.retry_after = self._tokens_out(
+                project, ticket.id, task.agent,
+                next(line for line in limited if line))
+            project.save_ticket(ticket)
+            return None
+        self._tokens_back(task.agent)
         if task.stage == model.STAGE_REVIEW:
             self._settle_review(project, ticket, task)
             return None
@@ -1557,8 +1897,8 @@ class Engine:
         stopped: List[str] = []
         for part in task.parts:
             result = part.result or RunResult(error="the run gave no result")
-            verdict, detail, summary = prompts.parse_result(
-                self._take_lines(project, ticket, result.final))
+            verdict, detail, summary = self._verdict(project, ticket, result,
+                                                     part.who)
             if result.cancelled:
                 stopped.append(part.who)
                 outcome = "stopped"
@@ -1570,7 +1910,8 @@ class Engine:
                 outcome = "failed tests"
             else:
                 reason = result.failure() if not result.ok else \
-                    "the tester gave no PASS or FAIL"
+                    ("the tester gave no PASS or FAIL; "
+                     + prompts.no_verdict(result.final))
                 broken.append(f"{part.who} (run {part.number}): {reason}")
                 outcome = "failed"
             self._close_run(ticket, part.number, outcome)
@@ -1651,8 +1992,8 @@ class Engine:
             result = part.result or RunResult(error="the run gave no result")
             chapter = chapters[part.share[2][0] - 1]["file"] \
                 if part.share[2][0] <= len(chapters) else "?"
-            verdict, detail, _ = prompts.parse_result(
-                self._take_lines(project, ticket, result.final))
+            verdict, detail, _ = self._verdict(
+                project, ticket, result, f"The writer of {chapter}")
             if result.cancelled:
                 stopped.append(chapter)
                 outcome = "stopped"
@@ -1748,6 +2089,11 @@ class Engine:
         body = "\n\n".join(part for part in ("\n\n".join(summaries),
                                               listing) if part)
         reviewers = plural(len(task.parts), "reviewer")
+        # Where the branch stood, so that the next review sees what the fix
+        # changed (DB-042).
+        ticket.review_commit = branches.ticket_head(
+            project.workspace_dir, ticket.id) \
+            if blocking and self.settings.git and task.own_branch else ""
         if blocking:
             first = blocking[0]
             self._test_failed(
@@ -1786,6 +2132,14 @@ class Engine:
             project.log(ticket.id, LOG_ERROR,
                         f"The tester's changes could not be checked: "
                         f"{changes.error}")
+        if changes.built:
+            project.log(ticket.id, LOG_EVENT,
+                        f"The tester's build left "
+                        f"{plural(len(changes.built), 'file')} outside the "
+                        f"tests, not counted as changes: "
+                        + guard.Changes.describe(
+                            [(path, "A") for path in changes.built], 8)
+                        .replace(" (added)", ""))
         if not changes.tests_changed:
             return summary
         note = ("The tester changed test files that were already there; "
@@ -1805,7 +2159,11 @@ class Engine:
                 f"the ticket's folder")
         detail = (f"the tester changed files outside the tests, which a "
                   f"tester may not do: "
-                  f"{guard.Changes.describe(changes.outside)}; {what}")
+                  f"{guard.Changes.describe(changes.outside)}; {what}. "
+                  f"Building the program to test it is fine, and its build "
+                  f"directories, compiled and binary files are not counted; "
+                  f"if any of these is something else the build makes, list "
+                  f"it in the project's .gitignore and it will not count")
         if failed:
             detail += f". It also reported: {failed}"
         project.log(ticket.id, LOG_ERROR,
@@ -1831,10 +2189,14 @@ class Engine:
             else "testing", "runs": task.label,
             "log": check.log,
         })
+        if check.note:
+            ticket.checks[-1]["note"] = check.note
         if check.ok:
             project.log(ticket.id, LOG_OK,
                         f"The project's checks passed ({check.command}, "
-                        f"{_seconds(check.seconds)})")
+                        f"{_seconds(check.seconds)}"
+                        + (f"; yardarm {check.note}" if check.note else "")
+                        + ")")
             return False
         lines = [line for line in check.result.tail.split("\n")
                  if line.strip()][-CHECK_TAIL:]
@@ -1842,6 +2204,8 @@ class Engine:
             or "    (no output)"
         detail = (f"the tester passed it, but the project's checks did not: "
                   f"`{check.command}` {check.ended()}")
+        if check.note:
+            detail += f" (yardarm {check.note})"
         self._test_failed(
             project, ticket, task, detail,
             f"The last lines of its output ({check.log}):\n\n{output}"
@@ -1859,6 +2223,10 @@ class Engine:
             self.problem = f"{task.agent} could not start"
             self.problem_until = time.time() + MISSING_BACKOFF
             project.log("plan", LOG_ERROR, result.error)
+            return None
+        line = out_of_tokens(result)
+        if line:
+            self._tokens_out(project, "plan", task.agent, line, again=False)
             return None
         proposals = prompts.parse_plan(result.final)
         if not proposals:
@@ -1920,6 +2288,10 @@ class Engine:
             self.problem_until = time.time() + MISSING_BACKOFF
             project.log(tag, LOG_ERROR, result.error)
             return None
+        line = out_of_tokens(result)
+        if line:
+            self._tokens_out(project, tag, task.agent, line, again=False)
+            return None
         questions = prompts.parse_questions(result.final)
         if questions is None:
             why = result.failure() if not result.ok else \
@@ -1951,6 +2323,10 @@ class Engine:
             self.problem_until = time.time() + MISSING_BACKOFF
             project.log(tag, LOG_ERROR, result.error)
             return
+        line = out_of_tokens(result)
+        if line:
+            self._tokens_out(project, tag, task.agent, line, again=False)
+            return
         rest, command = prompts.parse_run(result.final)
         if command:
             if not project.set_run_command(command, tag):
@@ -1976,6 +2352,10 @@ class Engine:
             self.problem = f"{task.agent} could not start"
             self.problem_until = time.time() + MISSING_BACKOFF
             project.log("motif", LOG_ERROR, result.error)
+            return None
+        line = out_of_tokens(result)
+        if line:
+            self._tokens_out(project, "motif", task.agent, line, again=False)
             return None
         motifs = manual.parse_motifs(result.final)
         if not motifs:
@@ -2347,6 +2727,33 @@ class Engine:
             self.wake()
         return stopped
 
+    def retry_now(self, project: Project, ticket: Ticket) -> str:
+        """A person asks for a ticket waiting to be tried again to be tried
+        now (DB-048): its wait is cleared, and so is its agent's wait for
+        tokens, or for an agent that could not start; what was waiting, or
+        '' when nothing was."""
+        with self.lock:
+            now = time.time()
+            waited: List[str] = []
+            if ticket.retry_after > now:
+                waited.append(f"its retry in {int(ticket.retry_after - now)}s")
+                ticket.retry_after = 0.0
+                project.save_ticket(ticket)
+            agent = self.agent_for(project, self.stage_for(ticket))
+            if agent in self.tokens_waiting(now):
+                waited.append(f"{agent}'s wait for tokens")
+                self.token_until.pop(agent, None)
+            if self.problem_until > now:
+                waited.append(f"the wait after \"{self.problem}\"")
+                self.problem_until = 0.0
+                self.problem = ""
+            if waited:
+                project.log(ticket.id, LOG_EVENT,
+                            "Retry now, asked by you: cleared "
+                            + " and ".join(waited))
+        self.wake()
+        return " and ".join(waited)
+
     def _land(self, project: Project, ticket: Ticket) -> Tuple[str, str]:
         """Take a ticket a person has passed to Done: (column, why).
 
@@ -2453,6 +2860,7 @@ class Engine:
             ticket.design_status = model.DESIGN_PENDING
             ticket.design_attempts = 0
             ticket.retry_after = 0.0
+            ticket.design_findings = []
             ticket.design_problems = (
                 model.design_problems(ticket.design) or
                 ["The project owner asked for the design to be revised: "

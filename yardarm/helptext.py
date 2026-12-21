@@ -113,6 +113,8 @@ SECTIONS = (
               "it."),
         ("X", "Cancel the ticket (asks first): never worked on again, "
               "nothing of it merged. m moves it back."),
+        ("y", "Retry now: a ticket waiting to be tried again after a "
+              "failure, or for its agent's tokens, is tried at once."),
     )),
     HelpSection("Ticket", (
         ("Up/Down PgUp/PgDn", "Scroll the ticket."),
@@ -122,7 +124,8 @@ SECTIONS = (
         ("c  F7", "Add a comment."),
         ("o  F3", "The output of its agent runs, live while one runs."),
         ("e m d D", "Edit, move, mark done, redesign -- as on the board."),
-        ("h  X", "Hold or release it; cancel it -- as on the board."),
+        ("h  X  y", "Hold or release it; cancel it; retry it now -- as on "
+                    "the board."),
     )),
     HelpSection("Files", (
         ("Up/Down PgUp/PgDn", "Choose a file or directory."),
@@ -140,7 +143,10 @@ SECTIONS = (
         ("Home/End", "Start or end of the row (also Ctrl-A, Ctrl-E)."),
     )),
     HelpSection("The columns", (
-        ("Backlog", "Waiting. The design document is written here first."),
+        ("Backlog", "Waiting. The design document is written here first, "
+                    "then read by a reviewer before it is built (Project > "
+                    "Design review): a blocking finding sends it back to be "
+                    "rewritten."),
         ("In Process", "Being built by the agent."),
         ("Testing", "Being checked against its acceptance criteria, by "
                     "several testers side by side with fan_out above 1; "

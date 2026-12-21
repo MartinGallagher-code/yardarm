@@ -14,11 +14,19 @@ every running project's tickets are worked on, several at once:
    acceptance criteria, test plan, dependencies, risks, open questions and an
    estimate. Every field has a minimum bar (length, number of items, no
    placeholders). A design that falls short goes back to the agent with the
-   list of gaps, until it clears every bar or needs a person.
-2. **Build.** The agent implements the ticket in the project's workspace,
+   list of gaps, until it clears every bar or needs a person. The design
+   author is told what the reviews will look for, so that it settles
+   those points in the design.
+2. **Design review.** A reviewer reads the design before anything is built,
+   for what the code review would otherwise find after the build: whether
+   it does all the ticket asks, whether every criterion has a test that can
+   fail, and security, errors and scope. A blocking finding sends the
+   design back to its author (below, "Design review").
+3. **Build.** The agent implements the ticket in the project's workspace,
    writes down the libraries it needs and installs them in the project's
-   own directory where it can (a `.venv` for Python).
-3. **Test.** The agent checks the work against the ticket's acceptance
+   own directory where it can (a `.venv` for Python), the tools that
+   check it (pytest, ruff, mypy) included.
+4. **Test.** The agent checks the work against the ticket's acceptance
    criteria and test plan. A criterion about what the program does or makes
    passes only if the tester ran it and saw the result, never on reading
    the code or on a test that mocks it; a program that cannot run (a
@@ -27,11 +35,11 @@ every running project's tickets are worked on, several at once:
    out among that many testers working side by side (below, "Testers side
    by side"). Once the tester passes it, yardarm runs the project's own
    checks itself (below, "The project's checks").
-4. **Code review.** Up to three reviewers read the ticket's change side by
+5. **Code review.** Up to three reviewers read the ticket's change side by
    side, each for its own focus: correctness, the tests, and security,
    errors and scope. A blocking finding sends it back to be built; the
    rest are kept on the ticket for you (below, "Code review").
-5. **Review.** Passing tickets wait for you. Only you move a ticket from
+6. **Review.** Passing tickets wait for you. Only you move a ticket from
    Review to Done, unless you let a project approve its own (below,
    "Auto-approve").
 
@@ -56,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.17.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.18.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -156,7 +164,15 @@ discussion; a comment on a ticket in Review or Blocked can send it straight
 back to work), **move** them to any column (`m`, or `<` `>`), mark Review
 tickets **done** (`d`), change priority (`+` `-`), edit a design field
 yourself (`f`), send a ticket back through design (`D`), read its agents'
-output (`o`), **hold** one ticket (`h`) and **cancel** one (`X`).
+output (`o`), **hold** one ticket (`h`), **cancel** one (`X`) and
+**retry** one now (`y`).
+
+**Retry now** (`y`, Ticket → Retry now) tries a ticket that is waiting to
+be tried again -- "Retrying in 4m" after a failure, or waiting for its
+agent's tokens -- at once, instead of when the wait is up. It clears the
+ticket's wait, its agent's wait for tokens, and the minute's pause after an
+agent that could not start, and the log says so. The project must be
+running, and a held ticket stays held until `h` releases it.
 
 **Hold** (`h`, Ticket → Hold or release) stops one ticket and leaves the
 rest of the project working, where `p` pauses all of it: any run on the
@@ -762,9 +778,10 @@ between steps. Lower `max_parallel` too: every run shares the one model.
 
 A project works with one agent unless you say otherwise, but the agent that
 judges a ticket need not be the one that built it. Project → Agent → By
-stage chooses an agent for design, build (implement) or test on that
-project alone; `use_design`, `use_implement`, `use_test` and `use_review`
-in the settings do it for every project. A stage runs with the project's
+stage chooses an agent for design, design review, build (implement), test
+or code review on that project alone; `use_design`, `use_design_review`,
+`use_implement`, `use_test` and `use_review` in the settings do it for
+every project. A stage runs with the project's
 own choice for it, else the settings', else the project's agent. Every run
 in a ticket's history names its agent, and the history's lines say which
 agent built it and which tested it.
@@ -784,6 +801,15 @@ files are fine. What git does not see (files the project ignores, `.venv`,
 `node_modules`, coverage data, caches) is not counted. Without git
 installed, the tester's changes are not checked, and the log says so.
 
+A tester may build the program to test it. What a build leaves behind is
+not counted as a change: build directories (`build/`, `dist/`, `target/`,
+`obj/`, `_build/`, `cmake-build-*/`, `.gradle/` and the like), compiled
+files (`*.o`, `*.so`, `*.dll`, `*.class`, `*.jar`, `*.wasm`, ...), and any
+binary file anywhere. Those are left as they are, the log lists them, and
+the run's record keeps them under "built". A change to a source file still
+fails. Anything else the build makes can be listed in the project's
+`.gitignore`; builders are asked to list their build output there.
+
 ### What the agent answers
 
 The agent reports how a build or test went on a line of its own:
@@ -802,6 +828,40 @@ help, it waits for another ticket, its token cap, you put it there) stays.
 Moving a ticket yourself starts its rounds again. If the agent cannot be
 started at all, nothing new starts for a minute and the status line says
 why.
+
+The result line belongs at the end of the agent's final message, but an
+agent sometimes says it earlier and ends with something else ("All tests
+pass. Let me also check..."). When the final message has no result line,
+yardarm looks back through what the agent said in the run (every message,
+for Claude Code; the end of its output, for any other agent) for one on a
+line of its own, takes the last, and logs that it did. It does not take an
+earlier PASS when the final message reports a failure. Bold, a bullet, a
+lower-case `pass` or `Passed` all count. A run that still gives none fails
+with what its final message ended on, so you can see why.
+
+### Out of tokens
+
+When an agent's tokens, credits or quota run out for now -- it says it hit
+its usage limit, a rate limit, `429 Too Many Requests`, `RESOURCE_EXHAUSTED`,
+not enough tokens, or the service is overloaded -- the run is not a failed
+attempt. yardarm closes it as "out of tokens" and starts nothing more with
+that agent until the tokens are back; other agents carry on. If the message
+says when (`try again in 3h 20m`, `resets 3pm`, `Retry-After: 30`), it waits
+that long and a minute more, up to six hours; otherwise it waits 2 minutes,
+then 5, 10, 15, and then 30 minutes each time for as long as it takes. The
+first run that gets through clears the wait. The status line shows which
+agent waits and until when, the log says why, and the ticket keeps its
+place and its attempts. Only a run that failed is read this way, from its
+error and the end of its output, so an agent that writes about rate limits
+in working code is not taken for one out of tokens. Planning, questions and
+the other runs you start yourself say when to ask again.
+
+Reading stages (design, design review, code review, planning, questions)
+run read only, and their prompts say that every write is refused,
+temporary files and shell here-documents included. An agent that keeps
+trying anyway -- eight lines saying the file system is read-only or a
+temporary file cannot be made -- is stopped, and the run fails with the
+last of them quoted; it counts as an attempt, not as you stopping it.
 
 ## Settings
 
@@ -831,6 +891,7 @@ git = yes
 [agent]
 use = codex
 use_design =
+use_design_review =
 use_implement =
 use_test =
 use_review =
@@ -846,6 +907,7 @@ fix_rounds = 2
 design_attempts = 3
 timeout_minutes = 60
 review = yes
+design_review = yes
 questions = yes
 check_minutes = 15
 ticket_tokens = 0
@@ -865,7 +927,8 @@ opener =
 ```
 
 - `use`: the default agent. A project can choose its own.
-- `use_design`, `use_implement`, `use_test`, `use_review`: an agent for one
+- `use_design`, `use_design_review`, `use_implement`, `use_test`,
+  `use_review`: an agent for one
   stage of every project; blank uses the project's agent (above, "An agent
   for each stage").
 - `test_files`: which files a tester may change. A pattern ending in `/` is
@@ -893,6 +956,9 @@ opener =
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
 - `review`: whether code tickets are reviewed after testing (above, "Code
   review"); a project can turn it off or on for itself.
+- `design_review`: whether a code ticket's design is reviewed before it is
+  built (above, "Design review"); a project can turn it off or on for
+  itself.
 - `questions`: whether planning first asks you about the requirements
   (above, "Questions before planning").
 - `check_minutes`: how long the project's checks may take; longer, they are
@@ -942,7 +1008,19 @@ The command comes from, in order:
    and is not talked out of it by a later one.
 
 A project with neither runs no checks, as before, and the ticket's page
-says so. Every check run is listed under Checks on the ticket's page: the
+says so.
+
+Builders are asked to install the tools the checks use (its test runner,
+linter and type checker) into the project's `.venv`, listed as development
+dependencies. If the checks still fail because one is missing --
+`No module named pytest`, `.venv/bin/ruff: not found` -- yardarm installs
+it into `.venv` itself (`.venv/bin/python -m pip install`, making the
+`.venv` if the command names one and there is none) and runs the checks
+once more; the ticket's page and the log say so. It installs only
+well-known check tools (pytest, ruff, mypy, black, flake8, isort, pylint,
+pyright, coverage, pyflakes, pycodestyle, bandit), never a name an error
+message gives otherwise. If the install fails (no network, say), the checks
+fail with why, and the builder is told to install it. Every check run is listed under Checks on the ticket's page: the
 command, its exit status, how long it took and what it followed; its whole
 output is in the ticket's runs folder (`NN-check.log`).
 
@@ -972,17 +1050,58 @@ with less room, fewer reviewers share them, and one reviewer alone looks at
 all three. Each finding names a file and line, says what is wrong and is
 marked blocking or not. A blocking finding sends the ticket back to In
 Process with every finding as a comment, and counts as an attempt; the
-builder reads it as it reads failed tests. With none blocking, the ticket
+builder is given every blocking finding whole, ahead of the discussion,
+and asked to say how it fixed each. With none blocking, the ticket
 goes to Review, and the other findings are listed under Code review on its
 page for you. A reviewer that answers with no findings at all fails the
 run, which is tried again. Each reviewer is a run of its own: `o` shows its
 output, and its tokens count toward the ticket's cap.
+
+The review after a fix follows the last one up. Each reviewer is given
+the blocking findings of its own focus from the round before, and what
+the branch changed since (with git on), and checks those first: one not
+fixed is raised again as blocking, starting "Not fixed:". A new finding is
+blocking only if it is a real defect -- a bug, a criterion not met, a
+security hole -- above all in what changed; something the last round could
+have raised, in code that did not change, is a note. So each round closes
+what the last opened rather than starting afresh.
 
 The review is on unless `review = no` in the settings; Project → Code
 review turns it off (or on) for one project. Off, a ticket goes from
 testing straight to Review. Docs tickets have their own reviewer and skip
 it. `use_review` (or Project → Agent → By stage) gives it an agent of its
 own.
+
+### Design review
+
+A problem found in the code review costs a build, a test and a review; the
+same problem found in the design costs a rewrite of the design. So once a
+code ticket's design clears every bar, a design reviewer reads it, read
+only, with the requirements, the ticket and the project's code, for the
+code review's three focuses asked of a design:
+
+1. **correctness and completeness**: does it do all the ticket asks, with
+   its edge cases, errors and messages named, and every criterion specific
+   enough to check?
+2. **testability**: does the test plan give every criterion a test that
+   would fail if the criterion were not met, run against the real thing?
+3. **security, errors and scope**: untrusted input, secrets, how errors
+   are reported, and scope kept to the ticket.
+
+Each finding names the design field it is about and is marked blocking or
+not. A blocking finding sends the design back to its author with the
+findings (a comment, and in the next design prompt), and counts as a
+design attempt; the next design review checks those findings first. After
+`design_attempts` the ticket goes to Blocked, with the findings. With none
+blocking the design is complete, and the other findings are kept under
+Design review on the ticket's page. A reviewer whose answer is not the
+JSON asked for fails the run, which is tried again after a wait.
+
+The board marks a ticket waiting for its design review "design review".
+The review is on unless `design_review = no` in the settings; Project →
+Design review turns it off (or on) for one project, and a ticket waiting
+for it then goes on to be built. `use_design_review` (or Project → Agent →
+By stage) gives it an agent of its own. Docs tickets skip it.
 
 ### Testers side by side
 

@@ -15,6 +15,12 @@ directory, with the directory as its work tree: it works the same whether
 or not the project uses git, never touches the project's own repository,
 and honours the project's ``.gitignore``.  What git cannot see -- ignored
 files, and the tool caches in :data:`ARTIFACTS` -- is not counted.
+
+Nor is what building the program leaves behind (DB-047): a test may have
+to compile the program to run it.  The build directories and compiled
+files in :data:`BUILD_OUTPUT`, and any binary file, are listed as built,
+left as they are, and do not fail the ticket: a tester cannot make a test
+pass by writing an object file, and it still may not change a source.
 """
 
 from __future__ import annotations
@@ -40,8 +46,31 @@ ARTIFACTS: Tuple[str, ...] = (
     "__pycache__/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/",
     ".hypothesis/", ".tox/", ".nox/", ".venv/", "venv/", "node_modules/",
     "*.egg-info/")
+#: What compiling a program leaves behind, in the languages yardarm is most
+#: often used with: build directories and compiled files.  Listed as built,
+#: never counted as a change.  Any binary file counts too (:func:`binary`).
+BUILD_OUTPUT: Tuple[str, ...] = (
+    "build/", "dist/", "target/", "obj/", "_build/",
+    ".build/", "cmake-build-*/", "CMakeFiles/", "CMakeCache.txt",
+    "cmake_install.cmake", ".gradle/", ".next/", ".nuxt/", ".parcel-cache/",
+    ".cache/", ".dart_tool/", "zig-cache/", ".zig-cache/", "zig-out/",
+    "*.o", "*.obj", "*.a", "*.lib", "*.so", "*.so.*", "*.dylib", "*.dll",
+    "*.exe", "*.class", "*.jar", "*.war", "*.pyo", "*.pyd", "*.wasm",
+    "*.gch", "*.pch", "*.tsbuildinfo", "*.d.ts.map", "*.js.map")
+#: How much of a file is read to tell whether it is binary.
+BINARY_PEEK = 8192
 #: How long git may take to look at the directory, in seconds.
 GIT_TIMEOUT = 600.0
+
+
+def binary(full: str) -> bool:
+    """Whether the file at ``full`` is binary (a NUL in its first bytes):
+    compiled, not written by hand."""
+    try:
+        with open(full, "rb") as handle:
+            return b"\0" in handle.read(BINARY_PEEK)
+    except OSError:
+        return False
 
 
 def matches(path: str, patterns: Sequence[str]) -> bool:
@@ -70,6 +99,9 @@ class Changes:
     tests_changed: List[Tuple[str, str]] = field(default_factory=list)
     #: New test files.
     tests_added: List[str] = field(default_factory=list)
+    #: What building the program left outside the tests (DB-047): build
+    #: directories, compiled and binary files.  Left as they are.
+    built: List[str] = field(default_factory=list)
     #: Whether the files outside the tests were put back as they were.
     undone: bool = False
     #: Why the changes could not be read or undone, if they could not.
@@ -160,12 +192,17 @@ class Snapshot:
             if not path or matches(path, ARTIFACTS):
                 continue
             kind = kind[:1]
-            if not matches(path, test_files):
-                changes.outside.append((path, kind))
-            elif kind == "A":
-                changes.tests_added.append(path)
+            if matches(path, test_files):
+                if kind == "A":
+                    changes.tests_added.append(path)
+                else:
+                    changes.tests_changed.append((path, kind))
+            elif matches(path, BUILD_OUTPUT) or (
+                    kind != "D"
+                    and binary(os.path.join(self.directory, path))):
+                changes.built.append(path)
             else:
-                changes.tests_changed.append((path, kind))
+                changes.outside.append((path, kind))
         return changes
 
     def restore(self, entries: Sequence[Tuple[str, str]]) -> None:
@@ -222,6 +259,10 @@ def summary(changes: Optional[Changes]) -> Dict[str, object]:
     """What a run record keeps of a tester's changes."""
     if changes is None:
         return {}
-    return {"outside": [path for path, _ in changes.outside],
-            "tests_changed": [path for path, _ in changes.tests_changed],
-            "tests_added": list(changes.tests_added)}
+    kept: Dict[str, object] = {
+        "outside": [path for path, _ in changes.outside],
+        "tests_changed": [path for path, _ in changes.tests_changed],
+        "tests_added": list(changes.tests_added)}
+    if changes.built:
+        kept["built"] = list(changes.built)
+    return kept

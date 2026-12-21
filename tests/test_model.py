@@ -110,3 +110,19 @@ def test_a_whole_manual_ticket_keeps_its_outline():
                                   "outline": "nonsense"})
     assert not old.whole_manual and old.outline == {} and \
         model.chapters_to_write(old) == []
+
+
+def test_design_review_fields_round_trip_and_old_tickets_load():
+    ticket = model.Ticket(id="TA-001", title="t",
+                          design_status=model.DESIGN_REVIEW,
+                          review_commit="abc123",
+                          design_findings=[{"file": "test_plan",
+                                            "problem": "p",
+                                            "blocking": True}])
+    again = model.Ticket.from_dict(ticket.to_dict())
+    assert again.design_in_review and again.review_commit == "abc123"
+    assert again.design_findings == ticket.design_findings
+    old = model.Ticket.from_dict({"id": "TA-002", "title": "x",
+                                  "design_status": "complete"})
+    assert old.design_findings == [] and old.review_commit == ""
+    assert not old.design_in_review

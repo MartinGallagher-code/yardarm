@@ -246,3 +246,15 @@ def test_git_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert not store.init_git(str(tmp_path))
     assert store.git_commit(str(tmp_path), "x") == ""
+
+
+def test_a_projects_design_review_choice_is_kept(ws):
+    with ws.lock:
+        project = ws.create_project("Todo", git=False)
+    assert project.design_review is None
+    project.design_review = True
+    project.save()
+    assert Workspace(ws.root).load().projects["todo"].design_review is True
+    project.design_review = None
+    project.save()
+    assert Workspace(ws.root).load().projects["todo"].design_review is None

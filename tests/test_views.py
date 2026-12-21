@@ -73,6 +73,7 @@ def test_the_detail_strip_says_what_happens_next(app, project):
     waiting = put(project, model.BACKLOG, "Retrying",
                   retry_after=time.time() + 90)
     assert "Retrying in 1m" in detail(app, project, waiting)
+    assert "after a failure (y retries now)" in detail(app, project, waiting)
     fresh = put(project, model.BACKLOG, "Fresh")
     assert "the project is paused" in detail(app, project, fresh)
     project.state = model.RUNNING

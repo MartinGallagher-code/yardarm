@@ -44,6 +44,9 @@ def default_answer(stage: str, design: dict, prompt: str = "") -> dict:
         return {"final": "Read the diff.\n" + json.dumps(
             {"summary": "The change does what the design says.",
              "findings": []})}
+    if stage == "design_review":
+        return {"final": "Read the design.\n" + json.dumps(
+            {"summary": "The design covers the ticket.", "findings": []})}
     if stage == "plan":
         return {"final": json.dumps({"tickets": [
             {"title": "Set up the project skeleton",

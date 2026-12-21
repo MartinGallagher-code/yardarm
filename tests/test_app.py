@@ -347,17 +347,18 @@ def test_an_agent_for_each_stage(app, monkeypatch, settings):
     settings.profiles["zzz"] = settings.profiles["stub"]
     project = project_with_board(app)
     # By stage... is the last choice; then test, then zzz; Esc, Esc.
-    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 4, None])
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 3, 4, None])
     app.act("agent")
     assert project.stage_agents == {"test": "zzz"}
     assert "test now runs with" in app.message
     stages = scripted.seen[1][2]
-    assert stages[2].startswith("Test") and "the project's agent" in stages[2]
+    assert stages[1].startswith("Design review")
+    assert stages[3].startswith("Test") and "the project's agent" in stages[3]
     assert "(no choice of its own)" in scripted.seen[2][2][0]
     # The list now says the project chose it; the no-choice entry clears it.
-    scripted = ScriptedDialogs(monkeypatch, menu=[4, 2, 0, None])
+    scripted = ScriptedDialogs(monkeypatch, menu=[4, 3, 0, None])
     app.act("agent")
-    assert "this project's choice" in scripted.seen[1][2][2]
+    assert "this project's choice" in scripted.seen[1][2][3]
     assert project.stage_agents == {}
     # A stage of the settings' is named as such.
     settings.stage_agents["design"] = "zzz"
@@ -1773,3 +1774,36 @@ def test_the_loop_draws_once_after_a_flood(app, monkeypatch):
     app.run()
     assert view.top == 90
     assert drawn == [0, 90]                   # before the flood, then after it
+
+
+def test_design_review_can_be_turned_on_for_a_project(app, settings):
+    project = project_with_board(app)
+    settings.design_review = False
+    entry = [i for i in app._menu_items(1) if i.get("name") ==
+             "design_review"]
+    assert entry and not entry[0]["checked"]
+    app.act("design_review")
+    assert project.design_review is True
+    assert "design review on" in app.message
+    project.design_review = None
+    project.save()
+    app.act("design_review")
+    assert project.design_review is True
+    app.act("design_review")
+    assert project.design_review is None   # follows the settings again
+    assert "design review off" in app.message
+
+
+def test_retry_now_tries_a_waiting_ticket_at_once(app):
+    import time as clock
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.BACKLOG, "Waits")
+    assert app.ticket() is ticket
+    app.act("retry_now")
+    assert "not waiting to retry" in app.message
+    ticket.retry_after = clock.time() + 300
+    app.act("retry_now")
+    assert ticket.retry_after == 0
+    assert "cleared its retry in" in app.message
+    assert any(i.get("name") == "retry_now" and i.get("key") == "y"
+               for i in app._menu_items(2))

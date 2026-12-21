@@ -9,6 +9,11 @@ import sys
 import threading
 import time
 
+
+import pytest
+
+from yardarm import agent as agentmod
+from yardarm import model
 from yardarm.agent import AgentRun, ClaudeStream, RunResult, strip_ansi
 
 
@@ -126,6 +131,32 @@ def test_claude_stream_json(tmp_path):
                      "-> Bash: pytest -q", "<- 3 passed",
                      "<- error: no such file",
                      "result: success, 4 turns, $0.12", "not json at all"]
+    # Everything it wrote, the final message last, and no tool output.
+    assert result.said == "Looking at the code.\nAll done.\nYARDARM-RESULT: DONE"
+
+
+def test_what_claude_said_before_its_final_message_is_kept(tmp_path):
+    events = [
+        {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Criterion 3 holds.\nYARDARM-RESULT: PASS"},
+            {"type": "tool_use", "name": "Bash",
+             "input": {"command": "rm -rf /tmp/mine"}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": "YARDARM-RESULT: FAIL: x"}]}},
+        {"type": "assistant", "message": {"content": "Tidied up."}},
+        {"type": "result", "subtype": "success", "result": "Tidied up.",
+         "is_error": False},
+    ]
+    code = "".join(f"print({json.dumps(json.dumps(e))})\n" for e in events)
+    _, result, _ = run(tmp_path, python(code), output="claude-stream-json")
+    assert result.final == "Tidied up."
+    assert result.said == ("Criterion 3 holds.\nYARDARM-RESULT: PASS\n"
+                           "Tidied up.")
+
+
+def test_a_text_agents_said_is_its_output(tmp_path):
+    _, result, _ = run(tmp_path, python("print('one'); print('two')"))
+    assert result.said == "one\ntwo"
 
 
 def test_claude_reporting_an_error(tmp_path):
@@ -225,3 +256,107 @@ def test_no_key_means_no_run(tmp_path):
         assert result.missing
         assert result.error == f"no API key in {key_file}"
         assert not marker.exists()
+
+
+# ---------------------------------------------------------------------------
+# DB-044: a run going round on a read-only file system
+# ---------------------------------------------------------------------------
+
+def test_a_run_that_keeps_hitting_a_read_only_file_system_is_stopped(
+        tmp_path):
+    code = ("import sys, time\n"
+            "for n in range(40):\n"
+            "    print('bash: cannot create temp file for here-document: "
+            "Read-only file system', flush=True)\n"
+            "    time.sleep(0.05)\n"
+            "print('never got here')\n")
+    started = time.monotonic()
+    _, result, lines = run(tmp_path, python(code))
+    assert time.monotonic() - started < 10
+    assert result.stuck and not result.cancelled and not result.ok
+    assert "never got here" not in lines
+    reason = result.failure()
+    assert reason.startswith("stopped: it kept trying to write where it may "
+                             f"not ({agentmod.READ_ONLY_LIMIT} errors")
+    assert "the last: bash: cannot create temp file for here-document: " \
+           "Read-only file system" in reason
+
+
+def test_a_few_read_only_errors_are_left_alone(tmp_path):
+    code = ("for n in range(%d):\n"
+            "    print('OSError: [Errno 30] Read-only file system')\n"
+            "print('YARDARM-RESULT: PASS')\n") % (agentmod.READ_ONLY_LIMIT - 1)
+    _, result, _ = run(tmp_path, python(code))
+    assert result.ok and not result.stuck
+
+
+def test_the_read_only_paragraph_does_not_trip_the_guard():
+    from yardarm import prompts
+    assert not agentmod._READ_ONLY.search(prompts.READ_ONLY)
+    ticket = model.Ticket("TA-001", "t")
+    for text in (prompts.design_prompt("P", "r", ticket, []),
+                 prompts.review_prompt("P", "r", ticket, [], "diff"),
+                 prompts.plan_prompt("P", "r", []),
+                 prompts.launch_prompt("P", "r")):
+        assert prompts.READ_ONLY in text
+        assert not agentmod._READ_ONLY.search(text)
+    # A run that writes is not told it may not.
+    assert prompts.READ_ONLY not in prompts.implement_prompt("P", "r",
+                                                             ticket, [])
+
+
+# -- out of tokens (DB-046) ----------------------------------------------------
+
+@pytest.mark.parametrize("tail, said", [
+    ("ERROR: You've hit your usage limit. Try again in 3h 20m.", True),
+    ("stream error: exceeded retry limit, last status: 429 Too Many "
+     "Requests", True),
+    ("ERROR: exceeded retry limit, last status: 429 too many requests",
+     True),
+    ("Claude AI usage limit reached|1797890000", True),
+    ("API Error: 529 {\"type\":\"overloaded_error\"}", True),
+    ("RESOURCE_EXHAUSTED: Quota exceeded for model", True),
+    ("Error: insufficient tokens remaining; refilling", True),
+    ("Error: not enough tokens available", True),
+    ("Your credit balance is too low", True),
+    ("Traceback: ValueError: bad date", False),
+    ("tests failed: 3 of 10", False),
+])
+def test_running_out_of_tokens_is_recognised(tail, said):
+    from yardarm.agent import out_of_tokens
+    result = RunResult(exit_code=1, tail="working...\n" + tail)
+    assert bool(out_of_tokens(result)) == said
+
+
+def test_only_a_failed_run_can_be_out_of_tokens():
+    from yardarm.agent import out_of_tokens
+    words = "Added a rate limit; usage limit reached errors are retried."
+    assert out_of_tokens(RunResult(exit_code=0, final=words)) == ""
+    assert out_of_tokens(RunResult(exit_code=1, final=words, cancelled=True)) \
+        == ""
+    assert out_of_tokens(RunResult(exit_code=1, timed_out=True,
+                                   tail="429 Too Many Requests")) == ""
+    assert out_of_tokens(RunResult(agent_error=True, exit_code=0,
+                                   final="Claude AI usage limit reached"))
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("Try again in 3h 20m.", 12000),
+    ("try again in 5m30s", 330),
+    ("please try again in 2 days 3 hours", 183600),
+    ("Retry-After: 30", 30),
+    ('"retryDelay": "41s"', 41),
+    ("usage limit reached|1797880600", 600),
+    ("something went wrong", None),
+])
+def test_how_long_to_wait_for_tokens(text, seconds):
+    from yardarm.agent import token_wait
+    assert token_wait(text, now=1797880000) == seconds
+
+
+def test_a_reset_time_of_day_is_the_next_one():
+    from yardarm.agent import token_wait
+
+    now = time.mktime((2026, 12, 21, 14, 0, 0, 0, 0, -1))
+    assert token_wait("5-hour limit reached - resets 3pm", now) == 3600
+    assert token_wait("resets at 13:30", now) == 23.5 * 3600

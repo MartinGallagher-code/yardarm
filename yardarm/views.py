@@ -406,7 +406,9 @@ class ProjectsView(View):
 # The board
 # ---------------------------------------------------------------------------
 
-STAGE_SHORT = {model.STAGE_DESIGN: "design", model.STAGE_IMPLEMENT: "build",
+STAGE_SHORT = {model.STAGE_DESIGN: "design",
+               model.STAGE_DESIGN_REVIEW: "design review",
+               model.STAGE_IMPLEMENT: "build",
                model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
                model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start",
                model.STAGE_QUESTIONS: "ask", model.STAGE_OUTLINE: "outline",
@@ -516,6 +518,8 @@ class BoardView(View):
             # where it is out of the ordinary.
             if ticket.is_docs:
                 return "manual", "paneldim"
+            if ticket.design_in_review:
+                return "design review", "paneldim"
             if not ticket.design_complete and (
                     ticket.column != model.BACKLOG or ticket.design):
                 return "to design", "paneldim"
@@ -626,8 +630,13 @@ class BoardView(View):
         if ticket.column == model.DONE:
             return "Done.", "good"
         if ticket.retry_after > now:
-            return (f"Retrying in {duration(ticket.retry_after - now)} after "
-                    f"a failure.", "paused")
+            tokens = app.engine.agent_for(
+                self.project, app.engine.stage_for(ticket)) \
+                in app.engine.tokens_waiting(now)
+            return (f"Retrying in {duration(ticket.retry_after - now)} "
+                    + ("when its agent's tokens are back"
+                       if tokens else "after a failure")
+                    + " (y retries now).", "paused")
         if self.project.state != model.RUNNING:
             return "Waiting: the project is paused (s starts it).", "paused"
         stage = model.STAGE_VERBS[app.engine.stage_for(ticket)]
@@ -648,6 +657,8 @@ class BoardView(View):
             design = ("manual ticket: no design needed", "good")
         elif ticket.design_complete:
             design = (f"design complete {theme.glyph('check')}", "good")
+        elif ticket.design_in_review:
+            design = ("design written; its review is next", "label")
         elif ticket.design:
             design = (f"design: {plural(len(ticket.design_problems), 'gap')}",
                       "bad")
@@ -794,6 +805,27 @@ def waiting_for(project: Project, ids: List[str]) -> str:
         if i in project.tickets else i for i in ids)
 
 
+def _findings(doc: Document, title: str,
+              findings: List[Dict[str, Any]]) -> None:
+    """A review's findings on the ticket page: the design review's, whose
+    "file" is the design field, or the code review's."""
+    blocking = sum(1 for f in findings if f.get("blocking"))
+    doc.heading(f"{title} ({plural(len(findings), 'finding')}"
+                + (f", {blocking} blocking" if blocking else
+                   ", none blocking") + ")")
+    for finding in findings:
+        where = str(finding.get("file") or "")
+        if where and finding.get("line"):
+            where += f":{finding['line']}"
+        doc.para(str(finding.get("problem", "")), "text", 4,
+                 first=[("  " + ("blocking " if finding.get("blocking")
+                                 else "note     "),
+                         "bad" if finding.get("blocking") else "label"),
+                        (f"{where}  " if where else "", "panelbright")])
+        if finding.get("focus"):
+            doc.para(f"({finding['focus']})", "textdim", 4)
+
+
 def ticket_document(app: "App", project: Project, ticket: Ticket,
                     width: int) -> List[DocRow]:
     """Everything about a ticket, laid out to read top to bottom."""
@@ -861,8 +893,9 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  "the book.", "textdim")
     else:
         status = ("complete" if ticket.design_complete else
-                  f"{plural(len(ticket.design_problems), 'gap')}" if ticket.design
-                  else "not written yet")
+                  "written; its review is next" if ticket.design_in_review
+                  else f"{plural(len(ticket.design_problems), 'gap')}"
+                  if ticket.design else "not written yet")
         doc.heading(f"Design document ({status})")
         if not ticket.design:
             doc.para("The design stage writes this before the ticket is built: "
@@ -918,22 +951,10 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  f"{event.get('actor', '?')}{why}", "text", 2,
                  first=[(f"{stamp(event.get('time'))}  ", "logtime")])
 
-    if ticket.findings:
-        blocking = sum(1 for f in ticket.findings if f.get("blocking"))
-        doc.heading(f"Code review ({plural(len(ticket.findings), 'finding')}"
-                    + (f", {blocking} blocking" if blocking else
-                       ", none blocking") + ")")
-        for finding in ticket.findings:
-            where = str(finding.get("file") or "")
-            if where and finding.get("line"):
-                where += f":{finding['line']}"
-            doc.para(str(finding.get("problem", "")), "text", 4,
-                     first=[("  " + ("blocking " if finding.get("blocking")
-                                     else "note     "),
-                             "bad" if finding.get("blocking") else "label"),
-                            (f"{where}  " if where else "", "panelbright")])
-            if finding.get("focus"):
-                doc.para(f"({finding['focus']})", "textdim", 4)
+    for title, findings in (("Design review", ticket.design_findings),
+                            ("Code review", ticket.findings)):
+        if findings:
+            _findings(doc, title, findings)
 
     if ticket.whole_manual:
         chapters = model.outline_chapters(ticket.outline)

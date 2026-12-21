@@ -48,6 +48,12 @@ STOP_GRACE = 5.0
 LINGER = 2.0
 #: How many lines of output are kept to stand in for a final message.
 TAIL_LINES = 200
+#: How many times a run's output may say the file system is read-only, or
+#: that a temporary file cannot be made, before the run is taken to be going
+#: round in circles and stopped (DB-044).
+READ_ONLY_LIMIT = 8
+_READ_ONLY = re.compile(r"read-only file system|cannot create temp file",
+                        re.IGNORECASE)
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]")
 
@@ -207,6 +213,11 @@ class RunResult:
     exit_code: Optional[int] = None
     final: str = ""
     tail: str = ""
+    #: Everything the agent said in the run, its final message last: for
+    #: Claude Code every message it wrote, for any other agent the tail of
+    #: its output.  A verdict missing from the final message is looked for
+    #: here (DB-043).
+    said: str = ""
     cancelled: bool = False
     timed_out: bool = False
     #: The command could not be started at all -- not installed, say.
@@ -216,17 +227,23 @@ class RunResult:
     agent_error: bool = False
     #: The tokens it used, as far as it said.
     usage: Usage = field(default_factory=Usage)
+    #: Why yardarm stopped the run itself, the agent being stuck: kept
+    #: trying to write on a read-only file system (DB-044).  Not a person's
+    #: stop, so it counts as a failed attempt.
+    stuck: str = ""
 
     @property
     def ok(self) -> bool:
         return (self.exit_code == 0 and not self.cancelled
                 and not self.timed_out and not self.missing
-                and not self.agent_error)
+                and not self.agent_error and not self.stuck)
 
     def failure(self) -> str:
         """A sentence on why the run did not succeed."""
         if self.missing:
             return self.error or "the agent command could not be started"
+        if self.stuck:
+            return self.stuck
         if self.timed_out:
             return "the run took too long and was stopped"
         if self.cancelled:
@@ -238,6 +255,84 @@ class RunResult:
             hint = f": {last[-1][:300]}" if last else ""
             return f"the agent exited with status {self.exit_code}{hint}"
         return self.error or "the run failed"
+
+
+# -- out of tokens (DB-046) ----------------------------------------------------
+
+#: What an agent or its provider says when the tokens, credits or quota have
+#: run out for now, or the service is too busy: worth waiting for, not a
+#: failure of the work.  Looked for only in a run that failed.
+_OUT_OF_TOKENS = re.compile(
+    r"usage limit|rate[ _-]?limit|too many requests|\b429\b"
+    r"|resource[ _]exhausted|insufficient[ _]quota|quota (?:exceeded|reached)"
+    r"|exceeded (?:your|the) (?:current )?quota|out of (?:tokens|credits)"
+    r"|(?:not enough|insufficient|no (?:more|remaining))\s*"
+    r"(?:tokens|credits)\b"
+    r"|credit balance is too low|limit reached|reached your .{0,20}limit"
+    r"|hit your .{0,20}limit|overloaded|\b529\b", re.I)
+_UNIT = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+_IN = re.compile(
+    r"(?:try again|retry|resets?|available again|wait)(?: after| in)?\s*:?\s*"
+    r"((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m"
+    r"|seconds?|secs?|s)(?![a-z])[\s,and]*)+)", re.I)
+_PART = re.compile(r"(\d+(?:\.\d+)?)\s*([dhms])", re.I)
+_RETRY_SECONDS = re.compile(
+    r"retry[-_ ]?after\W{0,3}(\d+)\b(?!\s*[a-z])|\"retryDelay\"\s*:\s*"
+    r"\"(\d+(?:\.\d+)?)s\"", re.I)
+_EPOCH = re.compile(r"limit reached\|(\d{10})\b", re.I)
+_AT = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*([ap]m)?\b",
+                 re.I)
+
+
+def out_of_tokens(result: "RunResult") -> str:
+    """The line in a failed run that says the agent ran out of tokens (or
+    hit a rate limit, or found the service overloaded); '' when it did not
+    say so, or the run did not fail on its own."""
+    if result.ok or result.cancelled or result.timed_out or result.missing \
+            or result.stuck:
+        return ""
+    lines = [line.strip() for line in
+             (result.error + "\n" + result.final[-2000:] + "\n"
+              + "\n".join(result.tail.split("\n")[-20:])).split("\n")
+             if line.strip()]
+    for line in reversed(lines):
+        if _OUT_OF_TOKENS.search(line):
+            return line[:300]
+    return ""
+
+
+def token_wait(text: str, now: Optional[float] = None) -> Optional[float]:
+    """How many seconds the message says to wait before the tokens are back
+    ("try again in 2h 5m", "resets 3pm", "retry-after: 30"); None if it
+    does not say."""
+    now = time.time() if now is None else now
+    match = _EPOCH.search(text)
+    if match:
+        return max(0.0, int(match.group(1)) - now)
+    match = _IN.search(text)
+    if match:
+        total = sum(float(n) * _UNIT[u.lower()]
+                    for n, u in _PART.findall(match.group(1)))
+        if total:
+            return total
+    match = _RETRY_SECONDS.search(text)
+    if match:
+        return float(match.group(1) or match.group(2))
+    match = _AT.search(text)
+    if match and (match.group(2) or match.group(3)):
+        hour = int(match.group(1)) % 12 if match.group(3) else \
+            int(match.group(1))
+        if (match.group(3) or "").lower() == "pm":
+            hour += 12
+        if hour > 23:
+            return None
+        local = time.localtime(now)
+        target = time.mktime((local.tm_year, local.tm_mon, local.tm_mday,
+                              hour, int(match.group(2) or 0), 0, 0, 0, -1))
+        if target <= now:
+            target += 86400
+        return target - now
+    return None
 
 
 def _summarise_input(data) -> str:
@@ -258,6 +353,15 @@ class ClaudeStream:
         self.final = ""
         self.is_error = False
         self.got_result = False
+        #: Every text the agent wrote, in order.
+        self.texts: List[str] = []
+
+    @property
+    def said(self) -> str:
+        """Everything the agent wrote in the run, the final message last."""
+        return "\n".join(self.texts + ([self.final] if self.final and (
+            not self.texts or self.texts[-1].strip() != self.final.strip())
+            else []))
 
     def lines(self, raw: str) -> List[str]:
         raw = raw.strip()
@@ -280,15 +384,19 @@ class ClaudeStream:
             content = message.get("content") if isinstance(message, dict) \
                 else None
             if isinstance(content, str):
-                return content.split("\n") if kind == "assistant" else []
+                if kind != "assistant":
+                    return []
+                self.texts.append(content)
+                return content.split("\n")
             out: List[str] = []
             for block in content or []:
                 if not isinstance(block, dict):
                     continue
                 btype = block.get("type")
                 if btype == "text" and kind == "assistant":
-                    out.extend(line for line in
-                               str(block.get("text", "")).split("\n"))
+                    text = str(block.get("text", ""))
+                    self.texts.append(text)
+                    out.extend(line for line in text.split("\n"))
                 elif btype == "tool_use":
                     out.append(f"-> {block.get('name', 'tool')}: "
                                f"{_summarise_input(block.get('input'))}")
@@ -443,6 +551,8 @@ class AgentRun:
         self.started = 0.0
         self._cancelled = False
         self._timed_out = False
+        self._stuck = ""
+        self._read_only = 0
         self._lock = threading.Lock()
         self._tail: Deque[str] = collections.deque(maxlen=TAIL_LINES)
 
@@ -494,6 +604,24 @@ class AgentRun:
 
     def _on_timeout(self) -> None:
         self._timed_out = True
+        self.cancel()
+
+    def _check_stuck(self, text: str) -> None:
+        """Count the output's complaints of a read-only file system; at
+        :data:`READ_ONLY_LIMIT`, stop the run as stuck."""
+        if self._stuck or not _READ_ONLY.search(text):
+            return
+        self._read_only += 1
+        if self._read_only < READ_ONLY_LIMIT:
+            return
+        line = " ".join(text.split())
+        if len(line) > 200:
+            line = line[:200] + "..."
+        self._stuck = (f"stopped: it kept trying to write where it may not "
+                       f"({self._read_only} errors saying the file system is "
+                       f"read-only or a temporary file cannot be made; the "
+                       f"last: {line}). This run may not write any file, "
+                       f"temporary files and here-documents included")
         self.cancel()
 
     # -- running -------------------------------------------------------------
@@ -572,6 +700,7 @@ class AgentRun:
                     log.write(text + "\n")
                     log.flush()
                     meter.feed(text)
+                    self._check_stuck(text)
                     shown = stream.lines(text) if stream else [text]
                     for line in shown:
                         line = line.rstrip()
@@ -586,14 +715,17 @@ class AgentRun:
                       f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         tail = "\n".join(self._tail)
         result = RunResult(exit_code=code, tail=tail,
-                           cancelled=self._cancelled and not self._timed_out,
+                           cancelled=self._cancelled and not self._timed_out
+                           and not self._stuck,
                            timed_out=self._timed_out,
-                           usage=meter.result())
+                           usage=meter.result(), stuck=self._stuck)
         if stream is not None and stream.got_result:
             result.final = stream.final
             result.agent_error = stream.is_error
         else:
             result.final = self._read_final() or tail
+        result.said = stream.said if isinstance(stream, ClaudeStream) \
+            else tail
         if self.final_path and result.final:
             try:
                 with open(self.final_path, "w", encoding="utf-8") as handle:

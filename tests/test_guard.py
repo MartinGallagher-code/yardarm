@@ -118,3 +118,42 @@ def test_without_git_there_is_no_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(guard.GuardError, match="git is not installed"):
         Snapshot(str(tmp_path)).take()
+
+
+@needs_git
+def test_what_a_build_leaves_is_not_a_change(tmp_path):
+    folder = str(tmp_path / "work")
+    write(folder, "src/main.c", "int main(void) { return 0; }\n")
+    write(folder, "tests/test_main.sh", "./build/main\n")
+    write(folder, "app.jar", "old jar\n")
+    snapshot = Snapshot(folder).take()
+    # The test compiles the program: build output, compiled and binary
+    # files appear or change; and one source is changed, which still counts.
+    write(folder, "build/main", "\x7fELF\x00\x01binary")
+    write(folder, "build/CMakeCache.txt", "text, but in build/\n")
+    write(folder, "src/main.o", "\x00object")
+    write(folder, "target/classes/App.class", "class")
+    write(folder, "app.jar", "new jar\n")
+    write(folder, "tools/helper", "\x00\x01a binary anywhere\n")
+    write(folder, "src/main.c", "int main(void) { return 1; }\n")
+    changes = guard.check_tester(snapshot, DEFAULT_TEST_FILES)
+    assert changes is not None and not changes.error
+    assert changes.outside == [("src/main.c", "M")]
+    assert sorted(changes.built) == [
+        "app.jar", "build/CMakeCache.txt", "build/main", "src/main.o",
+        "target/classes/App.class", "tools/helper"]
+    # Only the source is put back; what the build made is left as it is.
+    assert open(os.path.join(folder, "src/main.c")).read() == \
+        "int main(void) { return 0; }\n"
+    assert os.path.exists(os.path.join(folder, "build/main"))
+    assert open(os.path.join(folder, "app.jar")).read() == "new jar\n"
+    assert set(guard.summary(changes)["built"]) == set(changes.built)
+
+
+def test_a_binary_file_is_told_from_text(tmp_path):
+    text = tmp_path / "a.txt"
+    text.write_text("plain\n")
+    blob = tmp_path / "a.bin"
+    blob.write_bytes(b"\x00\x01\x02")
+    assert not guard.binary(str(text)) and guard.binary(str(blob))
+    assert not guard.binary(str(tmp_path / "missing"))

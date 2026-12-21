@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from yardarm import model, prompts
 from yardarm.model import Ticket
 
@@ -299,3 +301,181 @@ def test_the_old_result_and_run_lines_are_still_read():
     assert prompts.parse_result("done\nYARDARM-RESULT: FAIL: no")[:2] == \
         ("FAIL", "no")
     assert prompts.parse_run("ok\nDROPBUILD-RUN: make run")[1] == "make run"
+
+
+# ---------------------------------------------------------------------------
+# DB-043: a verdict the old pattern missed
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, verdict, detail", [
+    ("All three hold. YARDARM-RESULT: PASS", "PASS", ""),
+    ("Tester 2 of 3: YARDARM-RESULT: PASS", "PASS", ""),
+    ("**YARDARM-RESULT:** PASS", "PASS", ""),
+    ("**YARDARM-RESULT**: PASSED", "PASS", ""),
+    ("YARDARM-RESULT: \u2705 PASS", "PASS", ""),
+    ("YARDARM\u2011RESULT: PASS", "PASS", ""),
+    ("yardarm-result: pass", "PASS", ""),
+    ("`YARDARM-RESULT: FAIL: criterion 2 is not met`", "FAIL",
+     "criterion 2 is not met"),
+    ("YARDARM-RESULT: FAILED - two tests fail", "FAIL", "two tests fail"),
+    ("1. YARDARM-RESULT: DONE", "DONE", ""),
+])
+def test_a_verdict_is_read_however_it_is_written(line, verdict, detail):
+    assert prompts.parse_result("Checked my criteria.\n" + line)[:2] == \
+        (verdict, detail)
+
+
+def test_the_prompts_own_example_lines_are_never_a_verdict():
+    echo = ("End your final message with one line of its own, exactly:\n"
+            "YARDARM-RESULT: PASS\nor\n"
+            f"YARDARM-RESULT: FAIL: {prompts.FAIL_HINT}")
+    assert prompts.parse_result(echo)[0] is None
+    assert prompts.parse_result(echo + "\nIt works.\nYARDARM-RESULT: FAIL: "
+                                "the dates")[:3] == \
+        ("FAIL", "the dates", "It works.")
+    build = f"YARDARM-RESULT: DONE\nor\nYARDARM-RESULT: BLOCKED: " \
+            f"{prompts.BLOCKED_HINT}"
+    assert prompts.parse_result(build)[0] is None
+    # The prompts say what they did before.
+    text = prompts.test_prompt("Todo", "reqs", model.Ticket("TA-001", "t"),
+                               [])
+    assert text.rstrip().endswith(f"YARDARM-RESULT: FAIL: {prompts.FAIL_HINT}")
+
+
+def test_a_verdict_given_before_the_final_message_is_taken():
+    said = ("Criterion 5 holds: ran todo add and saw it listed.\n"
+            "YARDARM-RESULT: PASS\nRemoving my temporary folder.\nDone.")
+    assert prompts.read_verdict("Done.", said) == \
+        ("PASS", "Removing my temporary folder. Done.",
+         "Criterion 5 holds: ran todo add and saw it listed.", True)
+    # The final message's own verdict comes first.
+    assert prompts.read_verdict("YARDARM-RESULT: FAIL: no", said)[:2] == \
+        ("FAIL", "no")
+    # Nothing anywhere is still nothing.
+    assert prompts.read_verdict("I looked around.", "I looked around.") == \
+        (None, "", "I looked around.", False)
+
+
+def test_an_earlier_verdict_is_taken_only_from_a_line_of_its_own():
+    # A command's output quoting the marker is not the agent's verdict.
+    said = ('<- tests/test_x.py:3: assert parse("YARDARM-RESULT: PASS")\n'
+            "Finished.")
+    assert prompts.read_verdict("Finished.", said)[0] is None
+    # Nor is an earlier PASS taken over a final message that tells of a FAIL.
+    assert prompts.read_verdict("2 FAILED in tests/test_x.py",
+                                "YARDARM-RESULT: PASS")[0] is None
+    # A long run's summary is cut to its end.
+    long = "x" * (prompts.EARLIER_CHARS + 500) + "\nYARDARM-RESULT: PASS"
+    summary = prompts.read_verdict("", long)[2]
+    assert summary.startswith("...") and \
+        len(summary) == prompts.EARLIER_CHARS + 3
+
+
+def test_a_missing_verdict_says_how_the_message_ended():
+    assert prompts.no_verdict("") == "its final message was empty"
+    assert prompts.no_verdict("Cleaned  up\nthe folder.") == \
+        "its final message ended: \u201cCleaned up the folder.\u201d"
+    long = prompts.no_verdict("word " * 200)
+    assert long.startswith("its final message ended: \u201c...")
+    assert len(long) < 300
+
+
+# ---------------------------------------------------------------------------
+# Catching in design what the code review would catch (DB-042)
+# ---------------------------------------------------------------------------
+
+def _long_findings(count: int = 10):
+    return [{"file": f"app{n}.py", "line": n, "focus": "correctness",
+             "blocking": n % 2 == 0,
+             "problem": f"Finding {n}: " + "the handler drops the error. " * 12}
+            for n in range(1, count + 1)]
+
+
+def test_the_builder_gets_every_blocking_finding_whole():
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE,
+               findings=_long_findings())
+    text = prompts.implement_prompt("Todo", "Reqs.", t, [t])
+    assert "The code review's blocking findings -- fix every one" in text
+    for finding in t.findings:
+        line = prompts.finding_line(finding, mark=False)
+        assert (line in text) == finding["blocking"]
+    assert "Fix every one of the code review's blocking findings" in text
+    plain = prompts.implement_prompt(
+        "Todo", "Reqs.", ticket(design=good_design()), [])
+    assert "fix every one" not in plain
+
+
+def test_a_follow_up_review_checks_the_last_findings_first():
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    previous = [f for f in _long_findings(4) if f["blocking"]]
+    text = prompts.review_prompt("Todo", "Reqs.", t, [t], "+new line",
+                                 previous=previous,
+                                 since="+the fix\n-the bug")
+    assert "# A follow-up review" in text
+    assert '"Not fixed:"' in text
+    for finding in previous:
+        assert prompts.finding_line(finding, mark=False) in text
+    assert "## What changed since that review" in text and "+the fix" in text
+    assert "real defect" in text
+    first = prompts.review_prompt("Todo", "Reqs.", t, [t], "+new line")
+    assert "follow-up" not in first
+    # A long change is cut, and says so.
+    long = prompts.review_prompt("Todo", "Reqs.", t, [t], "+x",
+                                 previous=previous,
+                                 since="+y\n" * prompts.MAX_DIFF)
+    assert "(the first part: read the rest in the files)" in long
+
+
+def test_the_design_author_is_told_what_the_reviews_will_check():
+    reviewed = prompts.design_prompt("Todo", "", ticket(), [])
+    assert "# What the reviews will check" in reviewed
+    assert "Before anyone builds this design, a reviewer reads it" in reviewed
+    for title, _ in prompts.DESIGN_REVIEW_FOCUSES:
+        assert title.capitalize() in reviewed
+    unreviewed = prompts.design_prompt("Todo", "", ticket(), [],
+                                       design_review=False)
+    assert "a reviewer reads it" not in unreviewed
+    assert "After the build, three reviewers" in unreviewed
+
+
+def test_the_design_review_prompt_asks_for_field_findings():
+    t = ticket(design=good_design(), design_status=model.DESIGN_REVIEW)
+    text = prompts.design_review_prompt("Todo", "Reqs.", t, [t])
+    assert "before anyone builds it" in text
+    assert good_design()["summary"] in text
+    assert '"field": "test_plan"' in text
+    assert prompts.READ_ONLY in text
+    assert "follow-up" not in text
+    t.design_findings = [{"field": "test_plan", "blocking": True,
+                          "problem": "No test for criterion 2."},
+                         {"field": "summary", "blocking": False,
+                          "problem": "Wordy."}]
+    again = prompts.design_review_prompt("Todo", "Reqs.", t, [t])
+    assert "The last design review sent this back" in again
+    assert "No test for criterion 2." in again and "Wordy." not in again
+
+
+def test_a_design_review_answer_names_fields():
+    findings = prompts.parse_review(json.dumps({
+        "summary": "Close.",
+        "findings": [{"field": "test_plan", "problem": "No test.",
+                      "blocking": True}]}))
+    assert findings is not None
+    assert findings[0][0]["file"] == "test_plan"
+
+
+# ---------------------------------------------------------------------------
+# The check tools go into the project's .venv (DB-045)
+# ---------------------------------------------------------------------------
+
+def test_the_builder_installs_the_check_tools_into_the_venv():
+    t = ticket(design=good_design(), design_status=model.DESIGN_COMPLETE)
+    build = prompts.implement_prompt("Todo", "Reqs.", t, [t])
+    assert "pytest, ruff and mypy" in build
+    assert "development dependencies" in build
+    named = prompts.implement_prompt("Todo", "Reqs.", t, [t],
+                                     check=".venv/bin/ruff check .")
+    assert "Every tool it uses" in named and "Install any that is missing" \
+        in named
+    tester = prompts.test_prompt("Todo", "Reqs.", t, [t])
+    assert "install any that is missing before you name it" in tester
