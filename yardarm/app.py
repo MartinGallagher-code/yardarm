@@ -31,9 +31,9 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, config, dialogs, files, helptext, launch,
-               manual, model, ollamacloud, oldnames, runcheck, textedit,
-               theme)
+from . import (__version__, config, dialogs, files, gemini, helptext,
+               launch, manual, model, ollamacloud, oldnames, runcheck,
+               textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -84,6 +84,7 @@ MENUS: List[dict] = [
         {"label": "~C~olours...", "name": "colours"},
         {"label": "~S~ettings file...", "name": "settings"},
         {"label": "~O~llama cloud...", "name": "ollama_cloud"},
+        {"label": "Google ~G~emini...", "name": "gemini"},
     ]},
     {"label": "~P~roject", "name": "project", "items": [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
@@ -501,6 +502,7 @@ class App:
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
             "ollama_cloud": self.a_ollama_cloud,
+            "gemini": self.a_gemini,
             "quit": self.a_quit, "back": self.a_back,
             "projects": self.a_projects, "new": self.a_new,
             "new_project": self.a_new_project, "board": self.a_board,
@@ -990,9 +992,13 @@ class App:
         self.cloud_setup.start()
 
     def _cloud_key(self) -> str:
+        """The Ollama API key to use; "" when the person goes back."""
+        return self._api_key("Ollama API key", ollamacloud.saved_key(),
+                             ollamacloud.KEYS_PAGE, ollamacloud.key_path())
+
+    def _api_key(self, title: str, saved: str, page: str, path: str) -> str:
         """The API key to use: the saved one, the clipboard's or typed;
         "" when the person goes back."""
-        saved = ollamacloud.saved_key()
         options = []
         if saved:
             options.append(("saved", f"Use the saved key (ending "
@@ -1000,10 +1006,9 @@ class App:
         options += [("clipboard", "Paste it from the clipboard"),
                     ("type", "Type or paste it here")]
         choice = dialogs.menu(
-            self.stdscr, "Ollama API key", [label for _, label in options],
-            text="Make a key at " + ollamacloud.KEYS_PAGE + "\nIt is kept "
-                 "in " + ollamacloud.key_path() + ", which only you can "
-                 "read.")
+            self.stdscr, title, [label for _, label in options],
+            text="Make a key at " + page + "\nIt is kept in " + path
+                 + ", which only you can read.")
         if choice is None:
             return ""
         how = options[choice][0]
@@ -1012,13 +1017,76 @@ class App:
         if how == "clipboard":
             key = ollamacloud.clean_key(ollamacloud.clipboard())
             if not key:
-                dialogs.message(self.stdscr, "Ollama API key",
+                dialogs.message(self.stdscr, title,
                                 "The clipboard is empty: copy the key "
                                 "first.", error=True)
             return key
-        typed = dialogs.prompt(self.stdscr, "Ollama API key", "API key:",
-                               secret=True)
+        typed = dialogs.prompt(self.stdscr, title, "API key:", secret=True)
         return ollamacloud.clean_key(typed or "")
+
+    def a_gemini(self) -> None:
+        """Set up the agent 'gemini': Google's Gemini CLI on a Gemini
+        model, with the person's Gemini API key."""
+        if self.cloud_setup is not None and self.cloud_setup.is_alive():
+            self.say("Still checking the model...")
+            return
+        key = self._api_key("Gemini API key", gemini.saved_key(),
+                            gemini.KEYS_PAGE, gemini.key_path())
+        if not key:
+            return
+        self.say("Google Gemini: getting the list of models...")
+        try:
+            names = gemini.models(key)
+        except gemini.GeminiError as exc:
+            dialogs.message(self.stdscr, "Google Gemini", str(exc),
+                            error=True)
+            return
+        if not names:
+            dialogs.message(self.stdscr, "Google Gemini",
+                            "Google listed no Gemini models for this key.",
+                            error=True)
+            return
+        labels = [name + ("  (suggested)" if i == 0 else "")
+                  for i, name in enumerate(names)]
+        picked = dialogs.menu(
+            self.stdscr, "Google Gemini", labels,
+            text="Which model? Google's Gemini CLI works with it as the "
+                 "agent 'gemini',\npaid for by your Gemini API key.")
+        if picked is None:
+            return
+        name = names[picked]
+        default = dialogs.confirm(
+            self.stdscr, "Google Gemini",
+            f"Make 'gemini' ({name}) the agent every project uses? "
+            f"A project with an agent of its own keeps it. No adds the "
+            f"agent only: choose it with Project > Agent.", default_yes=True)
+
+        def work() -> None:
+            try:
+                outcome = gemini.setup(name, key, make_default=default)
+            except gemini.GeminiError as exc:
+                self.say(f"Google Gemini: {exc} Nothing was changed.")
+                return
+            except Exception as exc:              # never lose the thread
+                self.say(f"Google Gemini setup failed: {exc!r}")
+                return
+            self.reload_settings()
+            with self.ws.lock:
+                projects = list(self.ws.projects.values())
+            for project in projects:
+                project.log("", LOG_EVENT, f"Agent 'gemini' set up: the "
+                            f"Gemini CLI on {outcome.model}"
+                            + (", the default agent" if outcome.default
+                               else ""))
+            self.say(f"Google Gemini ready: {outcome.model} answered "
+                     f"{outcome.reply[:30]!r}; "
+                     + ("it is now the default agent." if outcome.default
+                        else "choose it with Project > Agent."))
+
+        self.say(f"Google Gemini: asking {name} for a reply...")
+        self.cloud_setup = threading.Thread(target=work, daemon=True,
+                                            name="gemini")
+        self.cloud_setup.start()
 
     def a_quit(self) -> None:
         """F10, Ctrl-C and Exit: always asked first, No the default, so a
@@ -2251,6 +2319,39 @@ def ollama_cloud_cli(model: str) -> int:
     return 0
 
 
+def gemini_cli(model: str) -> int:
+    """``yardarm --gemini [MODEL]``: the setup, on the terminal."""
+    import getpass
+    config.ensure_config()
+    key = gemini.clean_key(os.environ.get(gemini.KEY_ENV, "")) \
+        or gemini.saved_key()
+    if not key:
+        if not sys.stdin.isatty():
+            print(f"yardarm: no Gemini API key: set {gemini.KEY_ENV}, or "
+                  f"save it in {gemini.key_path()} (make one at "
+                  f"{gemini.KEYS_PAGE})", file=sys.stderr)
+            return 1
+        key = getpass.getpass(f"Gemini API key (from {gemini.KEYS_PAGE}): ")
+    try:
+        if not model:
+            names = gemini.models(key)
+            model = names[0] if names else gemini.FALLBACK_MODEL
+        print(f"Asking {model} for a reply...")
+        outcome = gemini.setup(model, key, make_default=True)
+    except gemini.GeminiError as exc:
+        print(f"yardarm: {exc} Nothing was changed.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped; nothing was changed.", file=sys.stderr)
+        return 130
+    print(f"{outcome.model} answered: {outcome.reply[:40]!r}")
+    print(f"Agent 'gemini' is in {config.config_path()} and is now the "
+          f"default agent; the key is in {gemini.key_path()}. A yardarm "
+          f"already running takes it up with ≡ > Settings file (save it) or "
+          f"a restart.")
+    return 0
+
+
 def main(argv: List[str] | None = None) -> int:
     import argparse
 
@@ -2274,11 +2375,20 @@ def main(argv: List[str] | None = None) -> int:
                              "default agent, and exit; the API key comes "
                              "from $OLLAMA_API_KEY, the saved key, or is "
                              "asked for")
+    parser.add_argument("--gemini", nargs="?", const="", metavar="MODEL",
+                        help="set up the agent 'gemini', Google's Gemini CLI "
+                             "on a Gemini model (default: the newest Pro "
+                             "model your key can use), make it the default "
+                             "agent, and exit; the API key comes from "
+                             f"${gemini.KEY_ENV}, the saved key, or is "
+                             "asked for")
     parser.add_argument("-V", "--version", action="version",
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
     if args.ollama_cloud is not None:
         return ollama_cloud_cli(args.ollama_cloud)
+    if args.gemini is not None:
+        return gemini_cli(args.gemini)
 
     # yardarm was called dropbuild: its folders move to yardarm's names.
     notes = oldnames.move_from_dropbuild(root_given=bool(args.root))

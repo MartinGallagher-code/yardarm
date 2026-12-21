@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.0 — 2026-12-21
+
+- An agent on Google's Gemini models (DB-037). ≡ → Google Gemini, or
+  `yardarm --gemini [MODEL]`, takes your Gemini API key (the saved one,
+  the clipboard's, typed into a field that shows dots, or
+  `$GEMINI_API_KEY`), lists the Gemini models it can use for code (the
+  newest released Pro first), asks the chosen one for a reply, and then
+  keeps the key in `~/.config/yardarm/gemini-key` (readable by you only),
+  writes `[agent:gemini]` (Google's Gemini CLI, read-only `--approval-mode
+  plan` for reading runs and `yolo` for building ones) and, if you choose,
+  makes it the default agent. A refused key or unknown model changes
+  nothing. Each run is pointed at `~/.config/yardarm/gemini-cli-settings.json`,
+  which makes the Gemini CLI sign in with the key even when it is signed
+  in to a Google account, so only the key is billed.
 ## 0.12.0 — 2026-12-19
 
 - An agent on Ollama's cloud models (DB-032). ≡ → Ollama cloud, or

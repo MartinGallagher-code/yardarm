@@ -1423,6 +1423,71 @@ def test_code_review_can_be_turned_off_for_a_project(app, settings):
     assert "code review on" in app.message
 
 
+# -- the Gemini agent (DB-037) -------------------------------------------------
+def test_gemini_asks_for_the_key_first_and_sets_up(app, monkeypatch):
+    from yardarm import config, gemini
+    project_with_board(app)
+    listed = []
+
+    def models(key):
+        listed.append(key)
+        return ["gemini-2.5-pro", "gemini-2.5-flash"]
+
+    monkeypatch.setattr(gemini, "models", models)
+    monkeypatch.setattr(gemini, "saved_key", lambda: "AIza-saved-wxyz")
+    got = []
+
+    def fake_setup(model, key, make_default):
+        got.append((model, key, make_default))
+        config.write_section("agent:gemini", gemini.profile_lines(model))
+        config.save_value("agent", "use", "gemini")
+        return gemini.Outcome(model, "ready", True)
+
+    monkeypatch.setattr(gemini, "setup", fake_setup)
+    script = ScriptedDialogs(monkeypatch, menu=[0, 1], confirm=[True])
+    app.act("gemini")
+    app.cloud_setup.join(10)
+    assert listed == ["AIza-saved-wxyz"]
+    assert got == [("gemini-2.5-flash", "AIza-saved-wxyz", True)]
+    key_menu, model_menu = script.seen[0], script.seen[1]
+    assert key_menu[1] == "Gemini API key"
+    assert key_menu[2][0] == "Use the saved key (ending wxyz)"
+    assert model_menu[2] == ["gemini-2.5-pro  (suggested)",
+                             "gemini-2.5-flash"]
+    assert app.settings.agent == "gemini"
+    assert "Google Gemini ready" in app.message
+
+
+def test_gemini_refused_key_stops_before_the_models(app, monkeypatch):
+    from yardarm import gemini
+    monkeypatch.setattr(gemini, "saved_key", lambda: "")
+
+    def refused(key):
+        assert key == "AIza-typed"
+        raise gemini.GeminiError("Google refused the key.")
+
+    monkeypatch.setattr(gemini, "models", refused)
+    script = ScriptedDialogs(monkeypatch, menu=[1], prompt=[" AIza-typed "])
+    secret = []
+    real = script._prompt
+
+    def spy(stdscr, title, label, default="", notes=None, **kw):
+        secret.append(kw.get("secret"))
+        return real(stdscr, title, label, default, notes)
+
+    from yardarm import dialogs
+    monkeypatch.setattr(dialogs, "prompt", spy)
+    app.act("gemini")
+    assert secret == [True]                  # typed, it is not shown
+    assert app.cloud_setup is None
+    assert script.seen[-1][0] == "message"
+    assert "refused the key" in script.seen[-1][2]
+    # Going back from the key asks nothing more.
+    ScriptedDialogs(monkeypatch, menu=[None])
+    app.act("gemini")
+    assert app.cloud_setup is None
+
+
 # -- the Ollama cloud agent (DB-032) ------------------------------------------
 def test_ollama_cloud_sets_up_and_reloads_the_settings(app, monkeypatch):
     from yardarm import config, ollamacloud
