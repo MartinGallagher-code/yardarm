@@ -223,11 +223,11 @@ LETTERS: Dict[str, str] = {
 }
 
 
-def menu_layout() -> List[tuple]:
+def menu_layout(menus: Optional[List[dict]] = None) -> List[tuple]:
     """Where each menu's caption sits on the bar: (start column, width)."""
     spans = []
     col = 1
-    for entry in MENUS:
+    for entry in MENUS if menus is None else menus:
         width = len(theme.strip_hotkey(entry["label"])) + 2
         spans.append((col, width))
         col += width
@@ -339,8 +339,9 @@ class App:
     def _draw_menu_bar(self, width: int) -> None:
         stdscr = self.stdscr
         theme.fill(stdscr, 0, 0, width, "menu")
+        menus = self.menus()
         for index, ((start, span), entry) in enumerate(
-                zip(menu_layout(), MENUS)):
+                zip(menu_layout(menus), menus)):
             if start + span > width:
                 break
             selected = index == self._open_menu
@@ -460,16 +461,26 @@ class App:
         if char and char in LETTERS:
             self.act(LETTERS[char])
 
+    def menus(self) -> List[dict]:
+        """The menus on the bar for the screen showing: the Ticket menu only
+        on the board, where a ticket is chosen (DB-040)."""
+        return [entry for entry in MENUS
+                if entry["name"] != "ticket" or self.view.name == "board"]
+
     def _menu_key(self) -> None:
         """Esc opens the menu bar; Esc then a letter is Alt+letter."""
         following = self._peek_key()
+        menus = self.menus()
+        names = [entry["name"] for entry in menus]
         if following == -1:
-            self.open_menu(0 if len(self.views) == 1 else 2
-                           if self.ticket() else 1)
+            self.open_menu(
+                0 if len(self.views) == 1 else names.index("ticket")
+                if "ticket" in names and self.ticket()
+                else names.index("project"))
             return
         if isinstance(following, int) and 32 <= following < 127:
             letter = chr(following).lower()
-            for index, entry in enumerate(MENUS):
+            for index, entry in enumerate(menus):
                 if theme.hotkey_letter(entry["label"]) == letter:
                     self.open_menu(index)
                     return
@@ -487,7 +498,7 @@ class App:
         project = self.project()
         ticket = self.ticket()
         items = []
-        for item in MENUS[index]["items"]:
+        for item in self.menus()[index]["items"]:
             entry = dict(item)
             name = entry.get("name", "")
             if name in NEEDS_PROJECT and project is None:
@@ -518,10 +529,11 @@ class App:
         return items
 
     def open_menu(self, index: int) -> None:
-        spans = menu_layout()
+        menus = self.menus()
+        spans = menu_layout(menus)
         chosen = None
         while True:
-            index %= len(MENUS)
+            index %= len(menus)
             self._open_menu = index
             self.draw()
             chosen = dialogs.dropdown(self.stdscr, self._menu_items(index), 1,

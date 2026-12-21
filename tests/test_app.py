@@ -783,13 +783,42 @@ def test_the_menu_bar(app, monkeypatch):
     assert scripted.seen[0][2] == app_module.menu_layout()[3][0]
 
 
+def test_the_ticket_menu_is_on_the_bar_only_on_the_board(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = project.new_ticket("T")
+    names = [m["name"] for m in app.menus()]
+    assert names == [m["name"] for m in MENUS]          # on the board
+    others = [ProjectsView(), LogView(project), TicketView(project,
+                                                           ticket.id)]
+    for view in others:
+        app.views.append(view)
+        assert "ticket" not in [m["name"] for m in app.menus()], view.name
+        # Alt+T opens nothing, and the bar is laid out without it.
+        scripted = ScriptedDialogs(monkeypatch, dropdown=[None])
+        app.stdscr.keys = [ord("t")]
+        monkeypatch.setattr(app, "draw", lambda: None)
+        app.handle_key(27)
+        assert scripted.seen == []
+        spans = app_module.menu_layout(app.menus())
+        view_at = [m["name"] for m in app.menus()].index("view")
+        assert spans[view_at][0] == app_module.menu_layout()[2][0]
+        # Esc on its own opens the Project menu (or ≡ on the projects
+        # list), never a ticket's.
+        scripted = ScriptedDialogs(monkeypatch, dropdown=[None])
+        app.stdscr.keys = []
+        app.handle_key(27)
+        first = scripted.seen[0][1]
+        assert not any(item.get("name") == "comment" for item in first)
+        app.views.pop()
+
+
 def test_the_ticket_menu_answers_the_arrows_with_no_ticket(app, monkeypatch):
-    """From the projects list no ticket is chosen, so only New ticket can be
-    used; the arrows still walk the whole Ticket menu."""
+    """On a board with no ticket chosen, only New ticket can be used; the
+    arrows still walk the whole Ticket menu."""
     project_with_board(app)
-    app.views.pop()                         # back to the projects list
     assert app.ticket() is None
-    items = app._menu_items(2)
+    at = [m["name"] for m in app.menus()].index("ticket")
+    items = app._menu_items(at)
     assert [i["name"] for i in items if "name" in i
             and not i.get("disabled")] == ["new_ticket"]
     drawn: list = []
