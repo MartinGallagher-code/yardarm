@@ -247,3 +247,120 @@ def test_help_layout_fits(width):
                                    helptext.INTRO)[0][2]:
         for offset, text, _ in row:
             assert offset + len(text) <= width
+
+
+# -- dialogs over the screen, and wide characters (DB-035) --------------------
+from yardarm import theme  # noqa: E402
+
+WIDE = "warn ⚠️ done ✅ star ⭐ 中文 rocket \U0001F680"
+
+
+def test_width_helpers_count_columns():
+    assert theme.clean("a⚠️b‍c\td") == "a⚠bc d"
+    assert theme.cells("abc") == 3
+    assert theme.cells("中文") == 4
+    assert theme.cells("é") == 1                  # a combining accent
+    assert theme.cells("✅\U0001F680") == 4
+    assert theme.clip("ab中cd", 3) == "ab"          # never half of 中
+    assert theme.clip("ab中cd", 4) == "ab中"
+    assert theme.fit("ab中", 6) == "ab中  "
+    assert theme.cells(theme.fit(WIDE, 17)) == 17
+    assert theme.clip("plain", 0) == ""
+
+
+def _spy_paint(monkeypatch):
+    painted = []
+    real = theme.paint
+
+    def spy(win, y, x, text, role, width=None):
+        end = real(win, y, x, text, role, width)
+        painted.append((win, y, x, end))
+        return end
+
+    monkeypatch.setattr(theme, "paint", spy)
+    return painted
+
+
+def _inside_the_frame(painted, stdscr):
+    """Every paint into a dialog window that is not its frame ends before
+    the right border."""
+    checked = 0
+    for win, y, x, end in painted:
+        if win is stdscr:
+            continue
+        h, w = win.getmaxyx()
+        if x == 0 or x == w - 1 or y in (0, h - 1):
+            continue                                  # the frame itself
+        assert end <= w - 1, (y, x, end, w)
+        checked += 1
+    return checked
+
+
+@pytest.mark.parametrize("cols", [100, 60, 44])
+def test_dialog_text_never_crosses_the_right_border(monkeypatch, cols):
+    painted = _spy_paint(monkeypatch)
+    long_line = (WIDE + " ") * 4
+    script_keys(monkeypatch, ["y"])
+    on_screen(lambda s: dialogs.confirm(s, "Wide " + WIDE, long_line), cols=cols)
+    script_keys(monkeypatch, [10])
+    on_screen(lambda s: dialogs.menu(s, "Pick", [WIDE, long_line, "plain"],
+                                     text=long_line), cols=cols)
+    script_keys(monkeypatch, [10])
+    on_screen(lambda s: dialogs.message(s, "Note", long_line + "\n" + WIDE),
+              cols=cols)
+    script_keys(monkeypatch, [10])
+    on_screen(lambda s: dialogs.prompt(s, "Ask", long_line, notes=[WIDE]),
+              cols=cols)
+    assert _inside_the_frame(painted, None) > 10
+
+
+class Watched:
+    """The real screen, recording anything that would write to it."""
+
+    WRITES = ("chgat", "addstr", "addch", "addnstr", "bkgd", "erase",
+              "clear", "insstr")
+
+    def __init__(self, real) -> None:
+        self.real = real
+        self.written: list = []
+        self.touched = 0
+
+    def touchwin(self):
+        self.touched += 1
+        return self.real.touchwin()
+
+    def __getattr__(self, name):
+        attr = getattr(self.real, name)
+        if name in self.WRITES:
+            def spy(*args):
+                self.written.append(name)
+                return attr(*args)
+            return spy
+        return attr
+
+
+def test_a_dialog_leaves_the_screen_beneath_alone_and_puts_it_back(
+        monkeypatch):
+    def run(stdscr):
+        h, w = stdscr.getmaxyx()
+        for row in range(h - 1):
+            theme.paint(stdscr, row, 0, f"row {row} " + "x" * (w - 12),
+                        "text", w - 1)
+        stdscr.refresh()
+        before = [[stdscr.inch(r, c) for c in range(w - 1)]
+                  for r in range(h - 1)]
+        watched = Watched(stdscr)
+        script_keys(monkeypatch, [10])
+        dialogs.menu(watched, "First", ["a", "b"])
+        script_keys(monkeypatch, ["y"])
+        dialogs.confirm(watched, "Then", "A dialog opened from another.")
+        script_keys(monkeypatch, [10])
+        dialogs.message(watched, "Last", "And a message.")
+        after = [[stdscr.inch(r, c) for c in range(w - 1)]
+                 for r in range(h - 1)]
+        return before, after, watched
+
+    before, after, watched = on_screen(run)
+    assert watched.written == []      # no shadow, nothing drawn on it
+    assert before == after            # its colours and text unchanged
+    assert watched.touched == 3       # each dialog put the screen back

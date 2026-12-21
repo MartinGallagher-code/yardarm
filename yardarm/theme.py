@@ -34,6 +34,7 @@ import curses
 import locale
 import os
 import re
+import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
@@ -575,13 +576,81 @@ def exact() -> bool:
 # it is worth taking the application down for: the screen is redrawn from
 # scratch on the next tick anyway.
 
+#: Characters that take no column of their own but change how a terminal
+#: draws the one before (U+FE0F makes "⚠" a two-column emoji), or join
+#: several into one glyph.  curses counts them as nothing while the terminal
+#: draws something wider, so a row holding one shifts on the real screen and
+#: whatever is drawn over it later lands in the wrong cells (DB-035).
+_INVISIBLE = frozenset((0x200B, 0x200C, 0x200D, 0x2060, 0xFE0E, 0xFE0F,
+                        0xFEFF))
+
+
+def clean(text: str) -> str:
+    """``text`` as the screen can show it: the invisible joiners and
+    variation selectors left out, control characters made spaces."""
+    if text.isascii() and text.isprintable():
+        return text
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if code in _INVISIBLE:
+            continue
+        if code < 32 or 0x7F <= code < 0xA0:
+            out.append(" ")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def char_cells(ch: str) -> int:
+    """How many columns ``ch`` takes: 2 for a wide one (CJK, most emoji),
+    0 for a combining mark, else 1."""
+    if ch.isascii():
+        return 1
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def cells(text: str) -> int:
+    """How many columns ``text`` takes on the screen."""
+    if text.isascii():
+        return len(text)
+    return sum(char_cells(ch) for ch in text)
+
+
+def clip(text: str, width: int) -> str:
+    """``text`` cut to at most ``width`` columns, never half a wide
+    character."""
+    if width <= 0:
+        return ""
+    if text.isascii():
+        return text[:width]
+    used = 0
+    for i, ch in enumerate(text):
+        size = char_cells(ch)
+        if used + size > width:
+            return text[:i]
+        used += size
+    return text
+
+
+def fit(text: str, width: int) -> str:
+    """``text`` cut or padded with spaces to exactly ``width`` columns."""
+    text = clip(text, width)
+    return text + " " * max(0, width - cells(text))
+
+
 def paint(win, y: int, x: int, text: str, role, width: int | None = None) -> int:
-    """Write ``text`` at (y, x) in ``role``, padded or clipped to ``width``.
+    """Write ``text`` at (y, x) in ``role``, padded or clipped to ``width``
+    columns (not characters, so a wide one cannot push the rest of the row
+    out of line).
 
     Returns the column just past what was written, so callers can chain.
     """
+    text = clean(text)
     if width is not None:
-        text = text[:width].ljust(width) if width > 0 else ""
+        text = fit(text, width) if width > 0 else ""
     if not text:
         return x
     a = role if isinstance(role, int) else attr(role)
@@ -589,7 +658,7 @@ def paint(win, y: int, x: int, text: str, role, width: int | None = None) -> int
         win.addstr(y, x, text, a)
     except curses.error:
         pass
-    return x + len(text)
+    return x + cells(text)
 
 
 def fill(win, y: int, x: int, width: int, role, char: str = " ") -> None:
@@ -698,13 +767,6 @@ def darken(win, y: int, x: int, count: int) -> None:
         win.chgat(y, x, count, attr("shadow"))
     except (curses.error, AttributeError):
         pass
-
-
-def shadow(win, y: int, x: int, height: int, width: int) -> None:
-    """Two columns to the right and one row below, as Turbo Vision drew it."""
-    for row in range(y + 1, y + height + 1):
-        darken(win, row, x + width, 2)
-    darken(win, y + height, x + 2, width)
 
 
 def scrollbar(win, y: int, x: int, height: int, top: int, visible: int,

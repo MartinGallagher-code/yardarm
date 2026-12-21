@@ -48,9 +48,12 @@ per project or as the default.
 
 The look is [Meridian Commander](https://github.com/MartinGallagher-code/meridian_commander)'s,
 and Turbo Vision's before it: a menu bar with a clock, framed windows on a
-blue desktop, drop shadows, modal dialogs and an F-key bar. It uses the same
-pure-Python curses techniques and has no dependencies beyond the standard
-library.
+blue desktop, buttons with drop shadows, modal dialogs and an F-key bar. It
+uses the same pure-Python curses techniques and has no dependencies beyond
+the standard library. A dialog casts no shadow on the screen around it, and
+puts back exactly what it covered when it closes. Text is measured in
+columns, so wide characters and emoji in an agent's output cannot push a
+frame out of line.
 
 ```
   ≡  Project  Ticket  View  Help                                               yardarm 0.15.0  20:29

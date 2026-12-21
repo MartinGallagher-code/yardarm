@@ -5,8 +5,11 @@
 Ported from Meridian Commander, and drawn the way Turbo Vision drew them: a
 grey box with a double-line frame, a close box in the top-left corner, the
 caption between ``╡ ╞`` brackets, red accelerator letters, blue input fields,
-green buttons with their own drop shadow, and the whole box casting a shadow
-two columns right and one row down onto whatever it covers.
+and green buttons with their own drop shadow.  The box casts no shadow on the
+screen around it (DB-035): what lies around and beneath a dialog keeps its
+colours while it is open, and is put back exactly as it was when it closes.
+Text is measured in columns, not characters, so a wide character cannot push
+a border out of line.
 
 Each one draws a centred window over the screen, runs its own small key loop
 and returns a value.  The background work does not wait for them: the engine
@@ -17,21 +20,40 @@ nothing but the drawing.
 from __future__ import annotations
 
 import curses
+import functools
 import textwrap
 from dataclasses import dataclass
-from typing import Callable, List, Sequence, Tuple
+from typing import Any, Callable, List, Sequence, Tuple, TypeVar
 
 from . import theme
 from .util import read_key, typed_char, wrap
 
 
-def _cast_shadow(stdscr, y: int, x: int, height: int, width: int) -> None:
-    """Darken the cells the dialog's shadow falls on, on the screen below it."""
+def _restore(stdscr) -> None:
+    """Put back the screen a dialog covered, from the screen's own copy,
+    which nothing a dialog does has changed."""
     try:
-        theme.shadow(stdscr, y, x, height, width)
+        stdscr.touchwin()
         stdscr.noutrefresh()
+        curses.doupdate()
     except (curses.error, AttributeError):
         pass
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _restores(fn: _F) -> _F:
+    """Have dialog ``fn`` (taking the screen first) put the screen it
+    covered back when it closes, however it closes; so a dialog that opens
+    another leaves no trace of itself behind the next."""
+    @functools.wraps(fn)
+    def wrapper(stdscr, *args, **kwargs):
+        try:
+            return fn(stdscr, *args, **kwargs)
+        finally:
+            _restore(stdscr)
+    return wrapper  # type: ignore[return-value]
 
 
 def _center(stdscr, height: int, width: int):
@@ -41,7 +63,6 @@ def _center(stdscr, height: int, width: int):
     height = max(1, min(height, max_y - 2))
     y = max(0, (max_y - height) // 2)
     x = max(0, (max_x - width) // 2)
-    _cast_shadow(stdscr, y, x, height, width)
     win = curses.newwin(height, width, y, x)
     win.keypad(True)
     theme.background(win, "dialog")
@@ -101,6 +122,7 @@ def scrolled(key, top: int, body: int, total: int) -> int | None:
     return top
 
 
+@_restores
 def _pager(stdscr, title: str, width: int,
            layout: Callable[[int], List[Column]], idle_footer: str,
            any_key: bool) -> None:
@@ -142,7 +164,8 @@ def _pager(stdscr, title: str, width: int,
             for i, row in enumerate(rows[top:top + shown]):
                 for offset, text, role in row:
                     room = max(0, min(col_w, win_w - 6 - x) - offset)
-                    theme.paint(win, 1 + i, 3 + x + offset, text[:room], role)
+                    theme.paint(win, 1 + i, 3 + x + offset,
+                                theme.clip(text, room), role)
         if scrolling:
             theme.scrollbar(win, 1, win_w - 2, body, top, body, total)
         _buttons(win, min(win_h - 3, min(total, body) + 2), [("~O~K", True)],
@@ -164,8 +187,8 @@ def _pager(stdscr, title: str, width: int,
 def message(stdscr, title: str, text: str, error: bool = False) -> None:
     """Show a modal message; one taller than the screen scrolls."""
     lines = text.split("\n")
-    width = max(len(title) + 8,
-                max((len(line) for line in lines), default=0) + 6, 34)
+    width = max(theme.cells(title) + 8,
+                max((theme.cells(line) for line in lines), default=0) + 6, 34)
     role = "dialogerror" if error else "dialog"
     rows: List[Row] = [((0, line, role),) for line in lines]
     _pager(stdscr, title, width, lambda text_width: [(0, text_width, rows)],
@@ -258,6 +281,7 @@ def help_screen(stdscr, title: str, sections: Sequence[HelpSection],
 
 CONFIRM_WIDTH = 70          # a confirmation's text is wrapped to this
 
+@_restores
 def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
     """Yes/No confirmation.  Returns True for yes.
 
@@ -266,8 +290,8 @@ def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
     """
     screen_w = stdscr.getmaxyx()[1]
     lines = wrap(text, min(CONFIRM_WIDTH, max(20, screen_w - 10)))
-    width = max(len(title) + 8,
-                max((len(line) for line in lines), default=0) + 6, 36)
+    width = max(theme.cells(title) + 8,
+                max((theme.cells(line) for line in lines), default=0) + 6, 36)
     height = len(lines) + 5
     win = _center(stdscr, height, width)
     choice = default_yes
@@ -276,7 +300,7 @@ def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
         win_h, win_w = win.getmaxyx()
         body = lines[: max(0, win_h - 5)]
         for i, line in enumerate(body):
-            theme.paint(win, 1 + i, 3, line[: win_w - 6], "dialog")
+            theme.paint(win, 1 + i, 3, theme.clip(line, win_w - 6), "dialog")
         _buttons(win, min(win_h - 3, len(body) + 2),
                  [("~Y~es", choice), ("~N~o", not choice)], win_w)
         win.refresh()
@@ -291,14 +315,15 @@ def confirm(stdscr, title: str, text: str, default_yes: bool = False) -> bool:
             return choice
 
 
+@_restores
 def prompt(stdscr, title: str, label: str, default: str = "",
            notes: List[str] | None = None,
            secret: bool = False) -> str | None:
     """Single-line text input.  Returns the string, or None if cancelled.
     ``secret`` shows a dot for each character, for a key or password."""
     notes = notes or []
-    width = max(len(title) + 8, len(label) + 6, 56,
-                *(len(note) + 6 for note in notes))
+    width = max(theme.cells(title) + 8, theme.cells(label) + 6, 56,
+                *(theme.cells(note) + 6 for note in notes))
     height = 5 + len(notes)
     win = _center(stdscr, height, width)
     buf = list(default)
@@ -308,9 +333,10 @@ def prompt(stdscr, title: str, label: str, default: str = "",
         while True:
             _box(win, title, "Enter=OK  Esc=Cancel")
             win_h, w = win.getmaxyx()
-            theme.paint(win, 1, 3, label[: w - 6], "dialog")
+            theme.paint(win, 1, 3, theme.clip(label, w - 6), "dialog")
             for row, note in enumerate(notes[: max(0, win_h - 5)], start=3):
-                theme.paint(win, row, 3, note[: w - 6], "dialogdim")
+                theme.paint(win, row, 3, theme.clip(note, w - 6),
+                            "dialogdim")
             field_w = max(1, w - 6)
             shown = "•" * len(buf) if secret else "".join(buf)
             start = max(0, pos - field_w + 1)
@@ -383,6 +409,7 @@ def accelerators(names: List[str], reserved: str = "") -> List[str | None]:
     return keys
 
 
+@_restores
 def menu(stdscr, title: str, options: List[str],
          keys: List[str | None] | None = None, text: str = "",
          start: int = 0,
@@ -407,9 +434,10 @@ def menu(stdscr, title: str, options: List[str],
             rows.append(f"   {option}")
         else:
             rows.append(option)
-    width = max(len(title) + 8,
-                max((len(shown) for shown in rows), default=0) + 7,
-                max((len(line) for line in header), default=0) + 6, 32)
+    width = max(theme.cells(title) + 8,
+                max((theme.cells(shown) for shown in rows), default=0) + 7,
+                max((theme.cells(line) for line in header), default=0) + 6,
+                32)
     win = _center(stdscr, len(options) + 2 + len(header), width)
     win_h, win_w = win.getmaxyx()
     first = 1 + min(len(header), max(0, win_h - 3))
@@ -423,12 +451,13 @@ def menu(stdscr, title: str, options: List[str],
         scrolling = len(options) > body
         _box(win, title, f"{idx + 1}/{len(options)}" if scrolling else "")
         for row, line in enumerate(header[: first - 1]):
-            theme.paint(win, 1 + row, 3, line[: win_w - 6], "dialog")
+            theme.paint(win, 1 + row, 3, theme.clip(line, win_w - 6),
+                        "dialog")
         for row in range(min(body, len(options) - top)):
             i = top + row
             selected = i == idx
             role = "sel" if selected else "input"
-            label = f" {rows[i]} ".ljust(row_w)[:row_w]
+            label = theme.fit(f" {rows[i]} ", row_w)
             theme.paint(win, first + row, 1, label, role)
             if keys and keys[i]:
                 theme.paint(win, first + row, 2, keys[i] or "",
@@ -499,6 +528,7 @@ def _scrolled(top: int, sel: int, rows: int, count: int) -> int:
     return max(0, min(top, count - rows))
 
 
+@_restores
 def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     """Open a drop-down at (y, x) and return the chosen item's name.
 
@@ -514,8 +544,8 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     if not entries:
         return None
     width = max(
-        len(theme.strip_hotkey(i.get("label", "")))
-        + (len(i.get("key", "")) + 4 if i.get("key") else 0) + 4
+        theme.cells(theme.strip_hotkey(i.get("label", "")))
+        + (theme.cells(i.get("key", "")) + 4 if i.get("key") else 0) + 4
         for i in entries)
     width = max(width, 14)
     max_y, max_x = stdscr.getmaxyx()
@@ -523,7 +553,6 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
     height = max(min(len(entries) + 2, max_y - y), min(3, max_y))
     y = min(y, max(0, max_y - height))
     x = min(x, max(0, max_x - width))
-    _cast_shadow(stdscr, y, x, height, width)
     win = curses.newwin(height, min(width, max_x - x), y, x)
     win.keypad(True)
     theme.background(win, "menu")
