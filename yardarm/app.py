@@ -44,6 +44,14 @@ from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
+#: Keys that only scroll or move the cursor.  Those already waiting are
+#: handled together and drawn once (DB-036): a trackpad or a held key sends
+#: them far faster than the screen can be drawn after each, and the backlog
+#: made the screen look frozen at the bottom of a long ticket.
+SCROLL_KEYS = frozenset((curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE,
+                         curses.KEY_NPAGE, ord("j"), ord("k")))
+#: At most this many waiting keys are taken in one go.
+DRAIN_LIMIT = 2000
 #: How long curses waits after Esc for the rest of a key's sequence, in ms.
 ESCDELAY_MS = 25
 #: How long a message stays on the hint line before the hint comes back.
@@ -276,6 +284,9 @@ class App:
         self.message = ""
         self.message_at = 0.0
         self._open_menu: Optional[int] = None
+        #: A key read while draining scroll keys that was not one of them,
+        #: handled next as if it had just been typed.
+        self._pending: Optional[int | str] = None
         #: The Ollama cloud setup's check, going on a thread of its own.
         self.cloud_setup: Optional[threading.Thread] = None
 
@@ -384,10 +395,38 @@ class App:
             self.stdscr.timeout(POLL_MS)
             self.draw()
             self.offer_questions()
-            key = read_key(self.stdscr)
+            key = self.next_key()
             if key == -1:
                 continue
             self.handle_key(key)
+            if key in SCROLL_KEYS:
+                self.drain_scrolling()
+
+    def next_key(self):
+        """The key held back by :meth:`drain_scrolling`, else the next one
+        typed (-1 when the wait times out)."""
+        if self._pending is not None:
+            key, self._pending = self._pending, None
+            return key
+        return read_key(self.stdscr)
+
+    def drain_scrolling(self) -> None:
+        """Handle the scroll keys already waiting, without drawing between
+        them, so a flood of them (a trackpad's momentum, a held arrow) is
+        over at once and the next key answers at once.  The first other key
+        is kept for :meth:`next_key`, so nothing is lost or reordered."""
+        self.stdscr.timeout(0)
+        try:
+            for _ in range(DRAIN_LIMIT):
+                key = read_key(self.stdscr)
+                if key == -1:
+                    return
+                if key not in SCROLL_KEYS:
+                    self._pending = key
+                    return
+                self.handle_key(key)
+        finally:
+            self.stdscr.timeout(POLL_MS)
 
     def handle_key(self, key) -> None:
         if key == curses.KEY_RESIZE:

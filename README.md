@@ -120,7 +120,8 @@ Only one yardarm runs on a given root at a time.
   what comes next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
-  gaps), notes, comments, its history and every agent run.
+  gaps), notes, comments, its history and every agent run. `G` (or End)
+  jumps to the bottom and `g` (or Home) to the top.
 - **Activity log.** The project's log, or one ticket's, full size. It
   follows new lines and shows either everything (agent output included) or
   only events (`v`).

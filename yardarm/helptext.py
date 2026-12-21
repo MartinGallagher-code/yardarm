@@ -112,6 +112,7 @@ SECTIONS = (
     )),
     HelpSection("Ticket", (
         ("Up/Down PgUp/PgDn", "Scroll the ticket."),
+        ("G  End", "Jump to the bottom of the ticket; g or Home, the top."),
         ("f  F5", "Edit one field of the design document."),
         ("a  F6", "Add a note."),
         ("c  F7", "Add a comment."),
