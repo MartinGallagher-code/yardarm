@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.18.0 — 2026-12-21
+
+- Catch in design what the code review would catch later (DB-042), in
+  three parts:
+  - A design review. Once a code ticket's design clears every bar, a
+    reviewer reads it before anything is built, for the code review's
+    focuses asked of a design: correctness and completeness, testability,
+    and security, errors and scope. A blocking finding sends the design
+    back to its author with the findings, counting as a design attempt;
+    with none, the design is complete and the notes are kept on the
+    ticket. The design author is told up front what the reviews check. On
+    unless `design_review = no`; Project → Design review turns it off or
+    on for one project, and `use_design_review` gives it its own agent.
+    Project → Activity log and Parallel work move to Alt+Y and Alt+L to
+    make room for its Alt+W.
+  - Follow-up code reviews. The review after a fix gives each reviewer the
+    blocking findings of its focus from the last round and what the
+    branch changed since; it checks those first, raises one not fixed as
+    blocking ("Not fixed: ..."), and marks a new finding blocking only for
+    a real defect. Each round closes what the last opened rather than
+    starting afresh.
+  - The builder is given every blocking finding whole. Comments are cut
+    short in the discussion, which lost the last findings of a long
+    review; the findings now come in a section of their own and the
+    builder is asked to say how it fixed each.
+- A verdict said before the agent's last word is found (DB-043). A tester
+  that said `YARDARM-RESULT: PASS` and then ended with something else, or
+  wrote it in bold, a bullet, lower case or as `Passed`, was counted as
+  giving no PASS or FAIL. yardarm now reads the result line more
+  leniently and, when the final message has none, looks back through what
+  the agent said in the run (all of Claude Code's messages; the end of any
+  other agent's output), logging that it did. A run that still gives none
+  says what its final message ended on.
+- Agents going round on a read-only file system are stopped (DB-044).
+  Reading stages say every write is refused, temporary files and shell
+  here-documents included, and not to retry; a run that reports a
+  read-only file system or a temporary file it cannot create eight times
+  is stopped and fails, quoting the last such line, as an attempt.
+- The project's check tools go into its `.venv` (DB-045). Builders are
+  told to install the test runner, linter and type checker (pytest, ruff,
+  mypy) into `.venv` as development dependencies, and testers to install
+  any the check command needs. If the checks still fail for want of a
+  well-known check tool, yardarm installs it into `.venv` (making the
+  `.venv` if the command names one) and runs the checks once more, saying
+  so on the ticket; if it cannot, the checks fail with why.
+- Running out of tokens is waited out, not failed (DB-046). A run that
+  fails because the agent hit its usage or rate limit, ran out of tokens or
+  credits, or found the service overloaded is closed as "out of tokens",
+  counts no attempt, and holds that agent's runs until the tokens are back:
+  the time the message names (plus a minute, at most six hours), or else 2,
+  5, 10, 15 and then every 30 minutes. Other agents carry on; the status
+  line shows who waits and until when.
+- A tester may build the program (DB-047). A test that compiles the
+  program failed the ticket for "changing files outside the tests". Build
+  directories, compiled files and any binary file are now listed as built,
+  left as they are and not counted; a change to a source still fails, and
+  its comment says how to exempt other build output (`.gitignore`), which
+  builders are asked to list there.
+- Retry now (DB-048). `y`, or Ticket → Retry now, tries a ticket that is
+  waiting out a retry -- after a failure, or for its agent's tokens -- at
+  once. The ticket's line says "(y retries now)" while it waits.
+
 ## 0.17.0 — 2026-12-21
 
 - Ask about what is on the screen (DB-041). `i`, or View → Ask about this,

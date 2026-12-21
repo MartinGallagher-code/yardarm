@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from yardarm import engine as engine_mod
 from yardarm import model
 from yardarm.engine import Engine, backoff, share_out
 from yardarm.store import LOG_ERROR, Project, Workspace
@@ -1642,6 +1643,82 @@ def test_a_tester_with_no_verdict_fails_the_run(ws, engine, script,
                for c in ticket.comments)
 
 
+def test_a_tester_whose_verdict_came_before_its_last_word_passes(
+        ws, engine, script, settings):
+    # DB-043: every test the tester ran passed, and it said PASS, but its
+    # final message was what it said after that.
+    settings.max_parallel = 3
+    settings.fan_out = 3
+    script.match("test", _tester(2),
+                 {"lines": ["Criteria 3 and 4 hold: ran todo due and saw "
+                            "the date.", "YARDARM-RESULT: PASS",
+                            "Removing my temporary folder."],
+                  "final": "Removed my temporary folder."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert [r["outcome"] for r in _test_runs(ticket)] == ["passed"] * 3
+    assert ticket.attempts == 0
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert ("Tester 2 of 3 (criteria 3-4): no YARDARM-RESULT: line in the "
+            "final message; took PASS from earlier in what it said") in log
+
+
+def test_a_tester_with_no_verdict_says_how_it_ended(ws, engine, script,
+                                                    settings):
+    script.add("test", {"final": "I ran the tests."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed" for r in ticket.runs))
+    assert any("the tester gave no PASS or FAIL; its final message ended: "
+               "\u201cI ran the tests.\u201d" in c["text"]
+               for c in ticket.comments)
+
+
+def test_a_build_whose_done_came_before_its_last_word_is_done(
+        ws, engine, script):
+    script.add("implement", {"lines": ["Built it.", "YARDARM-RESULT: DONE"],
+                             "final": "One more look: all good."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "took DONE from earlier in what it said" in log
+
+
+EROFS = ("bash: cannot create temp file for here-document: Read-only file "
+         "system")
+
+
+def test_a_design_going_round_on_a_read_only_disk_is_stopped(ws, engine,
+                                                             script):
+    # DB-044: stopped by yardarm, it is a failed attempt with the reason,
+    # never a run a person stopped (which would start again at once).
+    script.add("design", {"lines": [EROFS] * 12, "final": "Trying again."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_attempts == 1)
+    assert ticket.runs[0]["outcome"] == "failed"
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "stopped: it kept trying to write where it may not" in log
+
+
+def test_a_tester_going_round_on_a_read_only_disk_fails_the_run(
+        ws, engine, script):
+    script.add("test", {"lines": [EROFS] * 12, "final": "Trying again."})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r["outcome"] == "failed" for r in ticket.runs))
+    assert ticket.attempts == 1
+    assert any("(test) failed: stopped: it kept trying to write where it "
+               "may not" in c["text"] for c in ticket.comments)
+
+
 def test_fan_out_stays_inside_max_parallel(ws, engine, script, settings):
     settings.max_parallel = 2
     settings.fan_out = 3
@@ -2019,6 +2096,7 @@ def test_a_tester_that_changes_the_program_fails_and_is_undone(
     assert "old.py (deleted)" in text
     assert "tests/test_app.py" not in text.split(";")[0]
     assert "put them back as the build left them" in text
+    assert "list it in the project's .gitignore" in text
     folder = project.workspace_dir
     assert open(os.path.join(folder, "app.py")).read() == "print('built')\n"
     assert open(os.path.join(folder, "old.py")).read() == "x = 1\n"
@@ -2172,6 +2250,17 @@ def test_a_blocking_finding_sends_the_ticket_back(ws, engine, script,
     drive(engine, lambda: ticket.column == model.REVIEW)
     build = [c for c in script.calls() if c["stage"] == "implement"][-1]
     assert "The test mocks the date parser" in build["prompt"]
+    assert "The code review's blocking findings -- fix every one" in \
+        build["prompt"]
+    # The next review follows the last one up: its reviewer with the same
+    # focus is asked to check the finding first; the others are not.
+    again = [c for c in script.calls() if c["stage"] == "review"][3:]
+    follow = [c for c in again if "# A follow-up review" in c["prompt"]]
+    assert len(follow) == 1
+    section = follow[0]["prompt"].split("# A follow-up review")[1] \
+        .split("Then review for your focus")[0]
+    assert "The test mocks the date parser it is meant to test." in section
+    assert "A clearer name would help." not in section
 
 
 def test_notes_from_the_review_reach_review_with_the_ticket(ws, engine,
@@ -2412,3 +2501,362 @@ def test_the_fix_round_reaches_the_builder(ws, engine, script, settings):
                          if c["stage"] == "implement"]
     assert "Fix round 1 of 2" in implement_prompts[1]
     assert "totals off by one" in implement_prompts[1]
+
+
+# ---------------------------------------------------------------------------
+# Check tools missing from the project's .venv (DB-045)
+# ---------------------------------------------------------------------------
+
+FAKE_PYTHON = """#!/bin/sh
+# Stands in for .venv/bin/python: `-m pip install X ...` makes .venv/bin/X.
+here=$(dirname "$0")
+if [ "$1 $2 $3" = "-m pip install" ]; then
+    shift 3
+    for tool; do
+        case $tool in -*) continue ;; esac
+        if [ -n "$FAIL_INSTALL" ]; then
+            echo "ERROR: No matching distribution found for $tool"; exit 1
+        fi
+        printf '#!/bin/sh\\necho %s is fine\\n' "$tool" > "$here/$tool"
+        chmod +x "$here/$tool"
+    done
+    echo "Successfully installed $*"
+fi
+"""
+
+
+def _fake_venv(project) -> str:
+    bindir = os.path.join(project.workspace_dir, ".venv", "bin")
+    os.makedirs(bindir, exist_ok=True)
+    python = os.path.join(bindir, "python")
+    with open(python, "w") as handle:
+        handle.write(FAKE_PYTHON)
+    os.chmod(python, 0o755)
+    return bindir
+
+
+@pytest.mark.parametrize("output, tools", [
+    ("/usr/bin/python3: No module named pytest", ["pytest"]),
+    ("ModuleNotFoundError: No module named 'mypy.main'", ["mypy"]),
+    ("sh: 1: .venv/bin/ruff: not found", ["ruff"]),
+    ("/bin/sh: ruff: command not found", ["ruff"]),
+    ("bash: .venv/bin/ruff: No such file or directory", ["ruff"]),
+    ("sh: 1: py.test: not found\nNo module named pytest", ["pytest"]),
+    ("No module named requests", []),          # not a check tool
+    ("sh: 1: curl: not found", []),
+    ("E501 line too long", []),
+])
+def test_missing_check_tools_are_read_from_the_output(output, tools):
+    assert engine_mod.missing_tools(output) == tools
+
+
+def test_a_missing_check_tool_is_installed_and_the_checks_rerun(
+        ws, engine, script):
+    project = make(ws)
+    bindir = _fake_venv(project)
+    project.set_check_override(".venv/bin/ruff check .")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert os.path.exists(os.path.join(bindir, "ruff"))
+    check = ticket.checks[0]
+    assert check["outcome"] == "passed" and len(ticket.checks) == 1
+    assert check["note"] == "installed ruff into .venv and ran the checks again"
+    assert check["log"].endswith("-check.again.log")
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "failed for want of ruff; installing it into .venv" in log
+    assert "Installed ruff into .venv" in log
+    assert "yardarm installed ruff into .venv" in log
+
+
+def test_a_tool_that_cannot_be_installed_fails_the_checks_saying_so(
+        ws, engine, script, monkeypatch):
+    monkeypatch.setenv("FAIL_INSTALL", "1")
+    project = make(ws)
+    _fake_venv(project)
+    project.set_check_override(".venv/bin/ruff check .")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert ticket.column == model.IN_PROCESS
+    text = _check_comment(ticket)
+    assert "(yardarm could not install ruff into .venv" in text
+    assert "No matching distribution found for ruff" in text
+    assert "listed with the project's development dependencies" in text
+
+
+def test_only_a_check_tool_is_ever_installed(ws, engine, script):
+    project = make(ws)
+    bindir = _fake_venv(project)
+    project.set_check_override("echo 'No module named requests'; exit 1")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert "note" not in ticket.checks[0]
+    assert sorted(os.listdir(bindir)) == ["python"]
+
+
+def test_checks_outside_a_venv_install_nothing(ws, engine, script):
+    project = make(ws)
+    project.set_check_override("ruff check .")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    assert "note" not in ticket.checks[0]
+    assert not os.path.exists(os.path.join(project.workspace_dir, ".venv"))
+
+
+def test_a_venv_the_checks_name_is_made_when_there_is_none(
+        ws, engine, script, monkeypatch, tmp_path):
+    # The Python yardarm runs on stands in: `-m venv .venv` writes the fake.
+    maker = tmp_path / "python"
+    maker.write_text("#!/bin/sh\nmkdir -p .venv/bin\ncat > .venv/bin/python <<'X'\n"
+                     + FAKE_PYTHON + "X\nchmod +x .venv/bin/python\n")
+    maker.chmod(0o755)
+    monkeypatch.setattr(engine_mod, "VENV_PYTHON", str(maker))
+    project = make(ws)
+    project.set_check_override(".venv/bin/python -m pytest -q")
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.checks)
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "need a .venv it does not have; making one" in log
+    assert ticket.checks[0]["note"].startswith("installed pytest")
+
+
+def test_a_missing_venv_python_means_the_tools_it_runs():
+    assert engine_mod.missing_tools(
+        "/bin/sh: 1: .venv/bin/python: not found",
+        ".venv/bin/python -m pytest -q && .venv/bin/python -m mypy src") \
+        == ["pytest", "mypy"]
+    assert engine_mod.missing_tools(
+        "/bin/sh: 1: .venv/bin/python: not found", "make test") == []
+
+
+# ---------------------------------------------------------------------------
+# The design review (DB-042)
+# ---------------------------------------------------------------------------
+
+def _design_review(*findings) -> str:
+    return json.dumps({"summary": "Read it.", "findings": list(findings)})
+
+
+BLOCKING = {"field": "test_plan", "problem": "Criterion 2 has no test.",
+            "blocking": True}
+NOTE = {"field": "summary", "problem": "A little wordy.", "blocking": False}
+
+
+def test_a_design_review_sends_the_design_back_with_its_findings(
+        ws, engine, script, settings):
+    settings.design_review = True
+    script.add("design_review", _design_review(BLOCKING, NOTE),
+               _design_review(NOTE))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_attempts == 1)
+    assert ticket.design_status == model.DESIGN_PENDING
+    assert "Design review asked for changes (1 blocking finding)" in \
+        ticket.comments[-1]["text"]
+    drive(engine, lambda: ticket.design_complete)
+    stages = [c["stage"] for c in script.calls()]
+    assert stages[:4] == ["design", "design_review", "design",
+                          "design_review"]
+    redo = script.calls()[2]["prompt"]
+    assert "Design review: test_plan: Criterion 2 has no test." in redo
+    again = script.calls()[3]["prompt"]
+    assert "The last design review sent this back" in again
+    assert "Criterion 2 has no test." in again
+    assert "Design review passed (1 note, none blocking)" in \
+        ticket.comments[-1]["text"]
+    # The notes stay on the ticket; a complete design starts its count over.
+    assert [f["problem"] for f in ticket.design_findings] == \
+        ["A little wordy."]
+    assert ticket.design_attempts == 0
+
+
+def test_a_design_review_that_keeps_blocking_blocks_the_ticket(
+        ws, engine, script, settings):
+    settings.design_review = True
+    settings.design_attempts = 2
+    script.add("design_review", _design_review(BLOCKING),
+               _design_review(BLOCKING))
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.BLOCKED)
+    assert "The design review still has blocking findings after 2 " \
+        "attempts" in ticket.comments[-1]["text"]
+    assert "Criterion 2 has no test." in ticket.comments[-1]["text"]
+
+
+def test_a_design_review_that_cannot_be_done_is_retried(
+        ws, engine, script, settings):
+    settings.design_review = True
+    script.add("design_review", "I have no opinion.")
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_attempts == 1)
+    assert ticket.design_in_review and ticket.retry_after > time.time()
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Design review failed (attempt 1 of" in log
+    assert "gave no findings as a JSON object" in log
+
+
+def test_turning_the_design_review_off_lets_a_waiting_design_through(
+        ws, engine, script, settings):
+    settings.design_review = True
+    script.add("design_review", "I have no opinion.")
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_attempts == 1)
+    assert ticket.design_in_review
+    project.design_review = False
+    ticket.retry_after = 0
+    drive(engine, lambda: ticket.design_complete)
+    assert [c["stage"] for c in script.calls()].count("design_review") == 1
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "design review turned off" in log
+
+
+def test_a_project_can_turn_the_design_review_on(ws, engine, script):
+    project = make(ws)
+    project.design_review = True
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.design_complete)
+    assert [c["stage"] for c in script.calls()] == ["design", "design_review"]
+
+
+@needs_git
+def test_what_a_branch_changed_since_a_review_is_shown(ws, settings, script):
+    from yardarm import branches
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Due dates")
+    repo = project.workspace_dir
+    tree = project.worktree_dir(ticket.id)
+    branches.open_worktree(repo, tree, ticket.id)
+    with open(os.path.join(tree, "due.py"), "w") as handle:
+        handle.write("first = 1\n")
+    branches.commit_ticket(tree, "first try")
+    reviewed = branches.ticket_head(repo, ticket.id)
+    assert len(reviewed) == 40
+    with open(os.path.join(tree, "due.py"), "w") as handle:
+        handle.write("first = 2\n")
+    branches.commit_ticket(tree, "the fix")
+    since = branches.diff_since(repo, ticket.id, reviewed)
+    assert "-first = 1" in since and "+first = 2" in since
+    assert branches.diff_since(repo, ticket.id, "") == ""
+    assert branches.diff_since(repo, ticket.id, "0" * 40) == ""
+    assert branches.ticket_head(repo, "TA-999") == ""
+
+
+@needs_git
+def test_a_tester_that_compiles_the_program_passes(ws, engine, script):
+    # DB-047: a test that builds the program leaves build output behind;
+    # that is not changing the program.
+    script.add("test", {"final": "Built it and ran it.\nYARDARM-RESULT: PASS",
+                        "write": {"build/app": "\x7fELF\x00binary",
+                                  "src/app.o": "\x00object",
+                                  "target/App.class": "class",
+                                  "tests/test_app.py": "def test(): pass\n"}})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert ticket.attempts == 0
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "The tester's build left 3 files outside the tests, not counted" \
+        in log
+    test_run = next(r for r in ticket.runs if r["stage"] == "test")
+    assert sorted(test_run["changed"]["built"]) == \
+        ["build/app", "src/app.o", "target/App.class"]
+    assert os.path.exists(os.path.join(project.workspace_dir, "build/app"))
+
+
+# ---------------------------------------------------------------------------
+# Out of tokens (DB-046)
+# ---------------------------------------------------------------------------
+
+OUT = {"lines": ["ERROR: You've hit your usage limit. Try again in 3m."],
+       "final": "", "exit": 1}
+
+
+def test_running_out_of_tokens_waits_and_counts_no_attempt(
+        ws, engine, script):
+    script.add("test", OUT)
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: any(r.get("outcome") == "out of tokens"
+                              for r in ticket.runs))
+    assert ticket.attempts == 0 and ticket.column == model.TESTING
+    waiting = engine.tokens_waiting()
+    assert list(waiting) == ["stub"]
+    assert 230 < waiting["stub"] - time.time() <= 241   # 3m, plus a minute
+    assert ticket.retry_after == waiting["stub"]
+    assert "Out of tokens: stub until" in engine.status()
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "stub is out of tokens (ERROR: You've hit your usage limit" in log
+    assert "Not counted as a failed attempt" in log
+    assert not any(c["text"].startswith("Testing failed")
+                   for c in ticket.comments)
+    # Nothing of that agent starts while it waits, even when the ticket
+    # itself may go.
+    ticket.retry_after = 0
+    engine.tick()
+    assert not engine.tasks
+    # Once the time is up it is tried again, and goes on.
+    engine.token_until["stub"] = time.time() - 1
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert engine.tokens_waiting() == {} and engine.token_runs == {}
+
+
+def test_the_wait_grows_while_the_tokens_stay_out(ws, engine, script):
+    script.add("design", {"lines": ["429 Too Many Requests"], "exit": 1})
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: engine.token_runs.get("stub") == 1)
+    first = engine.token_until["stub"] - time.time()
+    assert 110 < first <= 120
+    assert ticket.design_attempts == 0
+    engine.token_until["stub"] = 0
+    ticket.retry_after = 0
+    script.add("design", {"lines": ["429 Too Many Requests"], "exit": 1})
+    drive(engine, lambda: engine.token_runs.get("stub") == 2)
+    assert 290 < engine.token_until["stub"] - time.time() <= 300
+    assert ticket.design_attempts == 0 and ticket.column == model.BACKLOG
+
+
+def test_planning_out_of_tokens_says_when_to_ask_again(ws, engine, script):
+    script.add("plan", {"lines": ["Rate limit reached"], "exit": 1})
+    project = make(ws)
+    engine.plan(project)
+    drive(engine, lambda: engine.token_runs.get("stub") == 1)
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "stub is out of tokens (Rate limit reached); ask again after" \
+        in log
+
+
+# ---------------------------------------------------------------------------
+# Retry now (DB-048)
+# ---------------------------------------------------------------------------
+
+def test_retry_now_clears_a_tickets_wait_and_its_agents(ws, engine, script):
+    script.add("test", OUT)
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.retry_after > time.time())
+    assert "stub" in engine.tokens_waiting()
+    cleared = engine.retry_now(project, ticket)
+    assert cleared.startswith("its retry in ")
+    assert "stub's wait for tokens" in cleared
+    assert ticket.retry_after == 0 and engine.tokens_waiting() == {}
+    log = "\n".join(line.text for line in project.log_snapshot())
+    assert "Retry now, asked by you: cleared its retry in" in log
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    assert engine.retry_now(project, ticket) == ""

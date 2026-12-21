@@ -76,7 +76,10 @@ PAUSED = "paused"
 
 # Design states.
 DESIGN_PENDING = "pending"        # not written yet, or sent back for more
-DESIGN_COMPLETE = "complete"      # every field clears its bar
+#: Every field clears its bar; the design review reads it next (DB-042).
+DESIGN_REVIEW = "review"
+DESIGN_COMPLETE = "complete"      # cleared its bars, and its review
+DESIGN_STATES = (DESIGN_PENDING, DESIGN_REVIEW, DESIGN_COMPLETE)
 
 # The stages of work an agent run can be.
 STAGE_DESIGN = "design"
@@ -86,6 +89,9 @@ STAGE_PLAN = "plan"
 STAGE_MOTIF = "motif"
 #: Reviewing a code ticket's diff, after it passed testing.
 STAGE_REVIEW = "review"
+#: Reviewing a code ticket's design document, once it clears its bars and
+#: before it is built (DB-042).
+STAGE_DESIGN_REVIEW = "design_review"
 #: Asking the owner about the requirements, before planning.
 STAGE_QUESTIONS = "questions"
 #: A whole manual's three steps: its outline, its chapters written side by
@@ -107,6 +113,7 @@ STAGE_VERBS = {
     STAGE_IMPLEMENT: "implementing",
     STAGE_TEST: "testing",
     STAGE_REVIEW: "reviewing",
+    STAGE_DESIGN_REVIEW: "reviewing the design",
     STAGE_PLAN: "planning",
     STAGE_QUESTIONS: "asking about the requirements",
     STAGE_OUTLINE: "outlining the manual",
@@ -337,6 +344,12 @@ class Ticket:
     #: What the last code review found: {focus, file, line, problem,
     #: blocking}.
     findings: List[Dict[str, Any]] = field(default_factory=list)
+    #: The ticket's branch as the last code review that asked for changes
+    #: saw it: the next review is shown what changed since (DB-042).
+    review_commit: str = ""
+    #: What the last design review found: {file (the field), problem,
+    #: blocking} (DB-042).
+    design_findings: List[Dict[str, Any]] = field(default_factory=list)
     #: A docs ticket for the whole manual, written in three steps: an
     #: outline, a writer for each chapter, an editor.
     whole_manual: bool = False
@@ -392,6 +405,11 @@ class Ticket:
     def design_complete(self) -> bool:
         return self.design_status == DESIGN_COMPLETE
 
+    @property
+    def design_in_review(self) -> bool:
+        """Its design clears every bar and waits for the design review."""
+        return self.design_status == DESIGN_REVIEW
+
     def sort_key(self) -> Tuple[int, int]:
         return (PRIORITY_ORDER.get(self.priority, 1), self.number)
 
@@ -419,6 +437,8 @@ class Ticket:
             "checks": list(self.checks),
             "review_pending": self.review_pending,
             "findings": list(self.findings),
+            "review_commit": self.review_commit,
+            "design_findings": list(self.design_findings),
             "whole_manual": self.whole_manual,
             "outline": dict(self.outline),
             "chapters_done": list(self.chapters_done),
@@ -446,8 +466,8 @@ class Ticket:
         ticket.updated = float(data.get("updated", 0) or 0)
         ticket.design = normalise_design(data.get("design") or {})
         status = data.get("design_status", DESIGN_PENDING)
-        ticket.design_status = status if status in (
-            DESIGN_PENDING, DESIGN_COMPLETE) else DESIGN_PENDING
+        ticket.design_status = status if status in DESIGN_STATES \
+            else DESIGN_PENDING
         ticket.design_problems = [str(p) for p in
                                   data.get("design_problems") or []]
         ticket.design_attempts = int(data.get("design_attempts", 0) or 0)
@@ -463,6 +483,9 @@ class Ticket:
         ticket.review_pending = data.get("review_pending") is True
         ticket.findings = [f for f in data.get("findings") or []
                            if isinstance(f, dict)]
+        ticket.review_commit = str(data.get("review_commit") or "")
+        ticket.design_findings = [f for f in data.get("design_findings")
+                                  or [] if isinstance(f, dict)]
         ticket.whole_manual = data.get("whole_manual") is True
         outline = data.get("outline")
         ticket.outline = outline if isinstance(outline, dict) else {}

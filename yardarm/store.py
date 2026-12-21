@@ -208,6 +208,9 @@ class Project:
         #: Whether a ticket that passed testing has its code reviewed
         #: before Review: None follows the settings' ``review``.
         self.review: Optional[bool] = None
+        #: Whether a code ticket's design is reviewed before it is built:
+        #: None follows the settings' ``design_review`` (DB-042).
+        self.design_review: Optional[bool] = None
         #: Hidden from the projects screen by its owner.  Nothing else
         #: changes: its files, tickets and state are as they were.
         self.archived = False
@@ -420,6 +423,8 @@ class Project:
         self.archived = data.get("archived") is True
         review = data.get("review")
         self.review = review if isinstance(review, bool) else None
+        review = data.get("design_review")
+        self.design_review = review if isinstance(review, bool) else None
         self.load_tickets()
         self._load_log_tail()
         return self
@@ -486,6 +491,7 @@ class Project:
             "auto_approve": self.auto_approve,
             "archived": self.archived,
             "review": self.review,
+            "design_review": self.design_review,
         })
 
     def save_ticket(self, ticket: Ticket) -> None:

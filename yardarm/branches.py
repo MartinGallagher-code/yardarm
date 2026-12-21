@@ -261,6 +261,33 @@ def ticket_diff(repo: str, ticket_id: str) -> str:
     return result.stdout if result.returncode == 0 else ""
 
 
+def ticket_head(repo: str, ticket_id: str) -> str:
+    """The commit the ticket's branch points at; '' when there is none."""
+    if not available(repo):
+        return ""
+    with _lock(repo):
+        try:
+            result = _git(repo, "rev-parse", "--verify", "--quiet",
+                          branch_name(ticket_id))
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def diff_since(repo: str, ticket_id: str, commit: str) -> str:
+    """What the ticket's branch changed after ``commit``, as a stat and a
+    patch; '' when either is gone."""
+    if not commit or not available(repo):
+        return ""
+    with _lock(repo):
+        try:
+            result = _git(repo, "diff", "--no-color", "--stat", "--patch",
+                          commit, branch_name(ticket_id))
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
 def is_current(repo: str, ticket_id: str) -> bool:
     """Whether the ticket's branch already holds everything on the
     workspace's branch -- so what was tested is what a merge would make."""

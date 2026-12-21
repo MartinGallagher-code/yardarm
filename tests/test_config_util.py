@@ -281,3 +281,18 @@ def test_settings_and_projects_from_before_the_rename_still_count(
     (tmp_path / "yardarm-projects").mkdir()
     assert config.config_dir().endswith("yardarm")
     assert config.load().root == config.DEFAULT_ROOT
+
+
+def test_the_design_review_setting_and_its_agent_are_read():
+    config.ensure_config()
+    settings = config.load()
+    assert settings.design_review is True
+    text = open(config.config_path(), encoding="utf-8").read()
+    assert "design_review = yes" in text and "use_design_review =" in text
+    assert config.save_value("agent", "design_review", "no")
+    assert config.save_value("agent", "use_design_review", "claude")
+    settings = config.load()
+    assert settings.design_review is False
+    assert settings.stage_agents == {"design_review": "claude"}
+    assert config.save_value("agent", "design_review", "maybe")
+    assert config.load().design_review is True

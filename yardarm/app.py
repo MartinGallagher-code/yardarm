@@ -78,8 +78,13 @@ RUN_SHELL = "/bin/sh"
 #: The Agent dialog's last choice: an agent for each stage.
 BY_STAGE = "\0by stage"
 #: The stages that can have an agent of their own, in the dialog.
-AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_IMPLEMENT, model.STAGE_TEST,
-                model.STAGE_REVIEW)
+AGENT_STAGES = (model.STAGE_DESIGN, model.STAGE_DESIGN_REVIEW,
+                model.STAGE_IMPLEMENT, model.STAGE_TEST, model.STAGE_REVIEW)
+
+
+def stage_title(stage: str) -> str:
+    """``Design review`` for ``design_review``."""
+    return stage.replace("_", " ").capitalize()
 
 # ---------------------------------------------------------------------------
 # The menu bar
@@ -102,7 +107,7 @@ MENUS: List[dict] = [
         {"label": "~R~equirements...", "name": "requirements", "key": "F2"},
         {"label": "Conventions (AGENTS.~m~d)...", "name": "conventions",
          "key": "C"},
-        {"label": "Activity ~l~og", "name": "log", "key": "l"},
+        {"label": "Activit~y~ log", "name": "log", "key": "l"},
         {"label": "~O~pen a file in its app...", "name": "open_file",
          "key": "W"},
         {"sep": True},
@@ -121,8 +126,9 @@ MENUS: List[dict] = [
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"sep": True},
         {"label": "A~g~ent...", "name": "agent"},
-        {"label": "Parallel ~w~ork...", "name": "parallel"},
+        {"label": "Paralle~l~ work...", "name": "parallel"},
         {"label": "Auto-appro~v~e tickets...", "name": "auto_approve"},
+        {"label": "Design revie~w~", "name": "design_review"},
         {"label": "~C~ode review", "name": "code_review"},
         {"label": "Arch~i~ve or unarchive...", "name": "archive"},
         {"sep": True},
@@ -144,6 +150,7 @@ MENUS: List[dict] = [
         {"label": "Move ~r~ight", "name": "right", "key": ">"},
         {"label": "Mark ~d~one", "name": "done", "key": "d"},
         {"label": "~H~old or release", "name": "hold", "key": "h"},
+        {"label": "Retr~y~ now", "name": "retry_now", "key": "y"},
         {"label": "Cancel tic~k~et...", "name": "cancel", "key": "X"},
         {"label": "~P~riority...", "name": "priority", "key": "+/-"},
         {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
@@ -187,11 +194,11 @@ NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause"
                  "manual_check", "manual_refresh", "open_file", "run",
                  "run_command", "check_command", "shell", "files",
                  "view_file", "edit_file", "auto_approve", "archive",
-                 "code_review"}
+                 "code_review", "design_review"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
-                "ticket_log", "hold", "cancel"}
+                "ticket_log", "hold", "cancel", "retry_now"}
 
 #: What each F-key does, per view.
 FKEYS: Dict[str, Dict[int, str]] = {
@@ -222,6 +229,7 @@ LETTERS: Dict[str, str] = {
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
     "K": "stop_all", "h": "hold", "X": "cancel", "C": "conventions",
+    "y": "retry_now",
     "i": "ask",
 }
 
@@ -526,6 +534,8 @@ class App:
                 entry["checked"] = project.auto_approve
             if name == "code_review" and project is not None:
                 entry["checked"] = self.engine.review_on(project)
+            if name == "design_review" and project is not None:
+                entry["checked"] = self.engine.design_review_on(project)
             if name == "hold" and ticket is not None:
                 entry["checked"] = ticket.held
             if name == "cancel" and ticket is not None \
@@ -584,6 +594,7 @@ class App:
             "priority_down": lambda: self.a_bump(1),
             "redesign": self.a_redesign, "output": self.a_output,
             "hold": self.a_hold, "cancel": self.a_cancel,
+            "retry_now": self.a_retry_now,
             "ticket_log": self.a_ticket_log,
             "stop_all": self.a_stop_all,
             "events_only": self.a_events_only,
@@ -599,6 +610,7 @@ class App:
             "conventions": self.a_conventions,
             "archive": self.a_archive, "show_archived": self.a_show_archived,
             "code_review": self.a_code_review,
+            "design_review": self.a_design_review,
             "shell": self.a_shell, "files": self.a_files,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
@@ -717,6 +729,24 @@ class App:
                  f"testing has its diff reviewed before Review." if on else
                  f"{project.name}: code review off. A ticket that passes "
                  f"testing goes straight to Review.")
+
+    def a_design_review(self) -> None:
+        """Turn the project's design review off, or back on (DB-042)."""
+        project = self.project()
+        assert project is not None
+        with self.ws.lock:
+            on = not self.engine.design_review_on(project)
+            # Back to following the settings when that is what it asks for.
+            project.design_review = None if on == self.settings.design_review \
+                else on
+            project.save()
+            project.log("", LOG_EVENT, "Design review " + ("on" if on
+                                                            else "off"))
+        self.engine.wake()
+        self.say(f"{project.name}: design review on. A design that clears "
+                 f"its bars is reviewed before it is built." if on else
+                 f"{project.name}: design review off. A design that clears "
+                 f"its bars is built as it is.")
 
     def a_show_archived(self) -> None:
         self.show_archived = not self.show_archived
@@ -1789,7 +1819,7 @@ class App:
                              "the settings' use_" + stage
                              if self.settings.stage_agents.get(stage) else
                              "the project's agent")
-                    rows.append(f"{stage.capitalize():<10} {name}  ({whose})")
+                    rows.append(f"{stage_title(stage):<14} {name}  ({whose})")
             choice = dialogs.menu(
                 self.stdscr, f"Agent by stage {theme.glyph('dot')} "
                 f"{project.name}", rows,
@@ -1803,8 +1833,9 @@ class App:
             current = project.stage_agents.get(stage, "")
             labels = ["(no choice of its own)"] + names
             picked = dialogs.menu(
-                self.stdscr, f"Agent for {stage}", labels,
-                text=f"Which agent does {stage} on {project.name}?",
+                self.stdscr, f"Agent for {stage_title(stage).lower()}", labels,
+                text=f"Which agent does {stage_title(stage).lower()} on "
+                     f"{project.name}?",
                 start=labels.index(current) if current in names else 0)
             if picked is None:
                 continue
@@ -2432,6 +2463,23 @@ class App:
         self.say(f"{ticket.id} held"
                  + ("; its run was stopped" if stopped else "")
                  + ". No run starts on it until h releases it.")
+
+    def a_retry_now(self) -> None:
+        """Try a ticket waiting out a retry now, not when its wait is up."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if self.engine.task_for(project, ticket.id) is not None:
+            self.say(f"{ticket.id} is being worked on now: nothing to retry.")
+            return
+        cleared = self.engine.retry_now(project, ticket)
+        if not cleared:
+            self.say(f"{ticket.id} is not waiting to retry.")
+            return
+        later = "" if project.state == model.RUNNING else \
+            " once the project runs (s starts it)"
+        held = " It is held: h releases it." if ticket.held else ""
+        self.say(f"{ticket.id}: cleared {cleared}; it is tried again "
+                 f"now{later}.{held}")
 
     def a_cancel(self) -> None:
         """Put a ticket aside: never worked on, never merged, kept."""

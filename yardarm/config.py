@@ -60,7 +60,8 @@ DEFAULT_AGENT = "codex"
 MAX_FAN_OUT = 8
 
 #: The stages that can have an agent of their own (``use_<stage>``).
-STAGE_AGENT_KEYS = ("design", "implement", "test", "review")
+STAGE_AGENT_KEYS = ("design", "design_review", "implement", "test",
+                    "review")
 
 #: How an agent's output is read: plain text, Claude Code's JSON events, or
 #: the Antigravity CLI's (which also takes its task as a JSON message).
@@ -81,10 +82,11 @@ git = yes
 ; [agent:<name>] section of your own.  A project can choose its own.
 use = codex
 ; An agent for one stage of every project, so that the agent that judges a
-; ticket need not be the one that built it: use_design, use_implement,
-; use_test, use_review.  Blank uses the project's agent.  A project can set
-; its own per stage (Project > Agent > By stage).
+; ticket need not be the one that built it: use_design, use_design_review,
+; use_implement, use_test, use_review.  Blank uses the project's agent.  A
+; project can set its own per stage (Project > Agent > By stage).
 use_design =
+use_design_review =
 use_implement =
 use_test =
 use_review =
@@ -133,6 +135,13 @@ timeout_minutes = 60
 ; and scope), before it goes to Review.  A blocking finding sends it back.
 ; A project can turn it on or off for itself (Project > Code review).
 review = yes
+; Whether a code ticket's design, once every field clears its bar, is read by
+; a reviewer before it is built: correctness and completeness, whether every
+; criterion has a test that can fail, and security, errors and scope -- what
+; the code review would otherwise find after the build.  A blocking finding
+; sends the design back to be rewritten, and counts as a design attempt.  A
+; project can turn it on or off for itself (Project > Design review).
+design_review = yes
 ; Whether planning (P) first has the agent read the requirements and ask
 ; you about what they leave open; your answers are added to them, under
 ; Decisions, before the tickets are planned.
@@ -257,6 +266,8 @@ class Settings:
     check_minutes: float = 15.0
     #: Whether code tickets are reviewed after testing.
     review: bool = True
+    #: Whether a code ticket's design is reviewed before it is built.
+    design_review: bool = True
     #: Whether planning first asks the owner about the requirements.
     questions: bool = True
     ticket_tokens: int = 0
@@ -446,6 +457,11 @@ def load() -> Settings:
         settings.review = parser.getboolean("agent", "review", fallback=True)
     except ValueError:
         settings.review = True
+    try:
+        settings.design_review = parser.getboolean("agent", "design_review",
+                                                   fallback=True)
+    except ValueError:
+        settings.design_review = True
     try:
         settings.questions = parser.getboolean("agent", "questions",
                                                fallback=True)

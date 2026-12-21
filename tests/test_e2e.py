@@ -99,10 +99,13 @@ def test_yardarm_works_a_ticket_to_review_and_quits(tmp_path, script):
         os.close(master)
     with open(ticket_file, encoding="utf-8") as handle:
         data = json.load(handle)
-    # The code review is on by default: two reviewers side by side, the
-    # room max_parallel (2) leaves.
+    # The design review (DB-042) is on by default, before the build; so is
+    # the code review: two reviewers side by side, the room max_parallel (2)
+    # leaves.
     assert [run["stage"] for run in data["runs"]] == \
-        ["design", "implement", "test", "review", "review"]
+        ["design", "design_review", "implement", "test", "review", "review"]
+    assert any(c["text"].startswith("Design review passed")
+               for c in data["comments"])
     assert data["comments"][-1]["text"].startswith(
         "Code review passed (2 reviewers)")
     # The lock was given back on the way out.

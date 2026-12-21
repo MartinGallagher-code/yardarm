@@ -13,6 +13,12 @@ There are four stages:
   plan, passing what the program does only on seeing it done
   (:func:`_evidence`); end with ``YARDARM-RESULT: PASS`` or
   ``FAIL: <why>``.
+* **design review** -- read a design that clears its bars, before it is
+  built, for what the code review would otherwise find after the build
+  (:func:`design_review_prompt`, DB-042); one JSON object of findings.
+  Read-only.
+* **review** -- read a built and tested ticket's change
+  (:func:`review_prompt`); one JSON object of findings.  Read-only.
 * **plan** -- propose tickets from the requirements, as one JSON object.
   Read-only.
 * **motif** -- propose looks for the project's manual, as one JSON object.
@@ -48,10 +54,21 @@ from .model import DESIGN_FIELDS, Ticket
 from .util import stamp
 
 RESULT_MARK = "YARDARM-RESULT:"
-# The old name's markers are read too: yardarm was called dropbuild.
-_RESULT = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RESULT:\s*\**\s*"
-                     r"([A-Za-z]+)"
-                     r"[*`]*\s*:?\s*(.*)$")
+# The old name's markers are read too: yardarm was called dropbuild.  Any
+# dash will do, and marks or an emoji may come before the word (DB-043).
+_MARK = r"(?:YARDARM|DROPBUILD)[-\u2010-\u2015\u2212_ ]RESULT\s*[*_`]*\s*:"
+_VERDICT = r"[^A-Za-z\n]{0,12}?([A-Za-z]+)[*_`]*\s*:?\s*(.*)$"
+#: A verdict anywhere on a line: how the agent's final message is read.
+_RESULT = re.compile(_MARK + _VERDICT, re.IGNORECASE)
+#: A verdict on a line of its own, only marks before it: how the rest of a
+#: run's output is read, where a command's output may quote the marker.
+_RESULT_LINE = re.compile(r"^\s*[^A-Za-z0-9\s]{0,6}\s*" + _MARK + _VERDICT,
+                          re.IGNORECASE)
+#: What the prompts show after a verdict as an example.  A line saying
+#: exactly this is the prompt echoed back, never an answer.
+FAIL_HINT = "<what is wrong, specifically enough to fix>"
+BLOCKED_HINT = "<what you need, as a question>"
+_HINTS = (FAIL_HINT, BLOCKED_HINT)
 RUN_MARK = "YARDARM-RUN:"
 _RUN = re.compile(r"^\s*[*`>#-]*\s*(?:YARDARM|DROPBUILD)-RUN:\s*\**\s*"
                   r"(.*?)\s*$")
@@ -175,7 +192,11 @@ def _how_to_check(command: str = "") -> str:
         return ("# The project's checks\nOnce the tester passes this ticket, "
                 f"yardarm itself runs the project's checks:\n    {command}\n"
                 "from the project's directory, and the ticket goes back to be "
-                "built if they fail. Run them yourself before you finish.")
+                "built if they fail. Every tool it uses (the test runner, "
+                "linter, type checker) must be installed in the project: for "
+                "Python, in .venv, listed with the development dependencies. "
+                "Install any that is missing, then run them yourself before "
+                "you finish.")
     return ("# The project's checks\nIf the project has tests, a linter or a "
             "type checker, also put one line of its own in your final "
             "message, before the result line:\n"
@@ -184,7 +205,9 @@ def _how_to_check(command: str = "") -> str:
             "yardarm runs it itself after every tester's PASS, so it must "
             "need no person and finish in minutes (for Python, say, "
             "`.venv/bin/python -m pytest -q && .venv/bin/ruff check .`). "
-            "Leave the line out if there is nothing to check yet.")
+            "Every tool it runs must be installed in the project (for "
+            "Python, in .venv): install any that is missing before you name "
+            "it. Leave the line out if there is nothing to check yet.")
 
 
 def _dependencies() -> str:
@@ -197,6 +220,16 @@ def _dependencies() -> str:
             ".gitignore so it is never committed, and the run command then "
             "uses .venv/bin/python. Do not install into the system or the "
             "owner's own Python.\n"
+            "- That includes the tools that check the project: its test "
+            "runner, linter and type checker (for Python, pytest, ruff and "
+            "mypy, or whichever it uses). List them as development "
+            "dependencies (requirements-dev.txt, or the dev extra in "
+            "pyproject.toml) and install them into .venv too, so that "
+            "`.venv/bin/python -m pytest` and `.venv/bin/ruff` run.\n"
+            "- List what building the program leaves behind (build "
+            "directories, compiled files) in .gitignore, so that it is "
+            "never committed, and a tester that builds it is not taken to "
+            "have changed the program.\n"
             "- Run the program yourself and see that it starts and does what "
             "the ticket asks.\n"
             "- If something it needs cannot be installed here (no network, "
@@ -224,6 +257,19 @@ def _evidence() -> str:
             "then say exactly what is left for the owner to look at.")
 
 
+#: What every read-only run is told: the file system will refuse every
+#: write, a temporary file as much as any other (DB-044).  Worded so as not
+#: to say "read-only file system", which the guard counts in the output.
+READ_ONLY = (
+    "This run is read only: the file system refuses every write, temporary "
+    "files included. So do not use here-documents (<<EOF), which need a "
+    "temporary file, or run anything that writes: tests, builds, installs, "
+    "formatters, mktemp. Read with commands that write nothing (cat, sed -n, "
+    "grep, ls, git show, git diff, git log). If a command fails because the "
+    "file system is read-only, do not try it again or another way: read the "
+    "code instead.")
+
+
 def _join(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part and part.strip()) + "\n"
 
@@ -234,7 +280,8 @@ def _join(*parts: str) -> str:
 
 def design_prompt(name: str, requirements: str, ticket: Ticket,
                   others: List[Ticket],
-                  conventions: str = "") -> str:
+                  conventions: str = "",
+                  design_review: bool = True) -> str:
     """Ask for the ticket's design document as one JSON object.
 
     A design that came back short before is included as the draft to build
@@ -268,7 +315,7 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         "written up as a complete design document, with every field filled "
         "in well and in depth. The project's code is in the current "
         "directory (it may still be empty); read whatever helps. Do not "
-        "create, change or delete any file.",
+        "create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
         "# Other tickets in this project (context only)\n"
@@ -278,6 +325,7 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         _discussion(ticket),
         draft,
         short,
+        _reviews_ahead(design_review),
         "# The design document\nWrite specific, concrete detail for this "
         "project: name real files, modules, functions, data formats, "
         "commands and error messages. Be generous with detail -- these are "
@@ -321,12 +369,16 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         "## Design document\n" + render_design(ticket.design),
         _notes(ticket),
         _discussion(ticket),
+        _to_fix(ticket),
         "# What to do\n"
         "- Implement the ticket as designed, meeting every acceptance "
         "criterion.\n"
         "- Write the tests the test plan calls for, and run them.\n"
         "- If the discussion reports failed tests or review feedback, fix "
         "exactly that.\n"
+        + ("- Fix every one of the code review's blocking findings above, "
+           "and say in your summary how you fixed each.\n"
+           if _blocking(ticket.findings) else "")
         + (_keep_conventions() if conventions.strip() else "")
         + _sharing(own_branch),
         _dependencies(),
@@ -338,7 +390,7 @@ def implement_prompt(name: str, requirements: str, ticket: Ticket,
         f"{RESULT_MARK} DONE\n"
         "or, if you cannot finish without a decision or information from "
         "the project owner:\n"
-        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+        f"{RESULT_MARK} BLOCKED: {BLOCKED_HINT}",
     )
 
 
@@ -373,7 +425,10 @@ def _test_files_only(test_files: Sequence[str]) -> str:
     return ("- Change nothing but test files ("
             + ", ".join(test_files) + "). yardarm undoes a tester's change to "
             "any other file, and the ticket fails; a change to a test that "
-            "was already there is shown to the project owner.\n")
+            "was already there is shown to the project owner. Building or "
+            "compiling the program to test it is fine: what the build leaves "
+            "behind (build directories, object files, binaries) is not "
+            "counted, and nor is anything the project's .gitignore lists.\n")
 
 
 def test_prompt(name: str, requirements: str, ticket: Ticket,
@@ -443,7 +498,7 @@ def test_prompt(name: str, requirements: str, ticket: Ticket,
         "its own, exactly:\n"
         f"{RESULT_MARK} PASS\n"
         "or\n"
-        f"{RESULT_MARK} FAIL: <what is wrong, specifically enough to fix>",
+        f"{RESULT_MARK} FAIL: {FAIL_HINT}",
     )
 
 
@@ -478,9 +533,16 @@ def focus_names(numbers: List[int]) -> str:
 def review_prompt(name: str, requirements: str, ticket: Ticket,
                   others: List[Ticket], diff: str,
                   share: Optional[Share] = None,
-                  conventions: str = "") -> str:
+                  conventions: str = "",
+                  previous: Sequence[Dict[str, Any]] = (),
+                  since: str = "") -> str:
     """Ask for the ticket's diff to be reviewed, for the focuses in
-    ``share`` (all of them when None)."""
+    ``share`` (all of them when None).
+
+    ``previous`` are the blocking findings of the review that sent the
+    ticket back, and ``since`` what the branch changed after it: a review
+    that follows one up checks those first, and holds new findings on what
+    it could have found before to a higher bar (DB-042)."""
     part, parts, numbers = share if share is not None else \
         (1, 1, list(range(1, len(REVIEW_FOCUSES) + 1)))
     focuses = "\n".join(f"- {REVIEW_FOCUSES[n - 1][1]}" for n in numbers
@@ -502,7 +564,7 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
         f"You are reviewing code for the project \"{name}\". Ticket "
         f"{ticket.id} has been built and has passed its tests; your job is to "
         "review its change before the project owner sees it. The code is in "
-        "the current directory. Do not create, change or delete any file.",
+        "the current directory. Do not create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
@@ -510,6 +572,7 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
         _notes(ticket),
         _discussion(ticket),
         change,
+        _follow_up(previous, since, "code review", "built again"),
         "# What to look for\n" + focuses + ("\n" + together if together
                                             else ""),
         "# Your answer\nYour final message must be exactly one JSON object, "
@@ -524,13 +587,152 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+def finding_line(finding: Dict[str, Any], mark: bool = True) -> str:
+    """A review's finding as one line: ``- [blocking] app.py:12: what is
+    wrong (correctness)``, the mark left out with ``mark`` False."""
+    where = ""
+    if finding.get("file"):
+        line = finding.get("line")
+        where = f"{finding['file']}:{line}: " if line else \
+            f"{finding['file']}: "
+    label = ("[blocking] " if finding.get("blocking") else "[note] ") \
+        if mark else ""
+    focus = f" ({finding['focus']})" if finding.get("focus") else ""
+    return f"- {label}{where}{finding.get('problem', '')}{focus}"
+
+
+def _blocking(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [f for f in findings if f.get("blocking")]
+
+
+def _to_fix(ticket: Ticket) -> str:
+    """The last code review's blocking findings, whole, for the builder: the
+    discussion cuts each comment short, and a long review lost the findings
+    at its end that way (DB-042)."""
+    blocking = _blocking(ticket.findings)
+    if not blocking:
+        return ""
+    return ("## The code review's blocking findings -- fix every one\n"
+            "The last code review sent this ticket back for these, given "
+            "here whole (the discussion may cut them short). The next review "
+            "checks each one.\n"
+            + "\n".join(finding_line(f, mark=False) for f in blocking))
+
+
+def _follow_up(previous: Sequence[Dict[str, Any]], since: str, what: str,
+               redone: str) -> str:
+    """What a review that follows one up is told: the findings that sent
+    the work back, what changed since, and how to treat what is new."""
+    if not previous:
+        return ""
+    cut = len(since) > MAX_DIFF // 2
+    changed = ("\n\n## What changed since that review\n"
+               + ("(the first part: read the rest in the files) "
+                  if cut else "")
+               + "It may include work merged in from the workspace.\n\n"
+               "```diff\n" + since[:MAX_DIFF // 2] + "\n```") \
+        if since.strip() else ""
+    return (f"# A follow-up review\nThe last {what} sent this back for the "
+            f"findings below, and it has been {redone} since. Check each one "
+            "first. One that is not fixed goes in your findings again, "
+            "blocking, its problem starting \"Not fixed:\". One that is "
+            "fixed is not repeated; say in your summary which were fixed.\n"
+            + "\n".join(finding_line(f, mark=False) for f in previous)
+            + changed
+            + "\n\nThen review for your focus as below. Mark a new finding "
+            "blocking only if it is a real defect -- a bug, a criterion not "
+            "met, a security hole -- above all in what changed. Something "
+            "the last review could have raised and did not, in what did not "
+            "change, is a note unless it is such a defect: each round that "
+            "raises new problems costs another round.")
+
+
+#: What a design reviewer looks for: the code review's three focuses, asked
+#: of a design before it is built (DB-042).
+DESIGN_REVIEW_FOCUSES = (
+    ("correctness and completeness",
+     "Does the design do all of what the ticket and the requirements ask? "
+     "Are the edge cases, the error paths and the messages a user sees "
+     "named? Is every acceptance criterion specific enough to check, and is "
+     "anything the ticket needs missing from them? Does it fit the code "
+     "that is there (read it), or contradict another ticket?"),
+    ("testability",
+     "Does the test plan give every acceptance criterion a test that would "
+     "fail if the criterion were not met -- run against the real thing, not "
+     "a mock of what is under test -- naming what it runs and what it "
+     "checks? A criterion about what the program does needs a way to run "
+     "it and see."),
+    ("security, errors and scope",
+     "Is untrusted input named, and handled? Secrets kept out of the code "
+     "and the logs? How is each error caught and reported, and is none "
+     "swallowed? Is the scope kept to the ticket, with what it will not do "
+     "in the non-goals? Is anything designed that duplicates what exists, "
+     "or will be hard to change?"),
+)
+
+
+def _reviews_ahead(design_review: bool) -> str:
+    """What the design author is told the reviews will check (DB-042)."""
+    first = ("Before anyone builds this design, a reviewer reads it for the "
+             "points below; after the build, three reviewers read the code "
+             "for the same things. " if design_review else
+             "After the build, three reviewers read the code for the points "
+             "below. ")
+    return ("# What the reviews will check\n" + first
+            + "Settle every one of them in the design now: a problem found "
+            "after the build costs a whole build, test and review.\n"
+            + "\n".join(f"- {title.capitalize()}: {text}"
+                        for title, text in DESIGN_REVIEW_FOCUSES))
+
+
+def design_review_prompt(name: str, requirements: str, ticket: Ticket,
+                         others: List[Ticket],
+                         conventions: str = "") -> str:
+    """Ask for a design that clears its bars to be reviewed before it is
+    built; a review that follows one up is given the blocking findings that
+    sent the design back (DB-042)."""
+    fields = ", ".join(f'"{spec.key}"' for spec in DESIGN_FIELDS)
+    return _join(
+        f"You are reviewing the design document of ticket {ticket.id} of the "
+        f"software project \"{name}\", before anyone builds it. A problem "
+        "found now costs a rewrite of the design; found after the build, it "
+        "costs a build, a test and a code review. The project's code is in "
+        "the current directory; read what helps. Do not create, change or "
+        "delete any file. " + READ_ONLY,
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# The ticket\n" + _ticket_header(ticket),
+        "## Design document\n" + render_design(ticket.design),
+        _notes(ticket),
+        _discussion(ticket),
+        _follow_up(_blocking(ticket.design_findings), "", "design review",
+                   "rewritten"),
+        "# What to look for\n"
+        + "\n".join(f"- {title.capitalize()}: {text}"
+                    for title, text in DESIGN_REVIEW_FOCUSES),
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing after it:\n"
+        '{"summary": "a few sentences on the design", "findings": '
+        '[{"field": "test_plan", "problem": "what is wrong, and what the '
+        'design should say instead", "blocking": true}]}\n'
+        f"\"field\" is the design field the finding is about: one of "
+        f"{fields}. Mark a finding blocking only if building the design as "
+        "it stands would give a wrong or incomplete program, a criterion "
+        "that cannot be checked, a criterion with no test that can fail, or "
+        "a security hole. Wording, style and nice-to-haves are not "
+        "blocking. No findings is a fine answer: \"findings\": [].",
+    )
+
+
 def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
                 limit: int = 15,
                 conventions: str = "") -> str:
     return _join(
         f"You are planning the work on the software project \"{name}\". "
         "Read its requirements, and the code in the current directory if "
-        "there is any. Do not create, change or delete any file.",
+        "there is any. Do not create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
         "# Tickets that already exist (do not repeat these)\n"
@@ -572,7 +774,7 @@ def questions_prompt(name: str, requirements: str, tickets: List[Ticket],
         f"You are about to plan the work on the software project \"{name}\". "
         "Before any ticket is written, read its requirements, and the code "
         "in the current directory if there is any, and find what they leave "
-        "open. Do not create, change or delete any file.",
+        "open. Do not create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
         "# Tickets that already exist\n" + _others(tickets),
@@ -624,7 +826,7 @@ def launch_prompt(name: str, requirements: str) -> str:
         "it out. Its code is in the current directory. Work out how a person "
         "starts it as it stands: read the README, the build files, the entry "
         "points and the tests. Do not create, change or delete any file, and "
-        "do not start anything that keeps running.",
+        "do not start anything that keeps running. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         "# What to answer\nThe one shell command that starts the project, "
         "run from the current directory, as the owner would type it. A "
@@ -776,7 +978,7 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         f"{RESULT_MARK} DONE\n"
         "or, if you cannot finish without a decision or information from "
         "the project owner:\n"
-        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+        f"{RESULT_MARK} BLOCKED: {BLOCKED_HINT}",
     )
 
 
@@ -815,7 +1017,7 @@ def outline_prompt(name: str, requirements: str, ticket: Ticket,
         "whole book: each chapter will be written by a writer of its own, "
         "side by side with the others, from your plan alone, so it must say "
         "exactly what each chapter covers. Read the code first, then any "
-        "chapters there are. Do not create, change or delete any file.",
+        "chapters there are. Do not create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
         "# How the manual is laid out and written\n" + MANUAL_RULES,
@@ -929,7 +1131,7 @@ def chapter_prompt(name: str, requirements: str, ticket: Ticket,
         f"{RESULT_MARK} DONE\n"
         "or, if you cannot write it without a decision from the project "
         "owner:\n"
-        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+        f"{RESULT_MARK} BLOCKED: {BLOCKED_HINT}",
     )
 
 
@@ -976,7 +1178,7 @@ def edit_prompt(name: str, requirements: str, ticket: Ticket,
         f"{RESULT_MARK} DONE\n"
         "or, if you cannot finish without a decision from the project "
         "owner:\n"
-        f"{RESULT_MARK} BLOCKED: <what you need, as a question>",
+        f"{RESULT_MARK} BLOCKED: {BLOCKED_HINT}",
     )
 
 
@@ -1045,7 +1247,7 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         "your final message with one line of its own, exactly:\n"
         f"{RESULT_MARK} PASS\n"
         "or\n"
-        f"{RESULT_MARK} FAIL: <what is wrong, specifically enough to fix>",
+        f"{RESULT_MARK} FAIL: {FAIL_HINT}",
     )
 
 
@@ -1055,7 +1257,7 @@ def motif_prompt(name: str, requirements: str, current: str,
         f"You are the designer of the manual for the software project "
         f"\"{name}\": a printed book and an eBook. Read its requirements, "
         "and the code in the current directory if there is any. Do not "
-        "create, change or delete any file.",
+        "create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         "# What a motif is\n"
         "A motif is the book's look, taken from a world the program belongs "
@@ -1125,24 +1327,85 @@ def _take_marked(text: str, marker: "re.Pattern[str]"
         command = value
     return "\n".join(kept), command
 
-def parse_result(text: str) -> Tuple[Optional[str], str, str]:
+def _verdict_word(word: str) -> str:
+    """The verdict a word gives: PASSED is PASS and FAILED is FAIL."""
+    word = word.upper()
+    for base in ("PASS", "FAIL"):
+        if word.startswith(base):
+            return base
+    return word
+
+
+def parse_result(text: str, anywhere: bool = True
+                 ) -> Tuple[Optional[str], str, str]:
     """The verdict on the last ``YARDARM-RESULT:`` line of ``text``.
 
     Returns (verdict, detail, summary): the verdict upper-cased, or None
     when there is no such line; what follows it on that line and any lines
-    after; and everything before it, as the agent's summary.
+    after; and everything before it, as the agent's summary.  The marker
+    may stand anywhere on its line, or with ``anywhere`` False only at its
+    start.  The prompt's own example lines, echoed back, are never taken:
+    only what comes after the last of them counts.
     """
+    pattern = _RESULT if anywhere else _RESULT_LINE
     lines = text.rstrip().split("\n")
-    for index in range(len(lines) - 1, -1, -1):
-        match = _RESULT.match(lines[index])
-        if match:
-            verdict = match.group(1).upper()
-            detail = " ".join([match.group(2).strip().strip("*`")]
-                              + [line.strip() for line in lines[index + 1:]
+    start = 0
+    found: Optional[Tuple[int, "re.Match[str]"]] = None
+    for index, line in enumerate(lines):
+        match = pattern.search(line)
+        if match is None:
+            continue
+        if match.group(2).strip().strip("*`").strip() in _HINTS:
+            start, found = index + 1, None
+            continue
+        found = (index, match)
+    if found is None:
+        return None, "", "\n".join(lines[start:]).strip()
+    index, match = found
+    verdict = _verdict_word(match.group(1))
+    first = match.group(2).strip().strip("*`").lstrip("-\u2013\u2014: ")
+    detail = " ".join([first] + [line.strip() for line in lines[index + 1:]
                                  if line.strip()]).strip()
-            summary = "\n".join(lines[:index]).strip()
-            return verdict, detail, summary
-    return None, "", text.strip()
+    summary = "\n".join(lines[start:index]).strip()
+    return verdict, detail, summary
+
+
+#: The most of what a run said earlier that stands as its summary when its
+#: verdict was found there.
+EARLIER_CHARS = 4000
+_FAILED = re.compile(r"\bFAIL")
+
+
+def read_verdict(final: str, said: str = ""
+                 ) -> Tuple[Optional[str], str, str, bool]:
+    """A run's verdict: (verdict, detail, summary, from earlier).
+
+    The final message is read first.  An agent sometimes gives its verdict
+    and then goes on -- one more command, a closing word -- so that its
+    final message has none (DB-043); then the last verdict on a line of its
+    own in ``said``, the rest of what it said in the run, is taken, and
+    ``from earlier`` is True.  An earlier PASS is not taken over a final
+    message that speaks of a FAIL.
+    """
+    verdict, detail, summary = parse_result(final)
+    if verdict is not None or not said.strip():
+        return verdict, detail, summary, False
+    found, found_detail, before = parse_result(said, anywhere=False)
+    if found is None or (found == "PASS" and _FAILED.search(final)):
+        return None, "", summary, False
+    if len(before) > EARLIER_CHARS:
+        before = "..." + before[-EARLIER_CHARS:]
+    return found, found_detail, before, True
+
+
+def no_verdict(final: str) -> str:
+    """How a final message with no verdict ended, for the reason a run
+    failed: what the project owner needs to see why."""
+    text = " ".join(final.split())
+    if not text:
+        return "its final message was empty"
+    end = text if len(text) <= 240 else "..." + text[-240:]
+    return f"its final message ended: \u201c{end}\u201d"
 
 
 def parse_review(text: str) -> Optional[Tuple[List[Dict[str, Any]], str]]:
@@ -1168,7 +1431,8 @@ def parse_review(text: str) -> Optional[Tuple[List[Dict[str, Any]], str]]:
         blocking = item.get("blocking")
         if isinstance(blocking, str):
             blocking = blocking.strip().lower() in ("true", "yes", "blocking")
-        findings.append({"file": str(item.get("file") or "").strip(),
+        findings.append({"file": str(item.get("file") or item.get("field")
+                                     or "").strip(),
                          "line": line, "problem": problem,
                          "blocking": bool(blocking)})
     return findings, str(data.get("summary") or "").strip()
