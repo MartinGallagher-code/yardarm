@@ -859,7 +859,8 @@ def draw(app, view=None, keys=()):
 def test_the_screen_with_no_projects(app):
     text = draw(app)
     lines = text.split("\n")
-    assert "Project" in lines[0] and "Ticket" in lines[0]
+    assert "Project" in lines[0] and "View" in lines[0]
+    assert "Ticket" not in lines[0]           # on the board only (DB-040)
     assert "Projects (0)" in text
     assert "1Help" in lines[-1] and "10Quit" in lines[-1]
     assert "Agents 0/2" in lines[-2]
@@ -1408,7 +1409,8 @@ def test_archiving_hides_a_project_and_H_shows_it_again(app, monkeypatch):
     assert app.show_archived
     assert projects.projects(app) == [keep, hide]
     assert "Archived projects shown (1)" in app.message
-    entry = [i for i in app._menu_items(3) if i.get("name") ==
+    view_menu = [m["name"] for m in app.menus()].index("view")
+    entry = [i for i in app._menu_items(view_menu) if i.get("name") ==
              "show_archived"]
     assert entry and entry[0]["checked"]
     projects.select(app, hide)
