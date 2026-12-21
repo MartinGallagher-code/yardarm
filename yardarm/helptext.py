@@ -151,7 +151,8 @@ SECTIONS = (
         ("Review", "Passed testing; waiting for you."),
         ("Blocked", "The agent needs you: read the latest comment. Or it "
                     "waits for the tickets it depends on, and goes back by "
-                    "itself once they are Done."),
+                    "itself once they are Done. A ticket that keeps failing "
+                    "its tests first goes back to be fixed (fix_rounds)."),
         ("Done", "Finished. Only you put tickets here, or the project "
                  "itself with auto-approve on. Its branch is merged now -- "
                  "or, if other work was merged since it was tested, it is "

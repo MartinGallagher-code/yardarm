@@ -2300,3 +2300,115 @@ def test_reviewers_get_the_tickets_diff(ws, engine, script, settings):
     assert "due.py" in call["prompt"]
     review_run = [r for r in ticket.runs if r["stage"] == "review"][-1]
     assert review_run["outcome"] == "approved"
+
+
+# -- fix rounds after failing testing (DB-033) ---------------------------------
+class _Task:
+    stage = model.STAGE_TEST
+    agent = "stub"
+
+
+def _fail_tests(engine, project, ticket, times, detail="the date is wrong"):
+    """Fail the ticket's tests ``times`` times, from Testing each time, as
+    a real run does."""
+    for _ in range(times):
+        with engine.ws.lock:
+            project.move(ticket, model.TESTING, model.AUTHOR_SYSTEM)
+            engine._test_failed(project, ticket, _Task(), detail, "")
+
+
+def test_failing_testing_too_often_goes_back_for_a_fix_round(ws, engine,
+                                                             settings):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    _fail_tests(engine, project, ticket, settings.max_attempts)
+    assert ticket.column == model.IN_PROCESS
+    assert ticket.fix_rounds == 1 and ticket.attempts == 0
+    assert ticket.history[-1]["why"] == \
+        "fix round 1 of 2 after failed testing 3 times"
+    fix = ticket.comments[-1]["text"]
+    assert fix.startswith("Fix round 1 of 2: the tests failed 3 times.")
+    assert "Tests failed: the date is wrong" in fix
+    assert "not by weakening the tests" in fix
+    # A second round, then it stays in Blocked with the failures recorded.
+    _fail_tests(engine, project, ticket, settings.max_attempts, "still wrong")
+    assert ticket.fix_rounds == 2 and ticket.column == model.IN_PROCESS
+    _fail_tests(engine, project, ticket, settings.max_attempts, "wrong again")
+    assert ticket.column == model.BLOCKED
+    assert ticket.history[-1]["why"] == \
+        "failed testing 3 times after 2 rounds of fixing"
+    assert ticket.comments[-1]["text"].startswith(
+        "Still failing after 2 rounds of fixing")
+    assert "wrong again" in ticket.comments[-1]["text"]
+    # And it is not brought back again: no endless loop.
+    with ws.lock:
+        engine._retry_failed_tests(project)
+    assert ticket.column == model.BLOCKED
+    # Kept on disk.
+    assert model.Ticket.from_dict(ticket.to_dict()).fix_rounds == 2
+
+
+def test_tickets_left_in_blocked_for_failed_tests_come_back(ws, engine,
+                                                            settings):
+    project = make(ws)
+    old = project.new_ticket("Blocked by failing tests before 0.16")
+    old.comments.append({"time": 1, "author": model.AUTHOR_AGENT,
+                         "stage": model.STAGE_TEST,
+                         "text": "Tests failed: 2 of 9 fail"})
+    others = {name: project.new_ticket(name) for name in
+              ("asked for help", "waiting", "held", "by a person")}
+    with ws.lock:
+        project.move(old, model.BLOCKED, model.AUTHOR_SYSTEM,
+                     "failed testing 3 times")
+        project.move(others["asked for help"], model.BLOCKED,
+                     model.AUTHOR_SYSTEM, "the agent needs help")
+        project.move(others["waiting"], model.BLOCKED, model.AUTHOR_SYSTEM,
+                     "failed testing 3 times")
+        others["waiting"].waiting = True
+        project.move(others["held"], model.BLOCKED, model.AUTHOR_SYSTEM,
+                     "failed testing 3 times")
+        others["held"].held = True
+        project.move(others["by a person"], model.BLOCKED,
+                     model.AUTHOR_HUMAN, "failed testing, I'll look")
+        engine._retry_failed_tests(project)
+    assert old.column == model.IN_PROCESS and old.fix_rounds == 1
+    assert "2 of 9 fail" in old.comments[-1]["text"]
+    assert all(t.column == model.BLOCKED for t in others.values())
+
+
+def test_no_fix_rounds_blocks_at_once(ws, engine, settings):
+    settings.fix_rounds = 0
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    _fail_tests(engine, project, ticket, settings.max_attempts)
+    assert ticket.column == model.BLOCKED
+    assert ticket.history[-1]["why"] == "failed testing 3 times"
+    assert not any("round" in c["text"] for c in ticket.comments)
+    with ws.lock:
+        engine._retry_failed_tests(project)
+    assert ticket.column == model.BLOCKED
+
+
+def test_a_person_moving_the_ticket_starts_the_rounds_again(ws, engine,
+                                                            settings):
+    project = make(ws)
+    ticket = project.new_ticket("Add due dates")
+    _fail_tests(engine, project, ticket, settings.max_attempts)
+    assert ticket.fix_rounds == 1
+    engine.move_ticket(project, ticket, model.BACKLOG)
+    assert ticket.fix_rounds == 0
+
+
+def test_the_fix_round_reaches_the_builder(ws, engine, script, settings):
+    settings.max_attempts = 1
+    script.add("test", "Checked.\nYARDARM-RESULT: FAIL: totals off by one")
+    project = make(ws)
+    ticket = project.new_ticket("Add totals")
+    started(engine, project)
+    drive(engine, lambda: ticket.fix_rounds == 1)
+    assert ticket.column == model.IN_PROCESS
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    implement_prompts = [c["prompt"] for c in script.calls()
+                         if c["stage"] == "implement"]
+    assert "Fix round 1 of 2" in implement_prompts[1]
+    assert "totals off by one" in implement_prompts[1]

@@ -753,7 +753,15 @@ The agent reports how a build or test went on a line of its own:
 the project is started on another: `YARDARM-RUN: <command>`. A design
 or a plan comes back as one JSON object. Failed runs are retried with a
 growing back-off (30 s, then 60 s, and so on, up to 10 minutes). After
-`max_attempts` tries the ticket goes to Blocked. If the agent cannot be
+`max_attempts` tries the ticket goes to Blocked -- except a ticket that
+failed testing: that goes back to In Process for a round of fixing, with
+the latest failures in a comment the builder reads first and its attempts
+afresh, up to `fix_rounds` times (2 unless you change it). Only after that
+does it stay in Blocked, with the last failures recorded. A ticket already
+in Blocked for failing its tests, from an older yardarm, is brought back
+the same way; one in Blocked for any other reason (the agent asked for
+help, it waits for another ticket, its token cap, you put it there) stays.
+Moving a ticket yourself starts its rounds again. If the agent cannot be
 started at all, nothing new starts for a minute and the status line says
 why.
 
@@ -796,6 +804,7 @@ max_processes = 300
 max_memory = 50
 nice = 10
 max_attempts = 3
+fix_rounds = 2
 design_attempts = 3
 timeout_minutes = 60
 review = yes
@@ -838,6 +847,9 @@ opener =
   0 turns a check off.
 - `nice`: how much lower than your own programs the agents run, 0 to 19.
 - `max_attempts`: failed builds or tests before a ticket goes to Blocked.
+- `fix_rounds`: how many times a ticket that failed testing `max_attempts`
+  times goes back to be fixed, with the failures in front of the agent,
+  before it stays in Blocked; 0 leaves it in Blocked at once.
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
 - `timeout_minutes`: a longer run is stopped and counts as a failure.
