@@ -56,7 +56,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.16.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.17.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -278,6 +278,42 @@ after `max_attempts` it goes to Blocked rather than round for ever. Nothing
 is approved while the project is paused; tickets already in Review when you
 turn it on go once the project runs. Each such move says "auto-approved" in
 the ticket's history and in the activity log.
+
+## Asking about what is on the screen
+
+`i` (View → Ask about this) opens a chat box: a conversation beside the
+work, about whatever the screen shows. Type a question, press Enter, and
+the answer appears when it comes; the box redraws itself while it waits.
+
+- **The run being watched** (Run output, `o`): one agent run, or one part
+  of a fanned-out run. If Claude Code did it (the `claude` agent, or
+  `local` or `ollama-cloud`), the first question forks that run's own
+  session (`--resume <its session> --fork-session`), in the folder the run
+  works in: the answer comes from a copy that has read, done and said
+  everything the run has so far, and later questions continue the copy.
+  The run itself is not touched and does not know. With another agent, or
+  once the run's worktree is gone, its agent is asked with the run's task
+  and the end of its output written into the question.
+- **A ticket** (its screen, or its activity log): its description,
+  design, notes, comments, history, runs and the latest run's output.
+- **A project** (its board, files or log): its requirements, its board and
+  its recent activity.
+- **yardarm** (the projects screen): every project's board, the runs
+  going and the recent events.
+
+The answer comes from the run's agent, or the project's (yardarm's default
+agent on the projects screen), with the read-only arguments: it can read
+the project's files but changes nothing, and it does not take up the work.
+Enter while an answer is still coming says so; ^X stops it; Esc closes the
+box, and an answer still coming is kept, so `i` opens it again with the
+answer in. Up/Down and PgUp/PgDn scroll the conversation; Left/Right,
+Home/End (^A, ^E) and ^U edit the line being typed.
+
+Each conversation is kept beside what it is about -- the run's
+`NN-stage.chat.jsonl` in `runs/<ticket>/`, `runs/<ticket>/ticket.chat.jsonl`,
+the project's `chat.jsonl`, and `.chat.jsonl` in the projects folder for
+yardarm -- with each answer's run beside it, and its tokens are counted on
+the project.
 
 ## Running the project
 

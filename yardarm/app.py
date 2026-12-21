@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, agy, config, dialogs, files, gemini,
+from . import (__version__, agy, chat, config, dialogs, files, gemini,
                helptext, launch, localmodel, manual, model, ollamacloud,
                oldnames, runcheck, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
@@ -161,6 +161,8 @@ MENUS: List[dict] = [
         {"label": "~A~rchived projects too", "name": "show_archived",
          "key": "H"},
         {"label": "~C~olours...", "name": "colours"},
+        {"sep": True},
+        {"label": "As~k~ about this...", "name": "ask", "key": "i"},
     ]},
     {"label": "~M~anual", "name": "manual", "items": [
         {"label": "~S~tart a manual...", "name": "manual_start"},
@@ -220,6 +222,7 @@ LETTERS: Dict[str, str] = {
     "D": "redesign", "o": "output", "v": "events_only", "?": "help",
     "b": "board", "W": "open_file", "x": "run", "!": "shell", "F": "files",
     "K": "stop_all", "h": "hold", "X": "cancel", "C": "conventions",
+    "i": "ask",
 }
 
 
@@ -287,6 +290,9 @@ class App:
         #: A key read while draining scroll keys that was not one of them,
         #: handled next as if it had just been typed.
         self._pending: Optional[int | str] = None
+        #: The side conversations opened since yardarm started, by where
+        #: each is kept, so an answer still coming is not lost (DB-041).
+        self.chats: Dict[str, chat.Conversation] = {}
         #: The Ollama cloud setup's check, going on a thread of its own.
         self.cloud_setup: Optional[threading.Thread] = None
 
@@ -542,7 +548,7 @@ class App:
         return {
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
-            "ollama_cloud": self.a_ollama_cloud,
+            "ollama_cloud": self.a_ollama_cloud, "ask": self.a_ask,
             "gemini": self.a_gemini,
             "agy": self.a_agy,
             "local_model": self.a_local_model,
@@ -971,6 +977,81 @@ class App:
             self.settings.__dict__.update(fresh.__dict__)
             self.settings.root = root
         return root_changed
+
+    def chat_target(self) -> chat.Target:
+        """What a side conversation opened now is about: the run being
+        watched, the ticket, the project, or yardarm on the projects
+        screen."""
+        view = self.view
+        project = self.project()
+        if isinstance(view, RunLogView):
+            return chat.run_target(view.project, view.ticket_id, view.path,
+                                   view.title)
+        if project is None or isinstance(view, ProjectsView):
+            return chat.app_target(self.ws.root)
+        ticket = self.ticket() if isinstance(view, (TicketView, LogView)) \
+            else None
+        if isinstance(view, LogView) and not view.pane.ticket:
+            ticket = None
+        if ticket is not None:
+            return chat.ticket_target(project, ticket.id)
+        return chat.project_target(project)
+
+    def a_ask(self) -> None:
+        """A side conversation about what is on the screen (DB-041)."""
+        target = self.chat_target()
+        conversation = self.chats.get(target.path)
+        if conversation is None:
+            conversation = self._conversation(target)
+            self.chats[target.path] = conversation
+        dot = theme.glyph("dot")
+        intro = {
+            chat.KIND_RUN: (
+                "Ask this run anything: what it is doing, why, what it found."
+                + (" The answer comes from a copy of the run's own Claude "
+                   "Code session, which knows all it has done so far; the "
+                   "run itself carries on untouched."
+                   if conversation.profile.output == "claude-stream-json"
+                   else " The answer comes from its agent, shown the run's "
+                        "task and output; the run carries on untouched.")),
+            chat.KIND_TICKET: "Ask about this ticket: its design, its "
+                              "runs, why it is where it is.",
+            chat.KIND_PROJECT: "Ask about this project: its board, its "
+                               "requirements, what its agents are doing.",
+            chat.KIND_APP: "Ask about yardarm and every project in it: what "
+                           "is running, what is stuck, what needs you.",
+        }[target.kind] + (" The agent can read the files but changes "
+                          "nothing. Type a question and press Enter.")
+        dialogs.chat(self.stdscr, f"Ask {dot} {target.title}", conversation,
+                     intro)
+        if conversation.busy:
+            self.say("The answer is still coming; i opens the conversation "
+                     "again.")
+
+    def _conversation(self, target: chat.Target) -> chat.Conversation:
+        project = target.project
+        root = self.ws.root
+        if target.kind == chat.KIND_APP or project is None:
+            return chat.Conversation(
+                target, self.settings, root, self.settings.profile(None),
+                root, about=lambda: self._about(target))
+        name = target.run.get("agent") if target.run else ""
+        profile = self.settings.profiles.get(name or "") \
+            or self.settings.profile(project.agent)
+        cwd = project.workspace_dir
+        if target.ticket_id and \
+                os.path.isdir(project.worktree_dir(target.ticket_id)):
+            cwd = project.worktree_dir(target.ticket_id)
+        if not os.path.isdir(cwd):
+            cwd = project.path
+        return chat.Conversation(target, self.settings, root, profile, cwd,
+                                 about=lambda: self._about(target))
+
+    def _about(self, target: chat.Target) -> str:
+        """What the screen shows about ``target``, read under the lock."""
+        with self.ws.lock:
+            live = {(t.project.slug, t.ticket_id) for t in self.engine.live()}
+            return chat.context(target, self.ws, live)
 
     def a_ollama_cloud(self) -> None:
         """Set up the agent 'ollama-cloud': Claude Code on Ollama's cloud."""

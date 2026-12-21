@@ -37,6 +37,10 @@ SECTIONS = (
         ("≡ > Google Gemini", "Add the agent 'gemini': Google's Gemini CLI "
                               "on a Gemini model, with your Gemini API "
                               "key."),
+        ("i", "Ask about what is on the screen, in a chat box: the run "
+              "being watched (a copy of its own session answers), the "
+              "ticket, the project, or every project from the projects "
+              "screen. The agent reads but changes nothing."),
         ("F1  ?", "This help."),
         ("F10  Ctrl-C", "Quit, once you say yes. Running work stops and is "
                         "picked up again next time."),
