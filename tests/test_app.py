@@ -783,13 +783,42 @@ def test_the_menu_bar(app, monkeypatch):
     assert scripted.seen[0][2] == app_module.menu_layout()[3][0]
 
 
+def test_the_ticket_menu_is_on_the_bar_only_on_the_board(app, monkeypatch):
+    project = project_with_board(app)
+    ticket = project.new_ticket("T")
+    names = [m["name"] for m in app.menus()]
+    assert names == [m["name"] for m in MENUS]          # on the board
+    others = [ProjectsView(), LogView(project), TicketView(project,
+                                                           ticket.id)]
+    for view in others:
+        app.views.append(view)
+        assert "ticket" not in [m["name"] for m in app.menus()], view.name
+        # Alt+T opens nothing, and the bar is laid out without it.
+        scripted = ScriptedDialogs(monkeypatch, dropdown=[None])
+        app.stdscr.keys = [ord("t")]
+        monkeypatch.setattr(app, "draw", lambda: None)
+        app.handle_key(27)
+        assert scripted.seen == []
+        spans = app_module.menu_layout(app.menus())
+        view_at = [m["name"] for m in app.menus()].index("view")
+        assert spans[view_at][0] == app_module.menu_layout()[2][0]
+        # Esc on its own opens the Project menu (or ≡ on the projects
+        # list), never a ticket's.
+        scripted = ScriptedDialogs(monkeypatch, dropdown=[None])
+        app.stdscr.keys = []
+        app.handle_key(27)
+        first = scripted.seen[0][1]
+        assert not any(item.get("name") == "comment" for item in first)
+        app.views.pop()
+
+
 def test_the_ticket_menu_answers_the_arrows_with_no_ticket(app, monkeypatch):
-    """From the projects list no ticket is chosen, so only New ticket can be
-    used; the arrows still walk the whole Ticket menu."""
+    """On a board with no ticket chosen, only New ticket can be used; the
+    arrows still walk the whole Ticket menu."""
     project_with_board(app)
-    app.views.pop()                         # back to the projects list
     assert app.ticket() is None
-    items = app._menu_items(2)
+    at = [m["name"] for m in app.menus()].index("ticket")
+    items = app._menu_items(at)
     assert [i["name"] for i in items if "name" in i
             and not i.get("disabled")] == ["new_ticket"]
     drawn: list = []
@@ -830,7 +859,8 @@ def draw(app, view=None, keys=()):
 def test_the_screen_with_no_projects(app):
     text = draw(app)
     lines = text.split("\n")
-    assert "Project" in lines[0] and "Ticket" in lines[0]
+    assert "Project" in lines[0] and "View" in lines[0]
+    assert "Ticket" not in lines[0]           # on the board only (DB-040)
     assert "Projects (0)" in text
     assert "1Help" in lines[-1] and "10Quit" in lines[-1]
     assert "Agents 0/2" in lines[-2]
@@ -1379,7 +1409,8 @@ def test_archiving_hides_a_project_and_H_shows_it_again(app, monkeypatch):
     assert app.show_archived
     assert projects.projects(app) == [keep, hide]
     assert "Archived projects shown (1)" in app.message
-    entry = [i for i in app._menu_items(3) if i.get("name") ==
+    view_menu = [m["name"] for m in app.menus()].index("view")
+    entry = [i for i in app._menu_items(view_menu) if i.get("name") ==
              "show_archived"]
     assert entry and entry[0]["checked"]
     projects.select(app, hide)
