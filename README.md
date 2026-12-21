@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.12.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.13.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -95,6 +95,8 @@ yardarm
   `claude`, or one you define.
 - `--ollama-cloud [MODEL]` sets up the agent `ollama-cloud`, makes it the
   default, and exits (see [Ollama's cloud models](#ollamas-cloud-models)).
+- `--gemini [MODEL]` sets up the agent `gemini`, makes it the default, and
+  exits (see [Google's Gemini models](#googles-gemini-models)).
 - `-V` prints the version.
 
 Only one yardarm runs on a given root at a time.
@@ -589,6 +591,47 @@ back on your own Claude sign-in. To use another model, set up again, or
 change `--model` and the four `…_MODEL=` names in the section's
 `command`.
 
+### Google's Gemini models
+
+≡ → Google Gemini (or `yardarm --gemini [MODEL]`) adds the agent `gemini`:
+Google's own [Gemini CLI](https://github.com/google-gemini/gemini-cli)
+working with a Gemini model, paid for by your Gemini API key. Install the
+Gemini CLI first (`npm install -g @google/gemini-cli`), and make a key at
+<https://aistudio.google.com/apikey>.
+
+1. It asks for the key: the one already saved, the clipboard's, or typed
+   into a field that shows dots. The command line takes `$GEMINI_API_KEY`,
+   then the saved key, then asks.
+2. It lists the Gemini models that key can use for writing code (not the
+   speech, picture or embedding ones), the newest released Pro model
+   first. A refused key stops it here. The command line, given no model,
+   takes that first one.
+3. It asks the model for a reply with that key. An unknown model stops it
+   with nothing changed.
+4. It keeps the key in `~/.config/yardarm/gemini-key`, which only you can
+   read, writes `~/.config/yardarm/gemini-cli-settings.json` (below),
+   writes `[agent:gemini]` into the settings (another setup replaces it),
+   and, if you say so, sets `[agent] use = gemini`. The running yardarm
+   reads the settings again.
+
+Reading runs (design, review) use the Gemini CLI's read-only
+`--approval-mode plan`; building and testing runs use `--approval-mode
+yolo`, which lets it edit files and run commands without asking, as the
+other agents' writing runs do. Each run gets the key in its environment as
+`GEMINI_API_KEY`, never on a command line, in the settings or in a log,
+and does not start without it.
+
+**Only the key pays.** If you have signed the Gemini CLI in to a Google
+account (or Vertex AI), it uses that sign-in rather than
+`GEMINI_API_KEY`. So each run points the Gemini CLI at
+`gemini-cli-settings.json` (through `GEMINI_CLI_SYSTEM_SETTINGS_PATH`),
+which it reads above your own settings and which says to sign in with the
+key. Your other Gemini CLI settings still apply. The Gemini CLI ignores
+that file, with a warning in the run's log, if anyone but you can change
+it or a folder above it. The agent's output is read as plain text, so
+yardarm does not count a Gemini run's tokens. To use another model, set up
+again, or change `--model` in the section's `command`.
+
 ### An agent for each stage
 
 A project works with one agent unless you say otherwise, but the agent that
@@ -634,8 +677,9 @@ yardarm (≡ → Settings file). It is never rewritten as a whole after
 that, so a file made by an older yardarm has no line for a setting added
 since: such a setting has its default (below) until you add the line
 yourself. Only a few choices write single lines or a section back,
-keeping the rest: the colour scheme (View → Colours) and the Ollama cloud
-setup's `[agent:ollama-cloud]` and `use`.
+keeping the rest: the colour scheme (View → Colours), the Ollama cloud
+setup's `[agent:ollama-cloud]` and `use`, and the Gemini setup's
+`[agent:gemini]` and `use`.
 
 yardarm was called dropbuild. The first time it starts it moves
 dropbuild's settings (`~/.config/dropbuild`) and projects

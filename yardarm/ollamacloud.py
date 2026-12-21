@@ -62,12 +62,17 @@ def saved_key() -> str:
 
 def save_key(key: str) -> None:
     """Keep ``key`` in :func:`key_path`, readable by its owner only."""
-    path = key_path()
+    write_private(key_path(), key + "\n")
+
+
+def write_private(path: str, text: str) -> None:
+    """Write ``text`` to ``path`` all at once, readable and changeable by
+    its owner only."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fresh = path + ".new"
     fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(key + "\n")
+        handle.write(text)
     os.chmod(fresh, 0o600)
     os.replace(fresh, path)
 

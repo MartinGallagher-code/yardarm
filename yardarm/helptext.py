@@ -28,6 +28,9 @@ SECTIONS = (
         ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
                              "on a model in Ollama's cloud, with your "
                              "Ollama API key."),
+        ("≡ > Google Gemini", "Add the agent 'gemini': Google's Gemini CLI "
+                              "on a Gemini model, with your Gemini API "
+                              "key."),
         ("F1  ?", "This help."),
         ("F10  Ctrl-C", "Quit, once you say yes. Running work stops and is "
                         "picked up again next time."),
