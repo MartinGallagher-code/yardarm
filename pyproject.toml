@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yardarm"
-version = "0.13.0"
+version = "0.14.0"
 description = "A Turbo Vision style terminal board that runs coding agents (codex, or Claude Code) in the background on your projects' tickets: requirements in, design documents, builds and tests out, every project on a kanban board."
 readme = "README.md"
 requires-python = ">=3.9"

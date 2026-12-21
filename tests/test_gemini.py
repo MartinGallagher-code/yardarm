@@ -221,7 +221,7 @@ def test_a_run_gets_the_key_and_the_settings_and_none_without_a_key(
 
     def run():
         return agent.AgentRun(
-            profile.argv(True, {}), "the task", str(tmp_path / "work"),
+            profile.argv(True, {}), str(tmp_path / "work"), "the task",
             str(tmp_path / "run.log"), on_line=lambda line: None,
             output=profile.output, key_file=profile.key_file,
             key_env=profile.key_env).run()

@@ -62,8 +62,9 @@ MAX_FAN_OUT = 8
 #: The stages that can have an agent of their own (``use_<stage>``).
 STAGE_AGENT_KEYS = ("design", "implement", "test", "review")
 
-#: How an agent's output is read: plain text, or Claude Code's JSON events.
-OUTPUT_KINDS = ("text", "claude-stream-json")
+#: How an agent's output is read: plain text, Claude Code's JSON events, or
+#: the Antigravity CLI's (which also takes its task as a JSON message).
+OUTPUT_KINDS = ("text", "claude-stream-json", "agy-stream-json")
 
 DEFAULT_CONFIG = """\
 ; yardarm configuration.
