@@ -53,7 +53,7 @@ pure-Python curses techniques and has no dependencies beyond the standard
 library.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.14.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.15.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -99,6 +99,9 @@ yardarm
   exits (see [Google's Gemini models](#googles-gemini-models)).
 - `--agy [MODEL]` sets up the agent `agy`, makes it the default, and exits
   (see [Google's Antigravity CLI](#googles-antigravity-cli-agy)).
+- `--local-model [MODEL]` sets up the agent `local` on a model this
+  machine's Ollama has pulled, makes it the default, and exits (see
+  [A local model](#a-local-model)).
 - `-V` prints the version.
 
 Only one yardarm runs on a given root at a time.
@@ -671,6 +674,48 @@ between are shown by the first readable text in each, and every event is
 in the run's log file. To use another model, set up again, or change
 `--model` in the section's `command`.
 
+### A local model
+
+≡ → Local model (or `yardarm --local-model [MODEL]`) adds the agent
+`local`: Claude Code, working with a model that
+[Ollama](https://ollama.com) runs on this machine. Nothing leaves the
+machine and nothing is paid for, but it is slow on a small one: on a
+16 GB MacBook Air each step took 3 to 5 minutes, because Claude Code's
+prompts run to 22,000-30,000 tokens. A machine with more memory and a
+faster GPU does much better; Ollama's cloud models (above) suit a small
+laptop.
+
+1. Ollama must be installed and running (its app, or `ollama serve`).
+   yardarm does not install or start it: if nothing answers at
+   `$OLLAMA_HOST` (by default `http://localhost:11434`), it says how.
+2. It lists the models Ollama has pulled, largest first, with their
+   sizes, and marks the one it recommends: the largest that can call
+   tools and leaves room (its size plus about 6 GB within three-quarters
+   of the memory). A model that cannot call tools is marked and refused,
+   since Claude Code works by calling them; one too big for the machine
+   is marked. Pull a model first with `ollama pull`, for example
+   `ollama pull qwen3:8b`.
+3. It says what to expect on this machine, and asks whether `local`
+   should be the agent every project uses.
+4. It makes `yardarm-<model>`, a copy of the model with a 65,536-token
+   context: Ollama otherwise gives a model far less room than Claude
+   Code's prompts need.
+5. It asks that copy for a reply, through the Anthropic-compatible API
+   Claude Code uses. The first reply loads the model, which can take
+   minutes. Nothing is written unless the reply comes.
+6. It writes `[agent:local]` into the settings (another setup replaces
+   it) and, if you said so, sets `[agent] use = local`. The running
+   yardarm reads the settings again.
+
+Long steps are not cut short by yardarm: the agent tells Claude Code to
+wait up to an hour for each reply (`API_TIMEOUT_MS`), and a run has the
+settings' `timeout_minutes`. Ollama gives up on a model that has not
+loaded within its own `OLLAMA_LOAD_TIMEOUT`, 5 minutes by default; if a
+step fails with "timed out waiting for llama runner", start Ollama with
+it raised (on a Mac, `launchctl setenv OLLAMA_LOAD_TIMEOUT 30m`, then quit
+and reopen Ollama). `OLLAMA_KEEP_ALIVE=30m` keeps the model loaded
+between steps. Lower `max_parallel` too: every run shares the one model.
+
 ### An agent for each stage
 
 A project works with one agent unless you say otherwise, but the agent that
@@ -717,8 +762,8 @@ that, so a file made by an older yardarm has no line for a setting added
 since: such a setting has its default (below) until you add the line
 yourself. Only a few choices write single lines or a section back,
 keeping the rest: the colour scheme (View → Colours), and the agent
-setups' sections (`[agent:ollama-cloud]`, `[agent:gemini]`, `[agent:agy]`)
-and `use`.
+setups' sections (`[agent:ollama-cloud]`, `[agent:gemini]`, `[agent:agy]`,
+`[agent:local]`) and `use`.
 
 yardarm was called dropbuild. The first time it starts it moves
 dropbuild's settings (`~/.config/dropbuild`) and projects

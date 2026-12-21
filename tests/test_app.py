@@ -1591,3 +1591,81 @@ def test_ollama_cloud_typed_key_is_hidden_and_failures_change_nothing(
     monkeypatch.setattr(ollamacloud, "clipboard", lambda: "")
     ScriptedDialogs(monkeypatch, menu=[0, 0])
     app.act("ollama_cloud")
+
+
+# -- the local model agent (DB-039) -------------------------------------------
+def test_local_model_lists_marks_and_sets_up(app, monkeypatch):
+    from yardarm import config, localmodel
+    from yardarm.localmodel import Model
+    project_with_board(app)
+    gib = 1024 ** 3
+    found = [Model("big:70b", 40 * gib, ["tools"]),
+             Model("qwen3:8b", 5 * gib, ["tools"]),
+             Model("plain:3b", 2 * gib, ["completion"])]
+    monkeypatch.setattr(localmodel, "check_running", lambda: "0.40.25")
+    monkeypatch.setattr(localmodel, "models", lambda: found)
+    monkeypatch.setattr(localmodel, "memory", lambda: 16 * gib)
+    got = []
+
+    def fake_setup(name, make_default):
+        got.append((name, make_default))
+        copy = localmodel.copy_name(name)
+        config.write_section("agent:local", localmodel.profile_lines(
+            copy, "http://localhost:11434"))
+        config.save_value("agent", "use", "local")
+        return localmodel.Outcome(name, copy, "ready", True)
+
+    monkeypatch.setattr(localmodel, "setup", fake_setup)
+    script = ScriptedDialogs(monkeypatch, menu=[1], confirm=[True])
+    app.act("local_model")
+    app.cloud_setup.join(10)
+    assert got == [("qwen3:8b", True)]
+    _, title, options, text = script.seen[0]
+    assert options == ["big:70b  (40 GB, too big for this machine)",
+                       "qwen3:8b  (5.0 GB, recommended)",
+                       "plain:3b  (2.0 GB, no tool calling)"]
+    assert "16 GB of memory" in text
+    assert "3 to 5 minutes" in script.seen[1][2]
+    assert app.settings.agent == "local"
+    assert "Local model ready: yardarm-qwen3-8b" in app.message
+
+
+def test_local_model_refusals(app, monkeypatch):
+    from yardarm import localmodel
+    from yardarm.localmodel import LocalError, Model
+
+    def not_running():
+        raise LocalError("Ollama is not running at http://localhost:11434.")
+
+    monkeypatch.setattr(localmodel, "check_running", not_running)
+    script = ScriptedDialogs(monkeypatch)
+    app.act("local_model")
+    assert script.seen[0][0] == "message"
+    assert "not running" in script.seen[0][2]
+    # Running, but nothing pulled.
+    monkeypatch.setattr(localmodel, "check_running", lambda: "0.40.25")
+    monkeypatch.setattr(localmodel, "models", list)
+    script = ScriptedDialogs(monkeypatch)
+    app.act("local_model")
+    assert "ollama pull" in script.seen[0][2]
+    # A model without tool calling is refused before anything runs.
+    monkeypatch.setattr(localmodel, "models",
+                        lambda: [Model("plain:3b", 1, ["completion"])])
+    monkeypatch.setattr(localmodel, "setup", lambda *a, **k: 1 / 0)
+    script = ScriptedDialogs(monkeypatch, menu=[0])
+    app.act("local_model")
+    assert "cannot call tools" in script.seen[1][2]
+    assert app.cloud_setup is None
+    # The setup's own failure is said, with nothing changed.
+    monkeypatch.setattr(localmodel, "models",
+                        lambda: [Model("qwen3:8b", 1, ["tools"])])
+
+    def failing(name, make_default):
+        raise LocalError("qwen3:8b did not answer.")
+
+    monkeypatch.setattr(localmodel, "setup", failing)
+    ScriptedDialogs(monkeypatch, menu=[0], confirm=[False])
+    app.act("local_model")
+    app.cloud_setup.join(10)
+    assert app.message == ("Local model: qwen3:8b did not answer. "
+                           "Nothing was changed.")

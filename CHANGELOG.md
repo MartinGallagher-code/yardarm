@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.15.0 — 2026-12-21
+
+- The local model setup is back, rebuilt (DB-039). ≡ → Local model, or
+  `yardarm --local-model [MODEL]`, adds the agent `local`: Claude Code on
+  a model this machine's Ollama has pulled. It checks Ollama is running
+  (and says how to install or start it when not), lists the pulled models
+  largest first, marks the one it recommends for the machine's memory and
+  those too big or without tool calling, makes `yardarm-<model>` with a
+  65,536-token context, asks it for a reply, and writes `[agent:local]`,
+  optionally as the default agent. Nothing changes unless the reply
+  comes. Unlike 0.11.0's, which 0.11.2 withdrew, it does not download or
+  start Ollama; it says plainly that a local model is slow on a small
+  machine (3 to 5 minutes a step on a 16 GB MacBook Air); and the agent
+  tells Claude Code to wait up to an hour for each reply, with advice on
+  raising Ollama's own load time limit.
+
 ## 0.14.0 — 2026-12-21
 
 - An agent on Google's Antigravity CLI, `agy` (DB-038), signed in with

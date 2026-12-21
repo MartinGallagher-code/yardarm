@@ -32,8 +32,8 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, agy, config, dialogs, files, gemini,
-               helptext, launch, manual, model, ollamacloud, oldnames,
-               runcheck, textedit, theme)
+               helptext, launch, localmodel, manual, model, ollamacloud,
+               oldnames, runcheck, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -86,6 +86,7 @@ MENUS: List[dict] = [
         {"label": "~O~llama cloud...", "name": "ollama_cloud"},
         {"label": "Google ~G~emini...", "name": "gemini"},
         {"label": "Antigravit~y~ (agy)...", "name": "agy"},
+        {"label": "~L~ocal model...", "name": "local_model"},
     ]},
     {"label": "~P~roject", "name": "project", "items": [
         {"label": "~N~ew project...", "name": "new_project", "key": "F7"},
@@ -505,6 +506,7 @@ class App:
             "ollama_cloud": self.a_ollama_cloud,
             "gemini": self.a_gemini,
             "agy": self.a_agy,
+            "local_model": self.a_local_model,
             "quit": self.a_quit, "back": self.a_back,
             "projects": self.a_projects, "new": self.a_new,
             "new_project": self.a_new_project, "board": self.a_board,
@@ -1144,6 +1146,90 @@ class App:
         self.say(f"Antigravity: asking agy ({shown}) for a reply...")
         self.cloud_setup = threading.Thread(target=work, daemon=True,
                                             name="agy")
+        self.cloud_setup.start()
+
+    def a_local_model(self) -> None:
+        """Set up the agent 'local': Claude Code on a model the local Ollama
+        runs."""
+        if self.cloud_setup is not None and self.cloud_setup.is_alive():
+            self.say("Still checking the model...")
+            return
+        self.say("Local model: asking Ollama for its models...")
+        try:
+            localmodel.check_running()
+            found = localmodel.models()
+        except localmodel.LocalError as exc:
+            dialogs.message(self.stdscr, "Local model", str(exc), error=True)
+            return
+        if not found:
+            dialogs.message(self.stdscr, "Local model",
+                            "Ollama has no models yet. Pull one with, for "
+                            "example, `ollama pull qwen3:8b`, and try again.",
+                            error=True)
+            return
+        total = localmodel.memory()
+        best = localmodel.recommended(found, total)
+
+        def label(m: localmodel.Model) -> str:
+            notes = [localmodel.gib(m.size)] if m.size else []
+            if not m.tools:
+                notes.append("no tool calling")
+            elif m is best:
+                notes.append("recommended")
+            elif not m.fits(total):
+                notes.append("too big for this machine")
+            return f"{m.name}  ({', '.join(notes)})" if notes else m.name
+
+        start = found.index(best) if best is not None else 0
+        picked = dialogs.menu(
+            self.stdscr, "Local model", [label(m) for m in found],
+            start=start,
+            text="Which model? Claude Code works with it as the agent "
+                 "'local', on this machine\n"
+                 + (f"({localmodel.gib(total)} of memory). " if total else "")
+                 + "Ollama must be running whenever it works.")
+        if picked is None:
+            return
+        chosen = found[picked]
+        if not chosen.tools:
+            dialogs.message(self.stdscr, "Local model",
+                            f"{chosen.name} cannot call tools, which Claude "
+                            f"Code needs: choose another model.", error=True)
+            return
+        default = dialogs.confirm(
+            self.stdscr, "Local model",
+            localmodel.advice(chosen, total) + "\n\n"
+            f"Make 'local' ({chosen.name}) the agent every project uses? A "
+            f"project with an agent of its own keeps it. No adds the agent "
+            f"only: choose it with Project > Agent.", default_yes=True)
+        name = chosen.name
+
+        def work() -> None:
+            try:
+                outcome = localmodel.setup(name, make_default=default)
+            except localmodel.LocalError as exc:
+                self.say(f"Local model: {exc} Nothing was changed.")
+                return
+            except Exception as exc:              # never lose the thread
+                self.say(f"Local model setup failed: {exc!r}")
+                return
+            self.reload_settings()
+            with self.ws.lock:
+                projects = list(self.ws.projects.values())
+            for project in projects:
+                project.log("", LOG_EVENT, f"Agent 'local' set up: Claude "
+                            f"Code on Ollama's {outcome.copy}"
+                            + (", the default agent" if outcome.default
+                               else ""))
+            self.say(f"Local model ready: {outcome.copy} answered "
+                     f"{outcome.reply[:30]!r}; "
+                     + ("it is now the default agent." if outcome.default
+                        else "choose it with Project > Agent."))
+
+        self.say(f"Local model: loading {name} and asking it for a reply "
+                 f"(the first load can take minutes)...")
+        self.cloud_setup = threading.Thread(target=work, daemon=True,
+                                            name="local-model")
         self.cloud_setup.start()
 
     def a_quit(self) -> None:
@@ -2429,6 +2515,42 @@ def agy_cli(model: str) -> int:
     return 0
 
 
+def local_model_cli(name: str) -> int:
+    """``yardarm --local-model [MODEL]``: the setup, on the terminal."""
+    config.ensure_config()
+    try:
+        localmodel.check_running()
+        total = localmodel.memory()
+        found = localmodel.models()
+        if not name:
+            best = localmodel.recommended(found, total)
+            if best is None:
+                print("yardarm: Ollama has no model that can call tools; "
+                      "pull one (for example `ollama pull qwen3:8b`) and "
+                      "try again.", file=sys.stderr)
+                return 1
+            name = best.name
+        chosen = next((m for m in found if m.name == name), None)
+        if chosen is not None:
+            print(localmodel.advice(chosen, total))
+        print(f"Loading {name} and asking it for a reply (the first load "
+              f"can take minutes)...")
+        outcome = localmodel.setup(name, make_default=True)
+    except localmodel.LocalError as exc:
+        print(f"yardarm: {exc} Nothing was changed.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped; nothing was changed.", file=sys.stderr)
+        return 130
+    print(f"{outcome.copy} answered: {outcome.reply[:40]!r}")
+    print(f"Agent 'local' is in {config.config_path()} and is now the "
+          f"default agent. Ollama must be running whenever it works. A "
+          f"yardarm already running takes it up with ≡ > Settings file "
+          f"(save it) or a restart.")
+    print(localmodel.OLLAMA_TIPS)
+    return 0
+
+
 def main(argv: List[str] | None = None) -> int:
     import argparse
 
@@ -2464,6 +2586,12 @@ def main(argv: List[str] | None = None) -> int:
                              "CLI signed in with your Google account (agy "
                              "login first; default: agy's own choice of "
                              "model), make it the default agent, and exit")
+    parser.add_argument("--local-model", nargs="?", const="",
+                        metavar="MODEL",
+                        help="set up the agent 'local', Claude Code on a "
+                             "model the local Ollama has pulled (default: "
+                             "the largest that can call tools and fits this "
+                             "machine), make it the default agent, and exit")
     parser.add_argument("-V", "--version", action="version",
                         version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
@@ -2473,6 +2601,8 @@ def main(argv: List[str] | None = None) -> int:
         return gemini_cli(args.gemini)
     if args.agy is not None:
         return agy_cli(args.agy)
+    if args.local_model is not None:
+        return local_model_cli(args.local_model)
 
     # yardarm was called dropbuild: its folders move to yardarm's names.
     notes = oldnames.move_from_dropbuild(root_given=bool(args.root))
