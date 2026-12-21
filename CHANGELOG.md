@@ -15,6 +15,14 @@
   beside what it is about, an answer still coming when the box is closed
   is kept, and the tokens count on the project.
 
+## 0.16.1 — 2026-12-21
+
+- The Ticket menu is on the menu bar only while the board is showing
+  (DB-040), where a ticket is chosen. On the projects list, a log, a
+  ticket's own screen and the rest it is left out, and the menus after it
+  move up; Alt+T opens nothing there, and Esc opens the Project menu (≡
+  on the projects list). The ticket keys still work where they did.
+
 ## 0.16.0 — 2026-12-21
 
 - A ticket that keeps failing its tests goes back to be fixed rather than

@@ -189,7 +189,9 @@ Everything else the system does itself. A person moving a ticket stops any
 run on it, clears a hold and a wait (a ticket that still cannot start
 waits again) and resets its retry counts.
 
-Esc opens the menu bar, and Alt+letter opens a menu directly. In an open
+Esc opens the menu bar, and Alt+letter opens a menu directly. The Ticket
+menu is on the bar only while the board is showing, where a ticket is
+chosen; elsewhere its keys still work where they make sense. In an open
 menu the arrow keys move through every item, the greyed-out ones too: those
 need something that is not there yet (a ticket chosen on the board, say),
 and Enter on one does nothing. A menu longer than the screen scrolls, with
