@@ -1051,9 +1051,11 @@ class TicketView(View):
             self.top = max(0, self.top - max(1, self._body - 1))
         elif key in (curses.KEY_NPAGE, ord(" ")):
             self.top = min(last, self.top + max(1, self._body - 1))
-        elif key == curses.KEY_HOME:
+        elif key in (curses.KEY_HOME, ord("g")):
             self.top = 0
-        elif key == curses.KEY_END:
+        elif key in (curses.KEY_END, ord("G")):
+            # The bottom (DB-034): End, or G on a keyboard without an End
+            # key, such as a Mac laptop's.
             self.top = last
         else:
             return False
@@ -1065,8 +1067,8 @@ class TicketView(View):
                 ("8", "Move"), ("9", "Done"), ("10", "Quit")]
 
     def hint(self, app: "App") -> str:
-        return ("e edit  f design field  a note  c comment  m move  d done  "
-                "D redesign  o output  h hold  X cancel  Bksp back")
+        return ("G bottom  g top  e edit  f field  a note  c comment  m move  "
+                "d done  D redesign  o output  h hold  X cancel  Bksp back")
 
 
 # ---------------------------------------------------------------------------

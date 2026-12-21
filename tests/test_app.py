@@ -1669,3 +1669,76 @@ def test_local_model_refusals(app, monkeypatch):
     app.cloud_setup.join(10)
     assert app.message == ("Local model: qwen3:8b did not answer. "
                            "Nothing was changed.")
+
+
+# -- scrolling a long ticket (DB-034, DB-036) ----------------------------------
+def _long_ticket_view(app, total=100, body=10):
+    project = project_with_board(app)
+    ticket = project.new_ticket("Long")
+    view = TicketView(project, ticket.id)
+    app.views.append(view)
+    view._total, view._body = total, body
+    return view
+
+
+def test_g_and_end_jump_to_the_bottom_and_g_home_to_the_top(app):
+    view = _long_ticket_view(app)
+    app.handle_key(ord("G"))
+    assert view.top == 90
+    app.handle_key(ord("g"))
+    assert view.top == 0
+    app.handle_key(curses.KEY_END)
+    assert view.top == 90
+    app.handle_key(curses.KEY_HOME)
+    assert view.top == 0
+    # A short ticket: nowhere to go, and no harm done.
+    view._total = 5
+    app.handle_key(ord("G"))
+    assert view.top == 0
+    assert "G bottom" in view.hint(app)
+    from yardarm import helptext
+    keys = [k for s in helptext.SECTIONS if s.title == "Ticket"
+            for k, _ in s.entries]
+    assert "G  End" in keys
+
+
+def test_a_flood_of_scroll_keys_is_over_at_once(app, monkeypatch):
+    view = _long_ticket_view(app)
+    drawn = []
+    monkeypatch.setattr(app, "draw", lambda: drawn.append(1))
+    # A trackpad's momentum: far more downs than the ticket has lines, then
+    # one up, then a letter.
+    app.stdscr = StubScreen(keys=[curses.KEY_DOWN] * 1500
+                            + [curses.KEY_UP, ord("x")])
+    app.handle_key(app.next_key())
+    app.drain_scrolling()
+    assert view.top == 89                     # at the bottom, then one up
+    assert app.stdscr.keys == []              # nothing left to work through
+    assert drawn == []                        # and no drawing in between
+    assert app._pending == ord("x")           # the letter is kept, in order
+    assert app.next_key() == ord("x")
+    assert app._pending is None
+
+
+def test_the_loop_draws_once_after_a_flood(app, monkeypatch):
+    view = _long_ticket_view(app)
+    drawn = []
+    monkeypatch.setattr(app, "draw", lambda: drawn.append(view.top))
+    keys = [curses.KEY_NPAGE] * 300
+
+    class Screen(StubScreen):
+        empty = 0
+
+        def get_wch(self):
+            if not self.keys:
+                # The drain's look ahead finds nothing; the loop's next wait
+                # is where the test ends.
+                Screen.empty += 1
+                if Screen.empty > 1:
+                    app.running = False
+            return super().get_wch()
+
+    app.stdscr = Screen(keys=keys)
+    app.run()
+    assert view.top == 90
+    assert drawn == [0, 90]                   # before the flood, then after it

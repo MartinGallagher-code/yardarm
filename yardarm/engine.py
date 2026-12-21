@@ -45,7 +45,10 @@ that says how its checks are run (``YARDARM-CHECK:``) is kept the same way,
 unless the owner has set a check command.
 
 A ticket that fails ``max_attempts`` times goes to Blocked with a comment
-saying why.  Moving a ticket to Done is a person's call, from Review --
+saying why -- except one that failed testing: that goes back to be fixed,
+with the failures in front of the agent, up to ``fix_rounds`` times, and
+stays in Blocked with them recorded only after that (DB-033).  Moving a
+ticket to Done is a person's call, from Review --
 unless the project approves its own tickets (*auto-approve*): then the
 tester's PASS is the approval, and each ticket in Review is landed the way
 a person's Done lands it (:meth:`Engine._auto_approve`).
@@ -110,6 +113,26 @@ def _describe_motif(motif: manual.Motif) -> str:
             f"{motif.ink}, paper {motif.paper}. Ornament: {motif.ornament}. "
             f"Type: headings {motif.heading_font}; body {motif.body_font}; "
             f"code {motif.code_font}.")
+
+
+#: How the move to Blocked after failing testing too often is worded; the
+#: fix rounds look for it (DB-033).
+FAILED_TESTING = "failed testing"
+#: How much of the latest failure a fix round quotes.
+FAILURE_CHARS = 6000
+
+
+def _last_failures(ticket: Ticket) -> str:
+    """The latest failure the ticket's comments record, as a fix round
+    quotes it."""
+    for entry in reversed(ticket.comments):
+        text = str(entry.get("text", ""))
+        if entry.get("stage") in (model.STAGE_TEST, model.STAGE_REVIEW) \
+                or "failed" in text.split("\n", 1)[0].lower():
+            if len(text) > FAILURE_CHARS:
+                text = text[:FAILURE_CHARS] + "\n[...]"
+            return text
+    return "(no failure was recorded; see the ticket's runs)"
 
 
 def backoff(attempts: int) -> float:
@@ -550,6 +573,7 @@ class Engine:
 
     def _schedule(self, project: Project, now: float) -> None:
         self._wait_for_dependencies(project)
+        self._retry_failed_tests(project)
         if project.auto_approve:
             self._auto_approve(project)
         # max_parallel counts agent runs, a fanned-out stage's parts each;
@@ -1432,13 +1456,67 @@ class Engine:
                         + (f"\n\n{summary}" if summary else ""),
                         stage=task.stage)
         if ticket.attempts >= self.settings.max_attempts:
+            if ticket.fix_rounds < self.settings.fix_rounds:
+                self._fix_round(project, ticket, ticket.attempts)
+                return
+            if self.settings.fix_rounds:
+                project.comment(
+                    ticket, model.AUTHOR_SYSTEM,
+                    f"Still failing after {plural(ticket.fix_rounds, 'round')}"
+                    f" of fixing (fix_rounds in the settings): left in "
+                    f"Blocked. The last failures:\n\n"
+                    + _last_failures(ticket))
             project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
-                         f"failed testing "
-                         f"{plural(ticket.attempts, 'time')}")
+                         f"{FAILED_TESTING} "
+                         f"{plural(ticket.attempts, 'time')}"
+                         + (f" after {plural(ticket.fix_rounds, 'round')} "
+                            f"of fixing" if ticket.fix_rounds else ""))
             return
         ticket.review_pending = False
         project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
                      why or f"failed testing by {task.agent}")
+
+    def _fix_round(self, project: Project, ticket: Ticket,
+                   failed: int) -> None:
+        """Send a ticket that failed testing too often back to be fixed:
+        the latest failures put in front of the agent, its attempts afresh.
+        The caller holds the lock."""
+        ticket.fix_rounds += 1
+        limit = self.settings.fix_rounds
+        project.comment(
+            ticket, model.AUTHOR_SYSTEM,
+            f"Fix round {ticket.fix_rounds} of {limit}: the tests failed "
+            f"{plural(failed, 'time')}. Before anything else, make them "
+            f"pass: find what causes each failure below and fix it in the "
+            f"code (not by weakening the tests), then check it the way the "
+            f"tester will. The latest failures:\n\n" + _last_failures(ticket))
+        ticket.attempts = 0
+        ticket.retry_after = 0.0
+        ticket.review_pending = False
+        project.move(ticket, model.IN_PROCESS, model.AUTHOR_SYSTEM,
+                     f"fix round {ticket.fix_rounds} of {limit} after "
+                     f"{FAILED_TESTING} {plural(failed, 'time')}")
+
+    def _retry_failed_tests(self, project: Project) -> None:
+        """Bring back the tickets left in Blocked for failing testing --
+        before fix rounds existed, or with rounds since allowed -- for a
+        round of fixing.  A ticket in Blocked for any other reason (the
+        agent asked for help, it waits for another ticket, its token cap,
+        a person put it there) stays.  The caller holds the lock."""
+        if not self.settings.fix_rounds:
+            return
+        for ticket in project.tickets_in(model.BLOCKED):
+            if ticket.held or ticket.waiting \
+                    or (project.slug, ticket.id) in self.tasks \
+                    or ticket.fix_rounds >= self.settings.fix_rounds:
+                continue
+            last = next((h for h in reversed(ticket.history)
+                         if h.get("to") == model.BLOCKED), None)
+            if last is None or last.get("actor") != model.AUTHOR_SYSTEM \
+                    or not str(last.get("why", "")).startswith(
+                        FAILED_TESTING):
+                continue
+            self._fix_round(project, ticket, max(ticket.attempts, 1))
 
     def _settle_parts(self, project: Project, ticket: Ticket, task: Task
                       ) -> Optional[Callable[[], None]]:
@@ -2229,6 +2307,7 @@ class Engine:
                 self._stop_task(task, f"moved to {model.column_title(column)}")
             ticket.attempts = 0
             ticket.design_attempts = 0
+            ticket.fix_rounds = 0
             ticket.retry_after = 0.0
             ticket.land_on_pass = False
             ticket.budget_from = ticket.usage.tokens

@@ -48,12 +48,15 @@ per project or as the default.
 
 The look is [Meridian Commander](https://github.com/MartinGallagher-code/meridian_commander)'s,
 and Turbo Vision's before it: a menu bar with a clock, framed windows on a
-blue desktop, drop shadows, modal dialogs and an F-key bar. It uses the same
-pure-Python curses techniques and has no dependencies beyond the standard
-library.
+blue desktop, buttons with drop shadows, modal dialogs and an F-key bar. It
+uses the same pure-Python curses techniques and has no dependencies beyond
+the standard library. A dialog casts no shadow on the screen around it, and
+puts back exactly what it covered when it closes. Text is measured in
+columns, so wide characters and emoji in an agent's output cannot push a
+frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.15.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.16.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -120,7 +123,8 @@ Only one yardarm runs on a given root at a time.
   what comes next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
-  gaps), notes, comments, its history and every agent run.
+  gaps), notes, comments, its history and every agent run. `G` (or End)
+  jumps to the bottom and `g` (or Home) to the top.
 - **Activity log.** The project's log, or one ticket's, full size. It
   follows new lines and shows either everything (agent output included) or
   only events (`v`).
@@ -749,7 +753,15 @@ The agent reports how a build or test went on a line of its own:
 the project is started on another: `YARDARM-RUN: <command>`. A design
 or a plan comes back as one JSON object. Failed runs are retried with a
 growing back-off (30 s, then 60 s, and so on, up to 10 minutes). After
-`max_attempts` tries the ticket goes to Blocked. If the agent cannot be
+`max_attempts` tries the ticket goes to Blocked -- except a ticket that
+failed testing: that goes back to In Process for a round of fixing, with
+the latest failures in a comment the builder reads first and its attempts
+afresh, up to `fix_rounds` times (2 unless you change it). Only after that
+does it stay in Blocked, with the last failures recorded. A ticket already
+in Blocked for failing its tests, from an older yardarm, is brought back
+the same way; one in Blocked for any other reason (the agent asked for
+help, it waits for another ticket, its token cap, you put it there) stays.
+Moving a ticket yourself starts its rounds again. If the agent cannot be
 started at all, nothing new starts for a minute and the status line says
 why.
 
@@ -792,6 +804,7 @@ max_processes = 300
 max_memory = 50
 nice = 10
 max_attempts = 3
+fix_rounds = 2
 design_attempts = 3
 timeout_minutes = 60
 review = yes
@@ -834,6 +847,9 @@ opener =
   0 turns a check off.
 - `nice`: how much lower than your own programs the agents run, 0 to 19.
 - `max_attempts`: failed builds or tests before a ticket goes to Blocked.
+- `fix_rounds`: how many times a ticket that failed testing `max_attempts`
+  times goes back to be fixed, with the failures in front of the agent,
+  before it stays in Blocked; 0 leaves it in Blocked at once.
 - `design_attempts`: design passes before an incomplete design goes to
   Blocked.
 - `timeout_minutes`: a longer run is stopped and counts as a failure.

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.16.0 — 2026-12-21
+
+- A ticket that keeps failing its tests goes back to be fixed rather than
+  to Blocked (DB-033). After failing testing `max_attempts` times it
+  returns to In Process for a round of fixing, with the latest failures
+  in a comment the builder reads and its attempts afresh, up to
+  `fix_rounds` times (a new setting, 2 by default; 0 keeps the old
+  behaviour); only then does it stay in Blocked, with the last failures
+  recorded. Tickets already in Blocked for failing testing are brought
+  back the same way; those in Blocked for any other reason stay. Moving a
+  ticket yourself starts its rounds again.
+- `G` (or End) jumps to the bottom of a ticket's screen and `g` (or Home)
+  to the top, for keyboards without an End key such as a Mac laptop's
+  (DB-034). They are in the hint, the help and the README.
+- Dialogs leave the screen beneath alone and keep their sides in line
+  (DB-035). Text is measured in columns rather than characters: zero-width
+  joiners and variation selectors are left out (U+FE0F made "⚠" two
+  columns wide in the terminal while curses counted it as one, so the row
+  shifted and whatever a dialog drew over it landed in the wrong cells),
+  control characters become spaces, and text is padded or cut to columns
+  without splitting a wide character. Dialogs size themselves in columns
+  and clip their text to the frame. A dialog no longer darkens the screen
+  around it, and each puts back exactly what it covered when it closes,
+  so one opened from another leaves nothing behind.
+- Scrolling stops cleanly at the bottom of a long ticket (DB-036). Scroll
+  keys that are already waiting are handled together and drawn once, the
+  first other key kept in order. A trackpad's momentum or a held arrow
+  sent them faster than the screen could be drawn after each one, so at
+  the bottom the screen looked frozen and scrolling back up waited behind
+  the backlog; now it answers at once.
+
 ## 0.15.0 — 2026-12-21
 
 - The local model setup is back, rebuilt (DB-039). ≡ → Local model, or

@@ -321,6 +321,9 @@ class Ticket:
     design_problems: List[str] = field(default_factory=list)
     design_attempts: int = 0
     attempts: int = 0
+    #: Rounds of fixing given after failing testing ``max_attempts`` times
+    #: (DB-033); a person moving the ticket starts it again.
+    fix_rounds: int = 0
     retry_after: float = 0.0
     notes: List[Dict[str, Any]] = field(default_factory=list)
     comments: List[Dict[str, Any]] = field(default_factory=list)
@@ -407,6 +410,7 @@ class Ticket:
             "design": {key: self.design[key] for key in DESIGN_KEYS
                        if key in self.design},
             "attempts": self.attempts,
+            "fix_rounds": self.fix_rounds,
             "retry_after": self.retry_after,
             "notes": list(self.notes),
             "comments": list(self.comments),
@@ -448,6 +452,7 @@ class Ticket:
                                   data.get("design_problems") or []]
         ticket.design_attempts = int(data.get("design_attempts", 0) or 0)
         ticket.attempts = int(data.get("attempts", 0) or 0)
+        ticket.fix_rounds = int(data.get("fix_rounds", 0) or 0)
         ticket.retry_after = float(data.get("retry_after", 0) or 0)
         ticket.notes = list(data.get("notes") or [])
         ticket.comments = list(data.get("comments") or [])

@@ -118,6 +118,10 @@ nice = 10
 ; How many times a ticket may fail to build or fail its tests before it is
 ; moved to Blocked for a person to look at.
 max_attempts = 3
+; A ticket that fails testing max_attempts times goes back to be fixed, with
+; the failures in front of the agent and its attempts afresh, this many times
+; before it stays in Blocked.  0 leaves it in Blocked at once.
+fix_rounds = 2
 ; How many tries the design stage gets to fill in every field of a ticket's
 ; design document well before the ticket is blocked.
 design_attempts = 3
@@ -246,6 +250,8 @@ class Settings:
     max_memory: int = 50
     nice: int = 10
     max_attempts: int = 3
+    #: Rounds of fixing after failing testing max_attempts times (DB-033).
+    fix_rounds: int = 2
     design_attempts: int = 3
     timeout_minutes: float = 60.0
     check_minutes: float = 15.0
@@ -428,6 +434,8 @@ def load() -> Settings:
     settings.max_memory = min(95, _int(parser, "agent", "max_memory", 50,
                                        low=0))
     settings.max_attempts = _int(parser, "agent", "max_attempts", 3)
+    settings.fix_rounds = min(20, _int(parser, "agent", "fix_rounds", 2,
+                                       low=0))
     settings.design_attempts = _int(parser, "agent", "design_attempts", 3)
     try:
         settings.timeout_minutes = max(
