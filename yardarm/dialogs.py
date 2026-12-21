@@ -22,6 +22,7 @@ from __future__ import annotations
 import curses
 import functools
 import textwrap
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, List, Sequence, Tuple, TypeVar
 
@@ -620,3 +621,158 @@ def dropdown(stdscr, items: List[dict], y: int, x: int) -> str | None:
                     if item.get("disabled"):
                         break
                     return item.get("name", "")
+
+
+# -- a side conversation (DB-041) ----------------------------------------------
+
+CHAT_WIDTH = 110
+CHAT_POLL_MS = 250
+CHAT_HINT = "Enter ask  PgUp/PgDn scroll  ^X stop  Esc close"
+_CHAT_WHO = {"you": ("You", "dialoghot"), "agent": ("", "dialogtitle"),
+             "yardarm": ("yardarm", "dialogerror")}
+
+
+def _chat_rows(messages: List[dict], width: int, intro: str) -> List[Row]:
+    """The conversation laid out to ``width`` columns: a heading line for
+    each message, its text indented under it, a blank line between."""
+    rows: List[Row] = []
+    if not messages and intro:
+        for line in wrap(intro, width):
+            rows.append(((0, line, "dialogdim"),))
+        return rows
+    for message in messages:
+        who = str(message.get("who", ""))
+        name, role = _CHAT_WHO.get(who, (who, "dialog"))
+        if who == "agent":
+            name = str(message.get("agent") or "agent")
+        when = message.get("time")
+        clock = time.strftime("%H:%M", time.localtime(when)) \
+            if isinstance(when, (int, float)) else ""
+        rows.append(((0, name, role), (theme.cells(name) + 2, clock,
+                                       "dialogdim")))
+        for line in wrap(str(message.get("text", "")), max(1, width - 2)):
+            rows.append(((2, line, "dialog"),))
+        rows.append(())
+    return rows
+
+
+@_restores
+def chat(stdscr, title: str, conversation, intro: str = "") -> None:
+    """A side conversation in a box: the messages above, a line to type a
+    question in below.  Enter asks; the answer appears when it comes, the
+    box redrawing itself meanwhile.  Esc closes it -- an answer still being
+    written goes on and is kept for next time; ^X stops it.
+
+    ``conversation`` gives ``snapshot()`` (the messages), ``busy``,
+    ``ask(text)`` and ``stop()`` (see yardarm.chat.Conversation)."""
+    def open_window():
+        max_y, max_x = stdscr.getmaxyx()
+        return _center(stdscr, max(8, max_y - 2),
+                       min(CHAT_WIDTH, max(30, max_x - 4)))
+
+    win = open_window()
+    win.timeout(CHAT_POLL_MS)
+    buf: List[str] = []
+    pos = 0
+    top: int | None = None            # None: follow the latest
+    asked_at = 0.0
+    note = ""
+    _cursor(1)
+    try:
+        while True:
+            h, w = win.getmaxyx()
+            text_w = max(1, w - 6)
+            busy = bool(conversation.busy)
+            _box(win, title, CHAT_HINT if w > len(CHAT_HINT) + 8 else "")
+            rows = _chat_rows(conversation.snapshot(), text_w, intro)
+            body = max(1, h - 5)
+            last = max(0, len(rows) - body)
+            shown_top = last if top is None else max(0, min(top, last))
+            for i, row in enumerate(rows[shown_top:shown_top + body]):
+                for offset, text, role in row:
+                    theme.paint(win, 1 + i, 3 + offset,
+                                theme.clip(text, text_w - offset), role)
+            theme.scrollbar(win, 1, w - 2, body, shown_top, body, len(rows))
+            if busy:
+                status = (f"thinking... {int(time.time() - asked_at)} s"
+                          if asked_at else "an answer is on its way...")
+            else:
+                status = note
+            theme.paint(win, h - 3, 3, status, "dialogdim", text_w)
+            # The line being typed, scrolled to keep the caret in view.
+            field_w = max(1, w - 8)
+            theme.paint(win, h - 2, 3, ">", "dialoghot")
+            typed = "".join(buf)
+            start = 0
+            while theme.cells(typed[start:pos]) >= field_w:
+                start += 1
+            visible = theme.clip(typed[start:], field_w)
+            theme.paint(win, h - 2, 5, visible, "input", field_w)
+            caret = 5 + theme.cells(typed[start:pos])
+            try:
+                win.move(h - 2, min(caret, w - 2))
+            except curses.error:
+                pass
+            win.refresh()
+            k = read_key(win)
+            if k == -1:
+                continue
+            note = ""
+            if k == 27:
+                return
+            if k == curses.KEY_RESIZE:
+                stdscr.touchwin()
+                stdscr.noutrefresh()
+                win = open_window()
+                win.timeout(CHAT_POLL_MS)
+                continue
+            if k in (10, 13, curses.KEY_ENTER):
+                question = "".join(buf).strip()
+                if not question:
+                    continue
+                if busy:
+                    note = "Still answering the last question (^X stops it)."
+                    continue
+                if conversation.ask(question):
+                    buf, pos, top = [], 0, None
+                    asked_at = time.time()
+                continue
+            if k == 24:                                   # ^X
+                if busy:
+                    conversation.stop()
+                    note = "Stopping the answer..."
+                continue
+            if k == curses.KEY_PPAGE:
+                top = max(0, shown_top - max(1, body - 1))
+            elif k == curses.KEY_NPAGE:
+                top = shown_top + max(1, body - 1)
+                if top >= last:
+                    top = None
+            elif k == curses.KEY_UP:
+                top = max(0, shown_top - 1)
+            elif k == curses.KEY_DOWN:
+                top = None if shown_top + 1 >= last else shown_top + 1
+            elif k in (curses.KEY_BACKSPACE, 127, 8):
+                if pos > 0:
+                    del buf[pos - 1]
+                    pos -= 1
+            elif k == curses.KEY_DC:
+                if pos < len(buf):
+                    del buf[pos]
+            elif k == curses.KEY_LEFT:
+                pos = max(0, pos - 1)
+            elif k == curses.KEY_RIGHT:
+                pos = min(len(buf), pos + 1)
+            elif k in (curses.KEY_HOME, 1):                # ^A
+                pos = 0
+            elif k in (curses.KEY_END, 5):                 # ^E
+                pos = len(buf)
+            elif k == 21:                                  # ^U
+                buf, pos = [], 0
+            else:
+                char = typed_char(k)
+                if char and char.isprintable():
+                    buf.insert(pos, char)
+                    pos += 1
+    finally:
+        _cursor(0)

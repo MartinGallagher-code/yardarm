@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.17.0 — 2026-12-21
+
+- Ask about what is on the screen (DB-041). `i`, or View → Ask about this,
+  opens a chat box: a side conversation about the run being watched (one
+  run, or one part of a fanned-out one), the ticket, the project, or, on
+  the projects screen, yardarm and every project in it. Type a question
+  and the answer appears when it comes. Asked about a run Claude Code did,
+  the first question forks that run's own session (`--resume`,
+  `--fork-session`) so the answer comes from a copy that knows all the run
+  has done; later questions continue the copy, and the run is not
+  touched. Anything else is asked with what the screen shows written into
+  the question. The agent runs read-only. A conversation is kept on disk
+  beside what it is about, an answer still coming when the box is closed
+  is kept, and the tokens count on the project.
+
 ## 0.16.1 — 2026-12-21
 
 - The Ticket menu is on the menu bar only while the board is showing

@@ -1204,7 +1204,7 @@ class RunLogView(View):
                 ("6", ""), ("7", ""), ("8", ""), ("9", ""), ("10", "Quit")]
 
     def hint(self, app: "App") -> str:
-        return "Up/Down PgUp/PgDn scroll  End follow  Bksp back"
+        return "Up/Down PgUp/PgDn scroll  End follow  i ask it  Bksp back"
 
 
 # ---------------------------------------------------------------------------
