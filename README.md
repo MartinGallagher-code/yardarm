@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.19.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.19.1  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -467,7 +467,8 @@ to: colours for the title page, the accents and the text, the type, and an
 ornament. Five come built in (chart room, rack room, drafting sheet,
 ledger, field notebook). **Suggest motifs** has an agent propose three
 that fit the project, and **Describe the look you want** turns your own
-words into three to choose from. **Choose motif** changes it at any time.
+words into three to choose from. **Choose motif** changes it at any time;
+before there is a manual, it offers to start one in the motif you pick.
 
 **The cover** is drawn in the motif by a docs ticket of its own, made when
 the manual starts and pointed at the new look whenever the motif changes:

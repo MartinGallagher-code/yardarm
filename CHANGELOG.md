@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.1 — 2026-12-22
+
+- Manual → Choose motif works before there is a manual (DB-051). It lists
+  the motifs, the suggested ones included, and offers to start a manual in
+  the one picked. Before, it only said "No manual yet" on the status line,
+  so after Suggest motifs, whose log line sends you to Choose motif, it
+  looked as if nothing happened.
+
 ## 0.19.0 — 2026-12-22
 
 - Choose the models an agent uses (DB-049): one for every run, one for a

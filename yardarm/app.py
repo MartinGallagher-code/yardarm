@@ -1840,8 +1840,12 @@ class App:
                      f"asks for a full pass over it.")
             return
         motif = self._pick_motif(project, "Start a manual: choose its motif")
-        if motif is None:
-            return
+        if motif is not None:
+            self._start_manual(project, motif)
+
+    def _start_manual(self, project: Project, motif: manual.Motif) -> None:
+        """Start the project's manual in ``motif``, once an author is
+        given."""
         author = dialogs.prompt(
             self.stdscr, "Start a manual", "Author, for the title and "
             "copyright pages:",
@@ -1855,11 +1859,19 @@ class App:
     def a_manual_motif(self) -> None:
         project = self.project()
         assert project is not None
-        if not self.engine.has_manual(project):
-            self.say("No manual yet: Manual > Start a manual.")
-            return
         motif = self._pick_motif(project, "Choose the manual's motif")
         if motif is None:
+            return
+        if not self.engine.has_manual(project):
+            # Motifs can be suggested before there is a manual to wear one
+            # (DB-051): offer to start it, rather than seem to do nothing.
+            if dialogs.confirm(
+                    self.stdscr, "Start a manual",
+                    f"{project.name} has no manual yet. Start one in the "
+                    f"{motif.name} motif? Tickets are added to write it and "
+                    f"to draw its cover, and agents work on them when the "
+                    f"project runs.", default_yes=True):
+                self._start_manual(project, motif)
             return
         self.engine.set_motif(project, motif)
         self.say(f"The manual is now in the {motif.name} motif; Manual > "
