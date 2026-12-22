@@ -69,7 +69,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import (branches, guard, launch, manual, model, procs, prompts,
-               runcheck)
+               runcheck, startcheck)
 from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -318,6 +318,10 @@ class Task:
     #: (so that stopping the task stops it), then how it went.
     checker: Optional[AgentRun] = None
     check: Optional[CheckRun] = None
+    #: The start check, run after the checks (DB-050), and how to stop it.
+    start: Optional[startcheck.StartResult] = None
+    start_cancel: Optional[threading.Event] = None
+    start_log: str = ""
     #: A test stage's files as they were before it ran, then what the
     #: testers changed (yardarm.guard).
     snapshot: Optional[guard.Snapshot] = None
@@ -1055,6 +1059,12 @@ class Engine:
                                  f"Could not run the project's checks: "
                                  f"{exc!r}")
             try:
+                self._run_start(task, result)
+            except Exception as exc:          # never lose the run over it
+                task.project.log(task.ticket_id, LOG_ERROR,
+                                 f"Could not try starting the program: "
+                                 f"{exc!r}")
+            try:
                 self._try_manual(task, result)
             except Exception as exc:
                 task.project.log(task.ticket_id, LOG_ERROR,
@@ -1188,6 +1198,108 @@ class Engine:
         task.check = CheckRun(command, outcome, time.monotonic() - began,
                               os.path.relpath(base + ".log", project.path),
                               note)
+
+    def _testers_passed(self, task: Task, result: RunResult) -> bool:
+        """Whether every tester of a test run said PASS and ended well."""
+        results = [p.result for p in task.parts] if task.parts else [result]
+        for each in results:
+            if each is None or each.cancelled \
+                    or each.exit_code not in (0, None):
+                return False
+            verdict = prompts.read_verdict(
+                prompts.parse_run(prompts.parse_check(each.final)[0])[0],
+                prompts.parse_check(prompts.parse_run(each.said)[0])[0])[0]
+            if verdict != "PASS":
+                return False
+        return True
+
+    def _run_start(self, task: Task, result: RunResult) -> None:
+        """Once the testers and the project's checks have passed a code
+        ticket, try the project's run command the way a person runs it, on
+        a clean copy of the ticket's files (DB-050).  Not under the lock."""
+        project = task.project
+        with self.lock:
+            ticket = project.tickets.get(task.ticket_id)
+            if not self.settings.start_check or ticket is None \
+                    or ticket.is_docs or task.discard \
+                    or (task.changes is not None and task.changes.outside) \
+                    or (task.check is not None and not task.check.ok) \
+                    or not self._testers_passed(task, result):
+                return
+            cwd = task.cwd or project.workspace_dir
+            found = launch.resolve(project, cwd)
+            if found is None:
+                project.log(ticket.id, LOG_EVENT,
+                            "No run command yet, so the program was not "
+                            "tried")
+                return
+            command = found.command
+            words = command.split()
+            if words and words[0] in runcheck.OPENERS:
+                return                    # opens a file in its application
+            base = os.path.join(project.run_dir(ticket.id),
+                                f"{task.number:02d}-start")
+            with open(base + ".prompt.md", "w", encoding="utf-8") as handle:
+                handle.write(f"# Starting the program as a person would\n\n"
+                             f"    {command}\n\nOn a clean copy of the "
+                             f"ticket's files ({found.why}).\n")
+            task.start_cancel = threading.Event()
+            if ticket.active is not None:
+                ticket.active["starting"] = command
+            project.log(ticket.id, LOG_EVENT,
+                        f"Trying the program as a person starts it, on a "
+                        f"clean copy: {command}")
+            tag = procs.run_tag(self.ws.root, project.slug)
+        limit = procs.user_tasks() + procs.headroom(
+            self.settings.max_processes) if self.settings.max_processes \
+            else 0
+        task.start = startcheck.check(
+            command, cwd, base + ".log",
+            minutes=self.settings.start_minutes,
+            quiet=self.settings.start_quiet_seconds, tag=tag,
+            nice=self.settings.nice, limit=limit,
+            cancel=task.start_cancel)
+        task.start_log = os.path.relpath(base + ".log", project.path)
+
+    def _start_failed(self, project: Project, ticket: Ticket, task: Task,
+                      summary: str) -> bool:
+        """Record the start check and send the ticket back if the program
+        did not start; whether it did not."""
+        start = task.start
+        if start is None or start.cancelled:
+            return False
+        ticket.checks.append({
+            "time": time.time(), "kind": "start",
+            "command": start.command, "exit": start.exit_code,
+            "how": start.how, "seconds": round(start.seconds, 1),
+            "outcome": "passed" if start.ok else "failed",
+            "after": "the re-test before merging" if ticket.land_on_pass
+            else "testing", "runs": task.label, "log": task.start_log,
+        })
+        if start.ok:
+            project.log(ticket.id, LOG_OK,
+                        f"The program starts as a person starts it "
+                        f"({start.command}: {start.how}, "
+                        f"{_seconds(start.seconds)})")
+            return False
+        output = "\n".join("    " + line for line in start.tail(CHECK_TAIL)) \
+            or "    (no output)"
+        detail = (f"the tests and checks passed, but the program does not "
+                  f"start the way a person starts it: `{start.command}`, run "
+                  f"from a clean copy of the ticket's files (as merged: no "
+                  f".venv, node_modules or other setup that is not in the "
+                  f"project), {start.how}")
+        self._test_failed(
+            project, ticket, task, detail,
+            f"Make that command work from a fresh checkout on this machine, "
+            f"with what it has (python3 here may be older than the one you "
+            f"used): it must set up whatever it needs, then start the "
+            f"program, which must exit with status 0 or keep running. Or "
+            f"give a better one on a YARDARM-RUN: line. The last lines of "
+            f"its output ({task.start_log}):\n\n{output}"
+            + (f"\n\nThe tester said:\n{summary}" if summary else ""),
+            heading="The program did not start", author=model.AUTHOR_SYSTEM)
+        return True
 
     def _install_tools(self, project: Project, ticket_id: str, cwd: str,
                        tools: List[str], base: str,
@@ -1711,6 +1823,8 @@ class Engine:
             self._close_run(ticket, task.number, "passed")
             if self._checks_failed(project, ticket, task, summary):
                 return None
+            if self._start_failed(project, ticket, task, summary):
+                return None
             return self._test_passed(project, ticket, task, summary)
         if verdict == "FAIL":
             self._close_run(ticket, task.number, "failed tests")
@@ -1947,6 +2061,8 @@ class Engine:
                                 f"{who}: passed" for who, text in passed]
                                + ([notes] if notes else []))
         if self._checks_failed(project, ticket, task, summary):
+            return None
+        if self._start_failed(project, ticket, task, summary):
             return None
         return self._test_passed(project, ticket, task, summary)
 
@@ -2542,6 +2658,8 @@ class Engine:
             run.cancel()
         if task.checker is not None:
             task.checker.cancel()
+        if task.start_cancel is not None:
+            task.start_cancel.set()
 
     def stop_project_runs(self, project: Project, reason: str) -> int:
         with self.lock:

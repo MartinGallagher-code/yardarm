@@ -149,6 +149,15 @@ questions = yes
 ; How long the project's own checks (its check command, run by yardarm
 ; after a tester's PASS) may take before they are stopped and fail.
 check_minutes = 15
+; Before a code ticket passes testing, try the project's run command the way
+; a person runs it: on a clean copy of the ticket's files (no .venv,
+; node_modules or other untracked setup), in a terminal, with nothing typed.
+; It must exit with status 0, or keep running (a server, a program waiting
+; for you) with nothing printed for start_quiet_seconds; anything else
+; sends the ticket back.  no turns the start check off.
+start_check = yes
+start_minutes = 5
+start_quiet_seconds = 20
 ; The most tokens (read and written, not counting cached reads) one ticket
 ; may use before it is moved to Blocked for a person to look at; 0 for no
 ; cap.  Moving the ticket on again gives it the same allowance afresh.
@@ -264,6 +273,10 @@ class Settings:
     design_attempts: int = 3
     timeout_minutes: float = 60.0
     check_minutes: float = 15.0
+    #: The start check (DB-050): the run command tried on a clean copy.
+    start_check: bool = True
+    start_minutes: float = 5.0
+    start_quiet_seconds: float = 20.0
     #: Whether code tickets are reviewed after testing.
     review: bool = True
     #: Whether a code ticket's design is reviewed before it is built.
@@ -472,6 +485,18 @@ def load() -> Settings:
             1.0, parser.getfloat("agent", "check_minutes", fallback=15.0))
     except ValueError:
         settings.check_minutes = 15.0
+    try:
+        settings.start_check = parser.getboolean("agent", "start_check",
+                                                 fallback=True)
+    except ValueError:
+        settings.start_check = True
+    for key, default, low in (("start_minutes", 5.0, 0.5),
+                              ("start_quiet_seconds", 20.0, 2.0)):
+        try:
+            setattr(settings, key, max(low, parser.getfloat(
+                "agent", key, fallback=default)))
+        except ValueError:
+            setattr(settings, key, default)
     settings.ticket_tokens = _int(parser, "agent", "ticket_tokens", 0, low=0)
     for key in ("usd_per_million_input", "usd_per_million_output"):
         try:

@@ -991,8 +991,10 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         for check in reversed(ticket.checks):
             passed = check.get("outcome") == "passed"
             code = check.get("exit")
-            doc.para(f"{check.get('command', '?')}  "
-                     f"{'exit ' + str(code) if code is not None else 'stopped'}"
+            ended = (f"exit {code}" if code is not None else "stopped") \
+                if check.get("kind") != "start" else str(check.get("how", ""))
+            doc.para(("Started it: " if check.get("kind") == "start" else "")
+                     + f"{check.get('command', '?')}  {ended}"
                      f"  {duration(float(check.get('seconds') or 0))}"
                      f"  after {check.get('after', 'testing')}"
                      + (f" ({check['runs']})" if check.get("runs") else ""),
