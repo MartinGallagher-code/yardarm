@@ -580,7 +580,8 @@ Everything runs in the project's directory (a docs ticket's worktree),
 `--help` for 20 seconds at most and a `{.run}` block for 30. When the
 manual calls the program by a name that is not installed, a small script
 of that name runs the project's run command (`x`) in its place. A program
-that cannot be run at all is one problem, not a pass. A docs ticket's
+that cannot be run is one problem, not a pass; one whose manual shows no
+flags is not asked for `--help`, which it may not have. A docs ticket's
 reviewer is told all this; its problems send the ticket back as the
 frame's do, after the reviewer passes it.
 

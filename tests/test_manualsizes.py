@@ -267,3 +267,29 @@ def test_the_ticket_screen_says_what_it_is_to_be(ws, engine, settings):
     text = draw(App(StubScreen(), ws, engine, settings),
                 TicketView(project, ticket.id), keys=[ord("G")])
     assert "A one-page manual: quick start" in text
+
+
+def test_a_program_that_takes_no_arguments_can_have_a_manual(tmp_path):
+    from yardarm import runcheck
+    import sys
+    directory = _start(tmp_path, outline(1, "page"), 34)
+    book = manual.load_book(directory)
+    book["software"]["command"] = "simple"
+    manual._write_json(os.path.join(directory, "book.json"), book)
+    (tmp_path / "simple.py").write_text(
+        "import sys\nif sys.argv[1:]:\n"
+        "    sys.exit('simple: takes no arguments')\nprint(4)\n")
+    chapter = os.path.join(directory, "chapters", "01-c.md")
+    text = "# Using {#using}\n\n```bash {.run}\nsimple\n```\n\n```\n4\n```\n"
+    with open(chapter, "w") as handle:
+        handle.write(text)
+    command = f"{sys.executable} simple.py"
+    assert runcheck.check_commands(directory, str(tmp_path), command) == []
+    # What it prints is still held to, and so is a flag it does not have.
+    with open(chapter, "w") as handle:
+        handle.write(text.replace("4", "5"))
+    assert runcheck.check_commands(directory, str(tmp_path), command)
+    with open(chapter, "w") as handle:
+        handle.write("# Using {#using}\n\n```bash\nsimple --loud\n```\n")
+    [problem] = runcheck.check_commands(directory, str(tmp_path), command)
+    assert "--help" in problem

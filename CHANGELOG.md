@@ -18,6 +18,10 @@
   glossary or printed cover, and builds as a short document rather than a
   book with a title page. Only a book gets a cover ticket, once it is
   planned, and it waits for the book to be written.
+- The manual's check asks the program for `--help` only when the manual
+  shows a flag to look up. Before, the manual of a program that takes no
+  arguments, and so refuses `--help`, could never pass and ended in
+  Blocked.
 - When merged work takes a program past its manual's ceiling, the next
   docs ticket plans the manual again. Manuals from before stay as they are
   until Manual → Update it all, which chooses afresh.
