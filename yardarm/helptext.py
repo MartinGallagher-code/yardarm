@@ -25,6 +25,9 @@ SECTIONS = (
         ("View > Colours", "Choose a colour scheme, seeing each as you "
                            "go; any part can be recoloured in the settings' "
                            "[colours]."),
+        ("≡ > Models", "Choose an agent's models: for every run, a stage, "
+                       "or a ticket's complexity (Fable to design, Opus "
+                       "for complex tickets, Sonnet for the rest...)."),
         ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
                              "on a model in Ollama's cloud, with your "
                              "Ollama API key."),

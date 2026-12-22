@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.18.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.19.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -773,6 +773,48 @@ step fails with "timed out waiting for llama runner", start Ollama with
 it raised (on a Mac, `launchctl setenv OLLAMA_LOAD_TIMEOUT 30m`, then quit
 and reopen Ollama). `OLLAMA_KEEP_ALIVE=30m` keeps the model loaded
 between steps. Lower `max_parallel` too: every run shares the one model.
+
+### Choosing models
+
+Left alone, an agent uses its own default model. ≡ → Models chooses others,
+agent by agent: one for every run, one for a stage, and one for each
+complexity of ticket.
+
+1. Pick the agent. Each is listed with what it uses now.
+2. Pick what to set: every run; design, design review, planning,
+   questions, building, testing or code review; or simple, moderate or
+   complex tickets. A Claude Code agent also offers a preset: Fable to
+   design and plan (and review designs, and ask questions), Opus for
+   complex tickets, Sonnet for the rest.
+3. Pick the model, from what the agent offers:
+   - **Claude Code** (`claude`): `fable`, `opus`, `sonnet` or `haiku`,
+     Claude Code's names for the latest of each, or a full model name
+     typed in to pin one.
+   - **Codex** (`codex`): type the name of a model your Codex account
+     offers.
+   - **Ollama's cloud** (`ollama-cloud`): Ollama's list of cloud models.
+   - **A local model** (`local`): your Ollama's models that can call
+     tools; yardarm makes the long-context copy the agent needs.
+   - Any other agent: a name typed in, as its `--model` takes it.
+
+A run's model is chosen this way: for building, testing and code review,
+the ticket's complexity first, then the stage, then every run; for any
+other stage, the stage, then every run. Nothing chosen: the agent's own
+default. Each run in a ticket's history names its model, and the log line
+that starts it says "started with claude on opus".
+
+The designer rates each ticket's complexity with its design: `simple` (a
+small, contained change with obvious tests), `moderate` (several parts or
+files) or `complex` (new structure, many parts, subtle or risky). The
+ticket's screen shows it, and Ticket → Complexity sets it yourself, which
+wins over the designer's, or hands it back.
+
+It is all in the agent's section of the settings: `model`, `model_<stage>`
+(`model_design`, `model_plan`, `model_implement`, `model_test`,
+`model_review`, ...) and `model_simple`, `model_moderate`,
+`model_complex`. yardarm puts `--model <name>` on the agent's command line
+for each run, in place of any model the command names itself (and, for
+the Ollama agents, of the `…_MODEL=` settings in front of it).
 
 ### An agent for each stage
 
