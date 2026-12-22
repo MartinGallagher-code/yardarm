@@ -202,7 +202,7 @@ def test_a_whole_manual_is_planned_written_and_edited_from_an_outline():
         "is `# Commands {#the-commands}`" in write
     assert "chapters/02-commands.md: Commands {#the-commands} --    <- yours" \
         in write
-    assert "The Guide's worked story: Ann plans a trip." in write
+    assert "The worked story: Ann plans a trip." in write
     assert "Change no other file" in write and "worktree" in write
     assert prompts.RESULT_MARK + " DONE" in write
     edit = prompts.edit_prompt("Todo", "R.", t, [t], [], outline)

@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.19.1  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.21.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -457,10 +457,30 @@ workspace/manual/
 
 Chapters are Pandoc Markdown with an id on every heading and index marks,
 `[]{.ix t="term!subterm; other term"}`, before the sentences a reader
-looking a term up should land on. The usual parts are Getting Started, a
-Guide that follows one worked example through every feature, and a
-Reference of every command, option, setting, file and exit status, with a
-glossary.
+looking a term up should land on.
+
+**Its size and form** are not asked of you: the run that plans the manual
+reads the program and chooses them, the smallest size that tells a user
+what they need.
+
+| Size | For | What it is |
+|---|---|---|
+| page | a program with one job | one chapter, about 300 words: what it is, how to run it, what it prints |
+| guide | a small program | two to four short chapters, about 1,200 words, no parts |
+| handbook | several features, options to look up | four to eight chapters in two or three parts, and an index |
+| book | a large program | parts, a preface, a glossary, an index and a printed cover; up to 40 chapters |
+
+The form is how it talks to its reader: a quick start, a walkthrough,
+how-tos, a reference, a game's rules of play, a guide and reference, or
+another that suits the program better; its parts and chapters are named to
+match. yardarm also sets a ceiling by how much code there is (blank lines
+and tests left out): a page up to 150 lines, a guide up to 1,500, a
+handbook up to 6,000. An outline above it goes back to be planned smaller,
+and the check fails a page or a guide that runs long. When merged work
+takes the program past its ceiling, the next docs ticket plans the manual
+again. The choice is kept in `book.json` (`size`, `form`); a manual from
+before there were sizes stays the book it is until **Update it all**,
+which chooses afresh.
 
 **The motif** is the book's look, drawn from a world the program belongs
 to: colours for the title page, the accents and the text, the type, and an
@@ -470,8 +490,9 @@ that fit the project, and **Describe the look you want** turns your own
 words into three to choose from. **Choose motif** changes it at any time;
 before there is a manual, it offers to start one in the motif you pick.
 
-**The cover** is drawn in the motif by a docs ticket of its own, made when
-the manual starts and pointed at the new look whenever the motif changes:
+**The cover** of a book (the smaller sizes have none) is drawn in the
+motif by a docs ticket of its own, made when the book is planned, worked on
+once it is written, and pointed at the new look whenever the motif changes:
 `manual/cover.latex`, the paperback's whole cover (back, spine and front)
 for the books repository's KDP build, filling the same `@@field@@` slots as
 its shared `tools/book/cover.latex` and keeping its geometry; and
@@ -481,11 +502,12 @@ needs and none it does not fill, braces that balance, nothing that writes
 files or runs commands, and an SVG with no script and no outside links.
 
 **The whole manual** -- the first edition, and **Update it all against
-the code** -- is written in three steps rather than by one agent run, so
-that a long book's later chapters are written as carefully as its first:
+the code** -- starts with an outline. A page or a guide is then written
+whole by one run. A handbook or a book is written in three steps, so
+that its later chapters are written as carefully as its first:
 
-1. **Outline.** An editor run reads the code (and the chapters there are)
-   and plans the book: its parts, each chapter's file, title, id and what
+1. **Outline.** An editor run reads the code (and the chapters there are),
+   chooses the size and form, and plans the manual: its parts, each chapter's file, title, id and what
    it covers, and the Guide's worked story. It changes nothing; yardarm
    keeps the outline on the ticket (shown on its page) and lists it in
    `book.json`.

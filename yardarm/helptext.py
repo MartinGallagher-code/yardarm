@@ -173,11 +173,14 @@ SECTIONS = (
                  "passes. Cancelled tickets wait at its foot, marked as such."),
     )),
     HelpSection("The manual (Manual menu)", (
-        ("Start", "Give the project a manual, a book in manual/: choose its "
-                  "motif and author; a docs ticket writes the first edition."),
-        ("Motif", "The book's look. Choose a built-in one, have an agent "
-                  "suggest some, or describe your own. A docs ticket draws "
-                  "the cover in it, for print and the title page."),
+        ("Start", "Give the project a manual, in manual/: choose its motif "
+                  "and author; a docs ticket writes the first edition."),
+        ("Size", "Chosen for you, with its form, from what the program "
+                 "does: a page, a short guide, a handbook or a full book, "
+                 "the smallest that will do."),
+        ("Motif", "The manual's look. Choose a built-in one, have an agent "
+                  "suggest some, or describe your own. A full book has its "
+                  "cover drawn in it by a docs ticket."),
         ("Build", "The book as one page: title, copyright, contents, "
                   "chapters, index. Print it to PDF for paper."),
         ("Check", "What the book's frame is missing: listed chapters, ids, "
@@ -189,7 +192,9 @@ SECTIONS = (
                          "to date, with its acceptance criteria as the "
                          "reviewer's checklist; they skip the design."),
         ("Whole manual", "The first edition and Update it all: an outline, "
-                         "then a writer for each chapter (up to fan_out side "
+                         "then one writer for a page or a guide; for a "
+                         "larger one, a writer for each chapter (up to "
+                         "fan_out side "
                          "by side; a failed chapter is written again alone), "
                          "then one editor, then the review."),
     )),
