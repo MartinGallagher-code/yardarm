@@ -68,8 +68,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import (branches, guard, launch, manual, model, procs, prompts,
-               runcheck)
+from . import (branches, guard, launch, manual, model, models, procs,
+               prompts, runcheck)
 from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -924,6 +924,9 @@ class Engine:
             self.agent_for(project, stage) if ticket is not None
             else project.agent)
         shares = self._shares(project, ticket, stage, room)
+        chosen_model = models.choose(
+            profile, stage,
+            model.complexity_of(ticket) if ticket is not None else "")
         now = time.time()
         if ticket is not None and ticket.column == model.BACKLOG and \
                 stage in (model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
@@ -946,13 +949,15 @@ class Engine:
                 "project": project.path,
                 "ticket": owner,
                 "stage": stage,
-            })
+            }, chosen_model)
             if ticket is not None:
                 record: Dict[str, Any] = {
                     "n": n, "stage": stage, "agent": profile.name,
                     "started": now, "ended": None, "outcome": "running",
                     "log": os.path.relpath(base + ".log", project.path),
                 }
+                if chosen_model:
+                    record["model"] = chosen_model
                 if share is not None:
                     record.update(part=share[0], parts=share[1],
                                   criteria=share[2])
@@ -990,7 +995,8 @@ class Engine:
         verb = model.STAGE_VERBS[stage].capitalize()
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
-                               f"({task.what()})")
+                               + (f"on {chosen_model} " if chosen_model else "")
+                               + f"({task.what()})")
         self.tasks[task.key] = task
         self.spawn(lambda: self._execute(task))
         return task
@@ -1471,6 +1477,9 @@ class Engine:
             if value:
                 merged[key] = value
         ticket.design = merged
+        rated = prompts.parse_complexity(result.final)
+        if rated:
+            ticket.complexity = rated
         problems = model.design_problems(merged)
         self._close_run(ticket, task.number,
                         "complete" if not problems else "short")

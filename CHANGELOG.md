@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.19.0 — 2026-12-22
+
+- Choose the models an agent uses (DB-049): one for every run, one for a
+  stage (design, design review, planning, questions, building, testing,
+  code review) and one for each complexity of ticket, so a ticket can be
+  designed by Fable and built by Opus or Sonnet as its complexity asks.
+  ≡ → Models picks the agent, what to set and the model: Claude Code's
+  `fable`, `opus`, `sonnet` and `haiku` (or a full name), Ollama's cloud
+  models, the local Ollama's (making the long-context copy), or a name
+  typed in for Codex and any other agent; a Claude Code agent offers a
+  preset of Fable to design and plan, Opus for complex tickets and Sonnet
+  for the rest. For building, testing and code review the ticket's
+  complexity decides first, then the stage, then every run. The settings
+  keep it as `model`, `model_<stage>` and `model_simple` /
+  `model_moderate` / `model_complex` in the agent's section, and yardarm
+  puts `--model` on each run's command line in place of any model the
+  command names (and of the Ollama agents' `…_MODEL=` settings).
+- The designer rates each ticket's complexity -- simple, moderate or
+  complex -- with its design. The ticket's screen shows it, and Ticket →
+  Complexity sets it yourself, which wins, or hands it back. Each run in a
+  ticket's history names its model, and the log line that starts a run
+  says which.
+
 ## 0.18.0 — 2026-12-21
 
 - Catch in design what the code review would catch later (DB-042), in

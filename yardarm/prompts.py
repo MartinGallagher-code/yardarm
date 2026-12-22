@@ -334,7 +334,12 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         "# Your answer\nYour final message must be exactly one JSON object "
         "with the keys " + ", ".join(f'"{s.key}"' for s in DESIGN_FIELDS)
         + ". Text fields are strings (Markdown is fine); list fields are "
-        "arrays of strings. No prose before or after the object. If the "
+        "arrays of strings. Add the key \"complexity\": \"simple\" (a small, "
+        "contained change a few files deep, with obvious tests), "
+        "\"moderate\" (several parts or files, some care needed) or "
+        "\"complex\" (new structure, many parts, subtle behaviour, or risky "
+        "to get wrong) -- it chooses the model that builds and tests the "
+        "ticket. No prose before or after the object. If the "
         "ticket truly cannot be designed without a decision from the "
         "project owner, still fill in everything you can and add the key "
         "\"blocking_question\" with the question to ask.",
@@ -1469,6 +1474,15 @@ def parse_design(text: str) -> Tuple[Dict[str, Any], str]:
         return {}, ""
     question = str(obj.get("blocking_question") or "").strip()
     return model.normalise_design(obj), question
+
+
+def parse_complexity(text: str) -> str:
+    """The complexity a design answer rates its ticket, or ""."""
+    obj = extract_json(text, tuple(model.DESIGN_KEYS))
+    if obj is None:
+        return ""
+    value = str(obj.get("complexity") or "").strip().lower()
+    return value if value in model.COMPLEXITIES else ""
 
 
 def parse_plan(text: str) -> List[Dict[str, Any]]:

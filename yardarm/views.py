@@ -839,6 +839,11 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
              (f"{ticket.attempts}/{app.settings.max_attempts}", "panelbright"))
     doc.line(("Created ", "label"), (stamp(ticket.created), "textdim"),
              ("   Updated ", "label"), (stamp(ticket.updated), "textdim"))
+    complexity = model.complexity_of(ticket)
+    if complexity:
+        doc.line(("Complexity ", "label"), (complexity, "panelbright"),
+                 ("   set by you" if ticket.complexity_owner else
+                  "   as the designer rated it", "textdim"))
     if ticket.depends_on:
         parts: DocRow = [("Depends on ", "label")]
         for n, other_id in enumerate(ticket.depends_on):
@@ -1021,7 +1026,8 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  (f"{stamp(started)}  {took:>7}  ", "textdim"),
                  (f"{tokens(used.tokens) if used.reported else '-':>6} tok  ",
                   "textdim"),
-                 (outcome, role))
+                 (outcome, role),
+                 (f"  {run['model']}" if run.get("model") else "", "textdim"))
     return doc.rows
 
 
