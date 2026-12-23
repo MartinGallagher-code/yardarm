@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.0 — 2026-12-22
+
+- The start check (DB-050): a code ticket no longer passes testing until
+  its program starts the way a person starts it. The testers and checks
+  ran in the ticket's worktree, where the agents had set things up by hand
+  (a `.venv` with a newer Python's packages in it), none of which is
+  merged, so a ticket could pass and be auto-approved while the run
+  command yardarm gave failed at once (`.venv/bin/simple: not found`; a
+  `pip install -e` this machine's Python 3.9 cannot do). Now, once the
+  testers and the project's checks pass, yardarm copies the ticket's files
+  as they will be merged (git's tracked files and new unignored ones: no
+  `.venv`, `node_modules` or build output) into a fresh folder and runs the
+  run command there, in a terminal, with nothing typed. Exit status 0, or
+  still running quietly after `start_quiet_seconds` (a server, a program
+  waiting for you), passes; anything else sends the ticket back like a
+  failed test, with the command, how it ended and its last lines. Builders
+  and testers are told beforehand. The ticket's Checks list shows each
+  try. `start_check`, `start_minutes` and `start_quiet_seconds` in the
+  settings.
+
 ## 0.21.0 — 2026-12-22
 
 - A manual is sized to its program (DB-052). There are four sizes: a page,

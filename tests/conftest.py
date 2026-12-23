@@ -37,6 +37,8 @@ def settings(tmp_path):
     out.review = False
     # So are the questions before planning (DB-024).
     out.questions = False
+    # And the start check (DB-050): the stub's projects have no program.
+    out.start_check = False
     # And the design review (DB-042): its tests turn it on.
     out.design_review = False
     return out

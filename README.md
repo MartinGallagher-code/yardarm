@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.21.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -976,6 +976,9 @@ review = yes
 design_review = yes
 questions = yes
 check_minutes = 15
+start_check = yes
+start_minutes = 5
+start_quiet_seconds = 20
 ticket_tokens = 0
 usd_per_million_input = 0
 usd_per_million_output = 0
@@ -1027,6 +1030,11 @@ opener =
   itself.
 - `questions`: whether planning first asks you about the requirements
   (above, "Questions before planning").
+- `start_check`, `start_minutes`, `start_quiet_seconds`: the start check
+  (see [Starting the program](#starting-the-program)): whether a code
+  ticket's run command is tried on a clean copy before it passes, the most
+  time a busy start may take, and how long a program must run quietly to
+  count as started.
 - `check_minutes`: how long the project's checks may take; longer, they are
   stopped and fail.
 - `ticket_tokens`: the most tokens one ticket may use before it is held in
@@ -1092,6 +1100,42 @@ output is in the ticket's runs folder (`NN-check.log`).
 
 A build whose answer has no `YARDARM-RESULT:` line is a failed run, tried
 again, never taken as done: the agent may have stopped half way.
+
+### Starting the program
+
+The testers and the project's checks run in the ticket's worktree, where
+the agents have set things up as they went: a `.venv` holding a newer
+Python's packages, a `node_modules`, a build. None of that is merged. So a
+ticket could pass every test and still leave a project whose run command
+fails at once for you -- `.venv/bin/simple: not found`, or a `pip install`
+that this machine's `python3` cannot do.
+
+So once the testers and the checks have passed a code ticket, yardarm
+tries the project's run command the way you will run it (the start
+check):
+
+1. It copies the ticket's files as they will be merged into a fresh
+   folder: what git tracks, and the new files it does not ignore. No
+   `.venv`, `node_modules` or build output. (Without git: everything but
+   those.)
+2. It runs the run command there with `/bin/sh`, in a terminal of its own
+   (so a program that draws a screen can draw it), with nothing typed, at
+   low priority.
+3. It passes when the command exits with status 0, or is still running
+   and has printed nothing for `start_quiet_seconds` (20): a server, or a
+   program waiting for you. Any other exit fails, and so does a command
+   still busy after `start_minutes` (5).
+
+A failure sends the ticket back to be built like a failed test, with the
+command, how it ended and the last lines it printed, and counts as an
+attempt (and towards `fix_rounds`). The builders and testers are told
+beforehand that this is how their `YARDARM-RUN:` line is tried, so they
+make it set up what a fresh checkout needs, with the tools this machine
+has. The ticket's Checks list shows each try ("Started it: …"), and its
+output is in the ticket's runs folder (`NN-start.log`). It runs again in
+the re-test before merging. With no run command yet it is skipped, and the
+log says so; a run command that only opens a file (`open index.html`) is
+not tried. `start_check = no` turns it off.
 
 ### Code review
 

@@ -183,7 +183,16 @@ def _how_to_run() -> str:
             "that starts it>\n"
             "For a library with nothing to start, give the command that runs "
             "its demo, or its tests. Leave the line out if nothing can run "
-            "yet.")
+            "yet.\n"
+            "Before the ticket is passed, yardarm runs that line itself, the "
+            "way the owner will: from a clean copy of the project's files on "
+            "this machine (nothing that is not part of the project -- no "
+            ".venv, node_modules or build output you made by hand), in a "
+            "terminal, with nothing typed. It must exit with status 0, or "
+            "keep running (a server, a program waiting for input). So it must "
+            "set up whatever a fresh checkout needs, and use what this "
+            "machine has: check the Python, Node or other tool versions here "
+            "(`python3 --version`), not only the ones you may have used.")
 
 
 def _how_to_check(command: str = "") -> str:
