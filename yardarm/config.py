@@ -202,8 +202,9 @@ scheme = turbo
 ; Draw exact colours on a terminal that has 256 of them, so a scheme looks
 ; the same whatever the terminal's own palette is; no uses that palette.
 exact_colours = yes
-; Editor for requirements and long text: blank for the built-in one, or a
-; command line such as "vim" or "nano", or "$EDITOR".
+; Editor for whole files, a project's requirements among them: blank for the
+; built-in one, or a command line such as "vim" or "nano", or "$EDITOR".
+; Tickets, notes and comments are always written in the built-in one.
 editor =
 ; How W opens a file -- a built manual, a PDF, a picture -- in its own
 ; application: blank for the system's default (xdg-open, or open on a Mac),
@@ -389,8 +390,10 @@ class Settings:
 
 def config_base() -> str:
     """Where programs keep their settings folders: $XDG_CONFIG_HOME, or
-    ~/.config."""
-    return os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    ~/.config when it is unset or empty (an empty one would name the
+    directory yardarm was started in)."""
+    return (os.environ.get("XDG_CONFIG_HOME")
+            or os.path.expanduser("~/.config"))
 
 
 def config_dir() -> str:

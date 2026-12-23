@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.3 — 2026-12-23
+
+- Three small faults (DB-055). `XDG_CONFIG_HOME` set but empty no longer
+  puts the settings in a `yardarm/` folder of the directory yardarm was
+  started in: it counts as unset, `~/.config`. The design's Estimate field
+  and its message name `XS`, which was always taken. The `editor` setting's
+  comment says what that editor opens: whole files, a project's
+  requirements among them, not a ticket's text, notes or comments.
+
 ## 0.22.2 — 2026-12-23
 
 - Moving a ticket to Done no longer deletes work that was never committed

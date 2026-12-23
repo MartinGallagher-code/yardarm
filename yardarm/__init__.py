@@ -1,3 +1,3 @@
 """yardarm: a Turbo Vision board that runs coding agents on your tickets."""
 
-__version__ = "0.22.2"
+__version__ = "0.22.3"

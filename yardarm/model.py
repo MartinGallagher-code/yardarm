@@ -203,7 +203,7 @@ DESIGN_FIELDS: Tuple[FieldSpec, ...] = (
               "Anything still undecided; say \"None\" if nothing is.",
               min_items=0, item_chars=0, none_ok=True, required=False),
     FieldSpec("estimate", "Estimate", "text",
-              "S, M, L or XL, then a sentence on why.", min_chars=20),
+              "XS, S, M, L or XL, then a sentence on why.", min_chars=20),
 )
 
 FIELD_BY_KEY = {spec.key: spec for spec in DESIGN_FIELDS}
@@ -269,7 +269,7 @@ def field_problems(spec: FieldSpec, value: Any) -> List[str]:
             problems.append(f"{spec.title} is too thin: {len(text)} "
                             f"characters, needs at least {spec.min_chars}.")
         if spec.key == "estimate" and not ESTIMATE.match(text):
-            problems.append("Estimate must start with S, M, L or XL.")
+            problems.append("Estimate must start with XS, S, M, L or XL.")
         return problems
     items = as_items(value)
     if spec.none_ok and len(items) == 1 and NONE_TEXT.match(items[0]):

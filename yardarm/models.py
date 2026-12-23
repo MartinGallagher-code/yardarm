@@ -5,12 +5,17 @@
 An agent's section in the settings may name models::
 
     [agent:claude]
-    model = sonnet            ; every run, unless a line below says otherwise
-    model_design = fable      ; a stage: design, plan, test, review, ...
+    ; every run, unless a line below says otherwise
+    model = sonnet
+    ; a stage: design, plan, test, review, ...
+    model_design = fable
     model_plan = fable
-    model_simple = sonnet     ; a ticket's complexity, for building,
-    model_moderate = sonnet   ;   testing and reviewing it
+    ; a ticket's complexity, for building, testing and reviewing it
+    model_simple = sonnet
+    model_moderate = sonnet
     model_complex = opus
+
+A comment has a line of its own: after a value it would be part of it.
 
 :func:`choose` picks one for a run: for building, testing and reviewing,
 the ticket's complexity first, then the stage, then ``model``; for any other
