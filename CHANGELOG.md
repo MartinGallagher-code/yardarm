@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.1 — 2026-12-22
+
+- Ticket → Shell in its files (DB-053) opens your shell in the selected
+  ticket's worktree, as `!` on the ticket does; the menu had no entry for
+  it. A ticket with no files of its own (Done and merged, cancelled, or
+  not built yet) opens the workspace, and the shell's first lines say why.
+
 ## 0.22.0 — 2026-12-22
 
 - The start check (DB-050): a code ticket no longer passes testing until

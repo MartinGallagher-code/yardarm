@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.22.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.1  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -366,7 +366,10 @@ work is until it is merged); in the directory the Files view is showing;
 otherwise in the project's `workspace/`. `YARDARM_PROJECT` and
 `YARDARM_WORKSPACE` are set, the second to the worktree or the workspace,
 and the shell's first line says which; `exit` comes back. The agents keep working on the
-project's tickets while you are in either.
+project's tickets while you are in either. On the board, **Ticket → Shell
+in its files** opens the selected ticket's worktree the same way; a ticket
+with no files of its own (Done and merged, cancelled, or not built yet)
+opens the workspace, and the first lines say why.
 
 ## Files
 
