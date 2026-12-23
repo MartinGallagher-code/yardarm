@@ -186,6 +186,13 @@ command = claude -p "Carry out the task described on standard input." --output-f
 read_args = --tools Read,Glob,Grep --permission-mode dontAsk
 write_args = --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write,Glob,Grep
 output = claude-stream-json
+; Models (≡ > Models sets these): model for every run, model_<stage> for a
+; stage (design, plan, implement, test, review, ...), and model_simple,
+; model_moderate, model_complex for building, testing and reviewing a ticket
+; as complex as that.  Blank: the agent's own default.  For example:
+;   model = sonnet
+;   model_design = fable
+;   model_complex = opus
 
 [ui]
 ; Colour scheme: turbo (Borland blue), midnight (black ground), contrast
@@ -229,17 +236,28 @@ class AgentProfile:
     #: run gets it in (see yardarm.agent.AgentRun).
     key_file: str = ""
     key_env: str = ""
+    #: The models chosen for it (DB-049): "" for every run, a stage's name
+    #: ("design"), or a ticket's complexity ("complex").  See
+    #: yardarm.models.choose.
+    models: Dict[str, str] = field(default_factory=dict)
 
-    def argv(self, writes: bool, values: Dict[str, str]) -> list:
+    def argv(self, writes: bool, values: Dict[str, str],
+             model: str = "") -> list:
         """The command line for one run.
 
         ``{mode_args}`` standing alone is replaced by however many arguments
         the mode's string splits into; every other placeholder is replaced in
-        place, inside whatever argument it appears in.
+        place, inside whatever argument it appears in.  ``model``, when
+        given, replaces any model the command names (``--model X``, and the
+        ``…_MODEL=`` settings of an ``env`` in front of it), and goes in as
+        ``--model`` before the mode's arguments.
         """
         mode = shlex.split(self.write_args if writes else self.read_args)
+        tokens = shlex.split(self.command)
+        if model:
+            tokens = _with_model(tokens, model)
         out: list = []
-        for arg in shlex.split(self.command):
+        for arg in tokens:
             if arg == "{mode_args}":
                 out.extend(mode)
                 continue
@@ -247,6 +265,46 @@ class AgentProfile:
                 arg = arg.replace("{" + key + "}", value)
             out.append(arg)
         return out
+
+
+#: The environment settings that name a model for Claude Code, which the
+#: Ollama agents set in front of their command.
+MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+             "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+             "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
+
+
+def _with_model(tokens: list, model: str) -> list:
+    """``tokens`` with ``model`` in place of any model they name, and
+    ``--model model`` before ``{mode_args}`` (or after the program)."""
+    out: list = []
+    skip = False
+    for i, tok in enumerate(tokens):
+        if skip:
+            skip = False
+            continue
+        if tok == "--model" and i + 1 < len(tokens):
+            skip = True
+            continue
+        if tok.startswith("--model="):
+            continue
+        name, eq, _ = tok.partition("=")
+        if eq and name in MODEL_ENV and out and out[0] == "env":
+            out.append(f"{name}={model}")
+            continue
+        out.append(tok)
+    if "{mode_args}" in out:
+        at = out.index("{mode_args}")
+    else:
+        # After `env` and its settings, and the program.
+        at = 0
+        if out and out[0] == "env":
+            at = 1
+            while at < len(out) and "=" in out[at] \
+                    and not out[at].startswith("-"):
+                at += 1
+        at = min(len(out), at + 1)
+    return out[:at] + ["--model", model] + out[at:]
 
 
 @dataclass
@@ -297,7 +355,11 @@ class Settings:
 
     def __post_init__(self) -> None:
         for name, spec in BUILTIN_PROFILES.items():
-            self.profiles.setdefault(name, AgentProfile(name, **spec))
+            self.profiles.setdefault(name, AgentProfile(
+                name, command=spec["command"],
+                read_args=spec.get("read_args", ""),
+                write_args=spec.get("write_args", ""),
+                output=spec.get("output", "text")))
 
     @property
     def root_path(self) -> str:
@@ -541,8 +603,23 @@ def load() -> Settings:
                                   fallback=base.get("write_args", "")).strip(),
             output=output if output in OUTPUT_KINDS else "text",
             key_file=parser.get(section, "key_file", fallback="").strip(),
-            key_env=parser.get(section, "key_env", fallback="").strip())
+            key_env=parser.get(section, "key_env", fallback="").strip(),
+            models=_models(parser, section))
     return settings
+
+
+def _models(parser: configparser.ConfigParser, section: str) -> Dict[str, str]:
+    """The ``model`` and ``model_<role>`` lines of an agent's section."""
+    out: Dict[str, str] = {}
+    for key, value in parser.items(section):
+        value = value.strip()
+        if not value:
+            continue
+        if key == "model":
+            out[""] = value
+        elif key.startswith("model_") and len(key) > 6:
+            out[key[6:]] = value
+    return out
 
 
 def save_value(section: str, key: str, value: str) -> bool:

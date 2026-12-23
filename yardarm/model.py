@@ -331,6 +331,11 @@ class Ticket:
     #: Rounds of fixing given after failing testing ``max_attempts`` times
     #: (DB-033); a person moving the ticket starts it again.
     fix_rounds: int = 0
+    #: How complex the ticket is -- "simple", "moderate" or "complex" -- as
+    #: its designer rated it, and as a person set it, which wins; it can
+    #: choose the model that builds, tests and reviews it (DB-049).
+    complexity: str = ""
+    complexity_owner: str = ""
     retry_after: float = 0.0
     notes: List[Dict[str, Any]] = field(default_factory=list)
     comments: List[Dict[str, Any]] = field(default_factory=list)
@@ -429,6 +434,8 @@ class Ticket:
                        if key in self.design},
             "attempts": self.attempts,
             "fix_rounds": self.fix_rounds,
+            "complexity": self.complexity,
+            "complexity_owner": self.complexity_owner,
             "retry_after": self.retry_after,
             "notes": list(self.notes),
             "comments": list(self.comments),
@@ -473,6 +480,8 @@ class Ticket:
         ticket.design_attempts = int(data.get("design_attempts", 0) or 0)
         ticket.attempts = int(data.get("attempts", 0) or 0)
         ticket.fix_rounds = int(data.get("fix_rounds", 0) or 0)
+        ticket.complexity = _complexity(data.get("complexity"))
+        ticket.complexity_owner = _complexity(data.get("complexity_owner"))
         ticket.retry_after = float(data.get("retry_after", 0) or 0)
         ticket.notes = list(data.get("notes") or [])
         ticket.comments = list(data.get("comments") or [])
@@ -544,3 +553,17 @@ def chapters_to_write(ticket: "Ticket") -> List[int]:
     done = set(ticket.chapters_done)
     return [n for n, chapter in enumerate(outline_chapters(ticket.outline), 1)
             if chapter["file"] not in done]
+
+
+COMPLEXITIES = ("simple", "moderate", "complex")
+
+
+def _complexity(value: object) -> str:
+    """``value`` as one of :data:`COMPLEXITIES`, or ""."""
+    text = str(value or "").strip().lower()
+    return text if text in COMPLEXITIES else ""
+
+
+def complexity_of(ticket: "Ticket") -> str:
+    """How complex ``ticket`` is: a person's say, else its designer's."""
+    return ticket.complexity_owner or ticket.complexity

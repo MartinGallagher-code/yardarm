@@ -745,6 +745,14 @@ def _manual_project(ws, engine, settings, git=False):
         with open(os.path.join(project.workspace_dir, "todo.py"), "w") as f:
             f.write("print('todo')\n")
     engine.start_manual(project, "Martin", manual.MOTIFS[0])
+    # These are about a full book, with its cover, whatever the stub's
+    # program amounts to; the sizes are test_manualsizes.py's (DB-052).
+    engine.program_lines = lambda directory: 100_000
+    book = manual.load_book(project.manual_dir)
+    book["size"] = "book"
+    manual._write_json(os.path.join(project.manual_dir, "book.json"), book)
+    with ws.lock:
+        engine._cover_ticket(project, manual.MOTIFS[0])
     # How the program the manual shows (test_manual.TODO_PROGRAM) runs.
     from test_manual import todo_run_command
     project.run_override = todo_run_command()

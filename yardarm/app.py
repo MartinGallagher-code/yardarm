@@ -32,8 +32,8 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, agy, chat, config, dialogs, files, gemini,
-               helptext, launch, localmodel, manual, model, ollamacloud,
-               oldnames, runcheck, textedit, theme)
+               helptext, launch, localmodel, manual, model, models,
+               ollamacloud, oldnames, runcheck, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
@@ -96,6 +96,7 @@ MENUS: List[dict] = [
         {"sep": True},
         {"label": "~C~olours...", "name": "colours"},
         {"label": "~S~ettings file...", "name": "settings"},
+        {"label": "~M~odels...", "name": "models"},
         {"label": "~O~llama cloud...", "name": "ollama_cloud"},
         {"label": "Google ~G~emini...", "name": "gemini"},
         {"label": "Antigravit~y~ (agy)...", "name": "agy"},
@@ -153,6 +154,7 @@ MENUS: List[dict] = [
         {"label": "Retr~y~ now", "name": "retry_now", "key": "y"},
         {"label": "Cancel tic~k~et...", "name": "cancel", "key": "X"},
         {"label": "~P~riority...", "name": "priority", "key": "+/-"},
+        {"label": "Comple~x~ity...", "name": "complexity"},
         {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
         {"sep": True},
         {"label": "Run o~u~tput...", "name": "output", "key": "o"},
@@ -198,7 +200,7 @@ NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause"
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
-                "ticket_log", "hold", "cancel", "retry_now"}
+                "ticket_log", "hold", "cancel", "retry_now", "complexity"}
 
 #: What each F-key does, per view.
 FKEYS: Dict[str, Dict[int, str]] = {
@@ -571,6 +573,7 @@ class App:
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
             "ollama_cloud": self.a_ollama_cloud, "ask": self.a_ask,
+            "models": self.a_models, "complexity": self.a_complexity,
             "gemini": self.a_gemini,
             "agy": self.a_agy,
             "local_model": self.a_local_model,
@@ -1094,6 +1097,145 @@ class App:
         with self.ws.lock:
             live = {(t.project.slug, t.ticket_id) for t in self.engine.live()}
             return chat.context(target, self.ws, live)
+
+    def a_models(self) -> None:
+        """Choose the models an agent uses: for every run, a stage, or a
+        ticket's complexity (DB-049)."""
+        names = sorted(self.settings.profiles)
+        width = max(len(n) for n in names)
+        picked = dialogs.menu(
+            self.stdscr, "Models",
+            [f"{n:<{width}}  {models.describe(self.settings.profiles[n])}"
+             for n in names],
+            start=names.index(self.settings.agent)
+            if self.settings.agent in names else 0,
+            text="Which agent's models? Each can use one model for every "
+                 "run, one for a stage\n(design, planning, ...), and one "
+                 "for each complexity of ticket it builds and tests.")
+        if picked is None:
+            return
+        name = names[picked]
+        kind = models.kind_of(self.settings.profiles[name])
+        start = 0
+        while True:
+            profile = self.settings.profiles[name]
+            rows: List[str] = []
+            keys: List[str] = []
+            if kind == models.KIND_CLAUDE:
+                rows.append("Preset: Fable to design and plan, Opus for "
+                            "complex tickets, Sonnet for the rest")
+                keys.append("preset")
+            for key, label in models.ROLES:
+                rows.append(f"{label:<40} {profile.models.get(key) or '-'}")
+                keys.append(key)
+            rows.append("Clear every model (the agent's own default)")
+            keys.append("clear")
+            choice = dialogs.menu(
+                self.stdscr, f"Models {theme.glyph('dot')} {name}", rows,
+                start=start,
+                text="For building, testing and code review, a ticket's "
+                     "complexity comes first,\nthen the stage, then every "
+                     "run. - means the line below it decides.")
+            if choice is None:
+                return
+            start = choice
+            key = keys[choice]
+            if key == "preset":
+                values = dict(models.CLAUDE_PRESET)
+            elif key == "clear":
+                if not dialogs.confirm(
+                        self.stdscr, "Models",
+                        f"Clear every model {name} has? It goes back to the "
+                        f"agent's own default."):
+                    continue
+                values = dict.fromkeys(profile.models, "")
+            else:
+                value = self._pick_model(name, kind, key,
+                                         profile.models.get(key, ""))
+                if value is None:
+                    continue
+                values = {key: value}
+            for role, value in values.items():
+                if not config.save_value(f"agent:{name}",
+                                         f"model_{role}" if role else "model",
+                                         value):
+                    dialogs.message(self.stdscr, "Models",
+                                    f"Could not write "
+                                    f"{config.config_path()}.", error=True)
+                    return
+            self.reload_settings()
+            self.say(f"{name}: {models.describe(self.settings.profiles[name])}"
+                     f". The next runs use it.")
+
+    def _pick_model(self, name: str, kind: str, role: str,
+                    current: str) -> Optional[str]:
+        """A model for ``role`` of agent ``name``: "" for none of its own,
+        None when the person goes back."""
+        self.say("Models: getting the models it offers...")
+        offered = models.offered(kind)
+        label = models.role_label(role) or role
+        width = max([len(n) for n, _ in offered] or [0])
+        rows = ["(none: the line above decides)" if role else
+                "(none: the agent's own default)"]
+        rows += [f"{n:<{width}}  {note}".rstrip() for n, note in offered]
+        rows.append("Another model (type its name)...")
+        names = [n for n, _ in offered]
+        start = names.index(current) + 1 if current in names else 0
+        choice = dialogs.menu(
+            self.stdscr, f"{name} {theme.glyph('dot')} {label}", rows,
+            start=start,
+            text={models.KIND_CLAUDE: "Claude Code's aliases always mean the "
+                                      "latest of each model; a full model "
+                                      "name pins one.",
+                  models.KIND_CODEX: "Type the name of a model your Codex "
+                                     "account offers.",
+                  models.KIND_LOCAL: "Your Ollama's models that can call "
+                                     "tools; yardarm makes the long-context "
+                                     "copy the agent needs.",
+                  models.KIND_OLLAMA_CLOUD: "Ollama's cloud models."}.get(
+                kind, "Type the name the agent's --model takes."))
+        if choice is None:
+            return None
+        if choice == 0:
+            return ""
+        if choice == len(rows) - 1:
+            typed = dialogs.prompt(self.stdscr, f"{name} {theme.glyph('dot')} "
+                                   f"{label}", "Model name:", current)
+            if typed is None or not typed.strip():
+                return None
+            value = typed.strip()
+        else:
+            value = names[choice - 1]
+        try:
+            return models.prepare(kind, value)
+        except Exception as exc:                 # Ollama said no
+            dialogs.message(self.stdscr, "Models", f"{value}: {exc}",
+                            error=True)
+            return None
+
+    def a_complexity(self) -> None:
+        """Say how complex a ticket is, or leave it to its designer."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        rated = ticket.complexity or "not rated yet"
+        options = list(model.COMPLEXITIES) + [
+            f"As the designer rated it ({rated})"]
+        current = ticket.complexity_owner
+        choice = dialogs.menu(
+            self.stdscr, f"Complexity {theme.glyph('dot')} {ticket.id}",
+            options,
+            start=model.COMPLEXITIES.index(current) if current else 3,
+            text="It can choose the model that builds, tests and reviews "
+                 "the ticket\n(≡ > Models).")
+        if choice is None:
+            return
+        with self.ws.lock:
+            ticket.complexity_owner = model.COMPLEXITIES[choice] \
+                if choice < 3 else ""
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Complexity set to "
+                        f"{model.complexity_of(ticket) or 'unrated'}")
+        self.say(f"{ticket.id} is {model.complexity_of(ticket) or 'unrated'}.")
 
     def a_ollama_cloud(self) -> None:
         """Set up the agent 'ollama-cloud': Claude Code on Ollama's cloud."""
@@ -1698,8 +1840,12 @@ class App:
                      f"asks for a full pass over it.")
             return
         motif = self._pick_motif(project, "Start a manual: choose its motif")
-        if motif is None:
-            return
+        if motif is not None:
+            self._start_manual(project, motif)
+
+    def _start_manual(self, project: Project, motif: manual.Motif) -> None:
+        """Start the project's manual in ``motif``, once an author is
+        given."""
         author = dialogs.prompt(
             self.stdscr, "Start a manual", "Author, for the title and "
             "copyright pages:",
@@ -1713,11 +1859,18 @@ class App:
     def a_manual_motif(self) -> None:
         project = self.project()
         assert project is not None
-        if not self.engine.has_manual(project):
-            self.say("No manual yet: Manual > Start a manual.")
-            return
         motif = self._pick_motif(project, "Choose the manual's motif")
         if motif is None:
+            return
+        if not self.engine.has_manual(project):
+            # Motifs can be suggested before there is a manual to wear one
+            # (DB-051): offer to start it, rather than seem to do nothing.
+            if dialogs.confirm(
+                    self.stdscr, "Start a manual",
+                    f"{project.name} has no manual yet. Start one in the "
+                    f"{motif.name} motif? A ticket is added to write it, and "
+                    f"agents work on it when the project runs.", default_yes=True):
+                self._start_manual(project, motif)
             return
         self.engine.set_motif(project, motif)
         self.say(f"The manual is now in the {motif.name} motif; Manual > "

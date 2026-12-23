@@ -435,7 +435,8 @@ class Conversation:
             "last_message": base + ".result.md", "workspace": cwd,
             "project": self.target.project.path if self.target.project
             else self.root,
-            "ticket": self.target.ticket_id, "stage": "chat"})
+            "ticket": self.target.ticket_id, "stage": "chat"},
+            self.profile.models.get("", ""))
         if resume:
             argv += ["--resume", resume]
             if not self.session:

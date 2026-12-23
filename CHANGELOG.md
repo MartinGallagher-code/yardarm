@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 — 2026-12-22
+## 0.22.0 — 2026-12-22
 
 - The start check (DB-050): a code ticket no longer passes testing until
   its program starts the way a person starts it. The testers and checks
@@ -19,6 +19,63 @@
   and testers are told beforehand. The ticket's Checks list shows each
   try. `start_check`, `start_minutes` and `start_quiet_seconds` in the
   settings.
+
+## 0.21.0 — 2026-12-22
+
+- A manual is sized to its program (DB-052). There are four sizes: a page,
+  a short guide, a handbook and the full book, which was the only one
+  before, so that a program that prints the answer to 2+2 was given 14
+  chapters in 3 parts. The run that plans the manual reads the program and
+  picks the smallest that tells a user what they need; nobody is asked.
+  yardarm holds it to a ceiling by how much code there is (a page up to
+  150 lines, a guide up to 1,500, a handbook up to 6,000), the check fails
+  a page or guide that runs long, and the reviewer fails padding.
+- The same run chooses the manual's form -- a quick start, how-tos, a
+  reference, a game's rules of play, or another -- and names its parts and
+  chapters to suit, instead of always Getting Started, Guide and
+  Reference.
+- A page or a guide is written whole in one run, with no preface, index,
+  glossary or printed cover, and builds as a short document rather than a
+  book with a title page. Only a book gets a cover ticket, once it is
+  planned, and it waits for the book to be written.
+- The manual's check asks the program for `--help` only when the manual
+  shows a flag to look up. Before, the manual of a program that takes no
+  arguments, and so refuses `--help`, could never pass and ended in
+  Blocked.
+- When merged work takes a program past its manual's ceiling, the next
+  docs ticket plans the manual again. Manuals from before stay as they are
+  until Manual → Update it all, which chooses afresh.
+
+## 0.19.1 — 2026-12-22
+
+- Manual → Choose motif works before there is a manual (DB-051). It lists
+  the motifs, the suggested ones included, and offers to start a manual in
+  the one picked. Before, it only said "No manual yet" on the status line,
+  so after Suggest motifs, whose log line sends you to Choose motif, it
+  looked as if nothing happened.
+
+## 0.19.0 — 2026-12-22
+
+- Choose the models an agent uses (DB-049): one for every run, one for a
+  stage (design, design review, planning, questions, building, testing,
+  code review) and one for each complexity of ticket, so a ticket can be
+  designed by Fable and built by Opus or Sonnet as its complexity asks.
+  ≡ → Models picks the agent, what to set and the model: Claude Code's
+  `fable`, `opus`, `sonnet` and `haiku` (or a full name), Ollama's cloud
+  models, the local Ollama's (making the long-context copy), or a name
+  typed in for Codex and any other agent; a Claude Code agent offers a
+  preset of Fable to design and plan, Opus for complex tickets and Sonnet
+  for the rest. For building, testing and code review the ticket's
+  complexity decides first, then the stage, then every run. The settings
+  keep it as `model`, `model_<stage>` and `model_simple` /
+  `model_moderate` / `model_complex` in the agent's section, and yardarm
+  puts `--model` on each run's command line in place of any model the
+  command names (and of the Ollama agents' `…_MODEL=` settings).
+- The designer rates each ticket's complexity -- simple, moderate or
+  complex -- with its design. The ticket's screen shows it, and Ticket →
+  Complexity sets it yourself, which wins, or hands it back. Each run in a
+  ticket's history names its model, and the log line that starts a run
+  says which.
 
 ## 0.18.0 — 2026-12-21
 

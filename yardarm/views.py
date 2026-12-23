@@ -22,7 +22,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import files, model, theme
+from . import files, manualsizes, model, theme
 from .model import Ticket
 from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
 from .agent import Usage
@@ -839,6 +839,11 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
              (f"{ticket.attempts}/{app.settings.max_attempts}", "panelbright"))
     doc.line(("Created ", "label"), (stamp(ticket.created), "textdim"),
              ("   Updated ", "label"), (stamp(ticket.updated), "textdim"))
+    complexity = model.complexity_of(ticket)
+    if complexity:
+        doc.line(("Complexity ", "label"), (complexity, "panelbright"),
+                 ("   set by you" if ticket.complexity_owner else
+                  "   as the designer rated it", "textdim"))
     if ticket.depends_on:
         parts: DocRow = [("Depends on ", "label")]
         for n, other_id in enumerate(ticket.depends_on):
@@ -959,17 +964,23 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
     if ticket.whole_manual:
         chapters = model.outline_chapters(ticket.outline)
         done = set(ticket.chapters_done)
-        doc.heading(f"Outline ({len(done & {c['file'] for c in chapters})} "
-                    f"of {plural(len(chapters), 'chapter')} written)"
-                    if chapters else "Outline")
+        one = manualsizes.small(manualsizes.of(ticket.outline))
+        doc.heading("Outline" if one or not chapters else
+                    f"Outline ({len(done & {c['file'] for c in chapters})} "
+                    f"of {plural(len(chapters), 'chapter')} written)")
         if not chapters:
-            doc.para("Not outlined yet: the first step plans the book, then "
-                     "a writer for each chapter writes it and an editor "
-                     "makes it one book.", "textdim")
+            doc.para("Not outlined yet: the first step chooses how big the "
+                     "manual should be and its form, and plans it.",
+                     "textdim")
+        elif ticket.outline.get("size"):
+            doc.para(f"A {manualsizes.of(ticket.outline).name}"
+                     + (f": {ticket.outline['form']}"
+                        if ticket.outline.get("form") else ""), "text", 2)
         if ticket.outline.get("story"):
             doc.para(f"Worked story: {ticket.outline['story']}", "text", 2)
         for part in ticket.outline.get("parts") or []:
-            doc.para(str(part.get("title", "")), "subheading", 2)
+            if part.get("title"):
+                doc.para(str(part["title"]), "subheading", 2)
             for chapter in part.get("chapters") or []:
                 mark = theme.glyph("check") if chapter["file"] in done \
                     else theme.glyph("dot")
@@ -1023,7 +1034,8 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                  (f"{stamp(started)}  {took:>7}  ", "textdim"),
                  (f"{tokens(used.tokens) if used.reported else '-':>6} tok  ",
                   "textdim"),
-                 (outcome, role))
+                 (outcome, role),
+                 (f"  {run['model']}" if run.get("model") else "", "textdim"))
     return doc.rows
 
 

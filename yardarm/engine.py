@@ -68,8 +68,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import (branches, guard, launch, manual, model, procs, prompts,
-               runcheck, startcheck)
+from . import (branches, guard, launch, manual, manualsizes, model, models,
+               procs, prompts, runcheck, startcheck)
 from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -647,7 +647,9 @@ class Engine:
                 return model.STAGE_IMPLEMENT
             if not model.outline_chapters(ticket.outline):
                 return model.STAGE_OUTLINE
-            if model.chapters_to_write(ticket):
+            # A small manual has one writer, who does it all (DB-052).
+            if not manualsizes.small(manualsizes.of(ticket.outline)) \
+                    and model.chapters_to_write(ticket):
                 return model.STAGE_CHAPTER
             return model.STAGE_EDIT
         if ticket.design_in_review:
@@ -818,16 +820,19 @@ class Engine:
             folder = os.path.join(cwd or project.workspace_dir,
                                   manual.MANUAL_DIR)
             problems = manual.check(folder)
+            book = manual.load_book(folder)
+            size, form = manualsizes.of(book), manualsizes.form_of(book)
             if stage == model.STAGE_OUTLINE:
-                return prompts.outline_prompt(project.name, requirements,
-                                              ticket, others, problems,
-                                              conventions=rules)
+                return prompts.outline_prompt(
+                    project.name, requirements, ticket, others, problems,
+                    conventions=rules,
+                    lines=self.program_lines(os.path.dirname(folder)))
             if stage == model.STAGE_EDIT:
-                return prompts.edit_prompt(project.name, requirements,
-                                           ticket, others, problems,
-                                           ticket.outline,
-                                           own_branch=own_branch,
-                                           conventions=rules)
+                write = prompts.small_manual_prompt if manualsizes.small(
+                    manualsizes.of(ticket.outline)) else prompts.edit_prompt
+                return write(project.name, requirements, ticket, others,
+                             problems, ticket.outline,
+                             own_branch=own_branch, conventions=rules)
             cover = ""
             if ticket.title.startswith(manual.COVER_TITLE):
                 motif = manual.load_motif(folder) or manual.MOTIFS[0]
@@ -838,12 +843,14 @@ class Engine:
                 return prompts.docs_review_prompt(project.name, requirements,
                                                   ticket, others, problems,
                                                   cover=cover,
-                                                  conventions=rules)
+                                                  conventions=rules,
+                                                  size=size, form=form)
             return prompts.docs_write_prompt(project.name, requirements,
                                              ticket, others, problems,
                                              own_branch=own_branch,
                                              cover=cover,
-                                             conventions=rules)
+                                             conventions=rules,
+                                             size=size, form=form)
         if stage == model.STAGE_IMPLEMENT:
             return prompts.implement_prompt(project.name, requirements,
                                             ticket, others,
@@ -928,6 +935,9 @@ class Engine:
             self.agent_for(project, stage) if ticket is not None
             else project.agent)
         shares = self._shares(project, ticket, stage, room)
+        chosen_model = models.choose(
+            profile, stage,
+            model.complexity_of(ticket) if ticket is not None else "")
         now = time.time()
         if ticket is not None and ticket.column == model.BACKLOG and \
                 stage in (model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
@@ -950,13 +960,15 @@ class Engine:
                 "project": project.path,
                 "ticket": owner,
                 "stage": stage,
-            })
+            }, chosen_model)
             if ticket is not None:
                 record: Dict[str, Any] = {
                     "n": n, "stage": stage, "agent": profile.name,
                     "started": now, "ended": None, "outcome": "running",
                     "log": os.path.relpath(base + ".log", project.path),
                 }
+                if chosen_model:
+                    record["model"] = chosen_model
                 if share is not None:
                     record.update(part=share[0], parts=share[1],
                                   criteria=share[2])
@@ -994,7 +1006,8 @@ class Engine:
         verb = model.STAGE_VERBS[stage].capitalize()
         project.log(owner if ticket is not None else "",
                     LOG_EVENT, f"{verb} started with {profile.name} "
-                               f"({task.what()})")
+                               + (f"on {chosen_model} " if chosen_model else "")
+                               + f"({task.what()})")
         self.tasks[task.key] = task
         self.spawn(lambda: self._execute(task))
         return task
@@ -1583,6 +1596,9 @@ class Engine:
             if value:
                 merged[key] = value
         ticket.design = merged
+        rated = prompts.parse_complexity(result.final)
+        if rated:
+            ticket.complexity = rated
         problems = model.design_problems(merged)
         self._close_run(ticket, task.number,
                         "complete" if not problems else "short")
@@ -2071,9 +2087,12 @@ class Engine:
         """A whole manual's outline: kept on the ticket and listed in
         book.json, for the chapters' writers."""
         outline = prompts.parse_outline(result.final) if result.ok else None
-        if outline is None:
+        directory = task.cwd or project.workspace_dir
+        lines = self.program_lines(directory)
+        wrong = manualsizes.settle(outline, lines) if outline else ""
+        if outline is None or wrong:
             self._close_run(ticket, task.number, "failed")
-            reason = result.failure() if not result.ok else \
+            reason = result.failure() if not result.ok else wrong or \
                 "the answer held no outline (one JSON object with parts " \
                 "and chapters)"
             self._fail(project, ticket, task, reason)
@@ -2082,18 +2101,43 @@ class Engine:
         ticket.outline = outline
         ticket.chapters_done = []
         ticket.retry_after = 0.0
-        manual.apply_outline(os.path.join(task.cwd or project.workspace_dir,
-                                          manual.MANUAL_DIR), outline)
+        folder = os.path.join(directory, manual.MANUAL_DIR)
+        manual.apply_outline(folder, outline, lines)
+        size = manualsizes.of(outline)
+        small = manualsizes.small(size)
+        shape = f"a {size.name}" + (f" ({outline['form']})"
+                                    if outline.get("form") else "")
         chapters = model.outline_chapters(outline)
         project.comment(ticket, model.AUTHOR_AGENT,
-                        f"Outline: {plural(len(chapters), 'chapter')} in "
-                        f"{plural(len(outline['parts']), 'part')}.\n\n"
+                        f"Outline: {plural(len(chapters), 'chapter')}"
+                        + ("" if small else
+                           f" in {plural(len(outline['parts']), 'part')}")
+                        + f". It is to be {shape}.\n\n"
                         + prompts.outline_text(outline), stage=task.stage)
         project.save_ticket(ticket)
         project.log(ticket.id, LOG_OK,
-                    f"Outlined by {task.agent}: "
-                    f"{plural(len(chapters), 'chapter')}, each to be "
-                    f"written by a writer of its own")
+                    f"Outlined by {task.agent} as {shape}: "
+                    f"{plural(len(chapters), 'chapter')}, "
+                    + ("written in one run" if small else
+                       "each to be written by a writer of its own"))
+        if size.full and not self._has_cover(project, folder):
+            motif = manual.load_motif(project.manual_dir) or manual.MOTIFS[0]
+            cover = self._cover_ticket(project, motif)
+            # It takes its words, and the check, from the finished book.
+            cover.depends_on = [ticket.id]
+            project.save_ticket(cover)
+
+    def program_lines(self, directory: str) -> int:
+        """How much program there is, to size its manual by."""
+        return manualsizes.measure(directory, stop=20_000)
+
+    @staticmethod
+    def _has_cover(project: Project, folder: str) -> bool:
+        """Whether the manual has a printed cover, or a ticket to draw it."""
+        return os.path.exists(os.path.join(folder, "cover.latex")) or any(
+            t.is_docs and t.title.startswith(manual.COVER_TITLE)
+            and t.column != model.CANCELLED
+            for t in project.tickets.values())
 
     def _settle_chapters(self, project: Project, ticket: Ticket,
                          task: Task) -> None:
@@ -2501,17 +2545,13 @@ class Engine:
             ticket = project.new_ticket(
                 "Manual: write the first edition",
                 "Write the program's manual from its code and "
-                "documentation: a preface, Getting Started (what it is, "
-                "installing, a first use), a Guide that follows one worked "
-                "example through every feature, and a Reference of every "
-                "command, option, setting, file and exit status, with a "
-                "glossary and index marks throughout. Fill in book.json's "
-                "subtitle, blurb, cover lines and the software's version, "
-                "licence and repository from the project.",
+                "documentation: what it is, how to install and run it, and "
+                "everything a user needs to use it. As small as will do "
+                "that: a page for a program with one job, a book only for a "
+                "large one. Fill in book.json's facts from the project.",
                 actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
             ticket.whole_manual = True
             project.save_ticket(ticket)
-            self._cover_ticket(project, motif)
             project.log("", LOG_OK, f"Manual started, in the "
                                     f"{motif.name} motif")
         self.wake()
@@ -2524,8 +2564,9 @@ class Engine:
                 "Manual: check every chapter against the program",
                 "Read the program as it is now and go over the whole manual "
                 "against it: every command, option, setting, output and "
-                "exit status in the guide and the reference, the glossary "
-                "and the index. Fix what has drifted, add what is missing, "
+                "exit status it gives. Settle again how big it should be: "
+                "as small as tells a user what they need. "
+                "Fix what has drifted, add what is missing, "
                 "and take out what the program no longer does.",
                 actor=model.AUTHOR_HUMAN, kind=model.KIND_DOCS)
             ticket.whole_manual = True
@@ -2539,7 +2580,9 @@ class Engine:
             self._commit_manual(project, f"yardarm: the manual's motif is "
                                          f"now {motif.name}")
             project.log("", LOG_OK, f"Manual motif set to {motif.name}")
-            self._cover_ticket(project, motif)
+            book = manual.load_book(project.manual_dir)
+            if manualsizes.of(book).full and not manualsizes.pending(book):
+                self._cover_ticket(project, motif)
         self.wake()
 
     def _cover_ticket(self, project: Project, motif: manual.Motif) -> Ticket:
@@ -2552,6 +2595,8 @@ class Engine:
             f"cover's art (manual/cover.svg) in the {motif.name} motif: "
             f"{motif.description}")
         waiting = [t for t in project.tickets_in(model.BACKLOG)
+                   + [t for t in project.tickets_in(model.BLOCKED)
+                      if t.waiting]
                    if t.is_docs and t.title.startswith(manual.COVER_TITLE)
                    and not t.runs]
         if waiting:
@@ -2621,6 +2666,10 @@ class Engine:
                              f"{n}. {c}" for n, c in enumerate(criteria, 1)))
         entry = {"ticket": merged.id, "title": merged.title,
                  "criteria": criteria}
+        # A program that has outgrown its manual has it planned again.
+        replan = manualsizes.outgrown(
+            manual.load_book(project.manual_dir),
+            self.program_lines(project.workspace_dir))
         if code:
             shown = ", ".join(code[:25]) + (" ..." if len(code) > 25 else "")
             lines.append(f"Files changed: {shown}")
@@ -2633,6 +2682,7 @@ class Engine:
             ticket.description = (ticket.description.rstrip() + "\n\n"
                                   + section)
             ticket.checklist.append(entry)
+            ticket.whole_manual = ticket.whole_manual or replan
             project.save_ticket(ticket)
             project.log(ticket.id, LOG_EVENT, f"{merged.id} added to the "
                                               f"manual's follow-up")
@@ -2640,11 +2690,12 @@ class Engine:
         ticket = project.new_ticket(
             FOLLOW_UP_TITLE,
             "Work below has been merged into the program. Bring the "
-            "manual up to date with it: the guide where users meet each "
-            "change, the reference where it is listed, the glossary and "
-            "the index. Read the code for the details.\n\n" + section,
+            "manual up to date with it, wherever it tells users of what "
+            "changed, and no longer than it needs to be. Read the code for "
+            "the details.\n\n" + section,
             actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
         ticket.checklist.append(entry)
+        ticket.whole_manual = replan
         project.save_ticket(ticket)
         project.log(ticket.id, LOG_EVENT, f"Docs follow-up for {merged.id}")
 

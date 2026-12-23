@@ -992,6 +992,37 @@ def test_a_manual_is_started_checked_and_built(app, monkeypatch):
     assert opened == [built]
 
 
+def test_choosing_a_suggested_motif_with_no_manual_starts_one(
+        app, monkeypatch):
+    import json
+    from dataclasses import replace
+    from yardarm import manual
+    project = project_with_board(app)
+    slate = replace(manual.MOTIFS[0], key="slate", name="Schoolroom Slate",
+                    source="suggested")
+    with open(project.motifs_file, "w", encoding="utf-8") as handle:
+        json.dump({"motifs": [slate.to_dict()]}, handle)
+    # Esc on the list, No, and Esc at the author each start nothing.
+    for answers in ({"menu": [None]}, {"menu": [0], "confirm": [False]},
+                    {"menu": [0], "confirm": [True], "prompt": [None]}):
+        scripted = ScriptedDialogs(monkeypatch, **answers)
+        app.act("manual_motif")
+        assert not app.engine.has_manual(project)
+        assert not project.tickets
+        assert "Schoolroom Slate (suggested)" in scripted.seen[0][2][0]
+    # Yes, and an author: the manual starts in that motif.
+    scripted = ScriptedDialogs(monkeypatch, menu=[0], confirm=[True],
+                               prompt=["Martin"])
+    app.act("manual_motif")
+    assert "no manual yet" in scripted.seen[1][2]
+    assert manual.load_motif(project.manual_dir).name == "Schoolroom Slate"
+    assert any(t.is_docs for t in project.tickets.values())
+    # With a manual, it changes the motif and asks nothing more.
+    ScriptedDialogs(monkeypatch, menu=[2])
+    app.act("manual_motif")
+    assert manual.load_motif(project.manual_dir).key == "rack-room"
+
+
 def test_describing_a_motif_asks_an_agent(app, monkeypatch):
     project = project_with_board(app)
     calls = []

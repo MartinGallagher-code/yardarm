@@ -48,7 +48,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import model
+from . import manualsizes, model
 from .guard import DEFAULT_TEST_FILES
 from .model import DESIGN_FIELDS, Ticket
 from .util import stamp
@@ -343,7 +343,12 @@ def design_prompt(name: str, requirements: str, ticket: Ticket,
         "# Your answer\nYour final message must be exactly one JSON object "
         "with the keys " + ", ".join(f'"{s.key}"' for s in DESIGN_FIELDS)
         + ". Text fields are strings (Markdown is fine); list fields are "
-        "arrays of strings. No prose before or after the object. If the "
+        "arrays of strings. Add the key \"complexity\": \"simple\" (a small, "
+        "contained change a few files deep, with obvious tests), "
+        "\"moderate\" (several parts or files, some care needed) or "
+        "\"complex\" (new structure, many parts, subtle behaviour, or risky "
+        "to get wrong) -- it chooses the model that builds and tests the "
+        "ticket. No prose before or after the object. If the "
         "ticket truly cannot be designed without a decision from the "
         "project owner, still fill in everything you can and add the key "
         "\"blocking_question\" with the question to ask.",
@@ -907,6 +912,58 @@ How it is written:
   than promise it."""
 
 
+#: The same for a manual with no parts (manualsizes: a page, a guide).
+SMALL_RULES = """\
+The manual is short, and kept in `manual/` in the current directory:
+
+- `manual/book.json`: its facts and reading order. Keep `title`, `subtitle`,
+  `author`, `edition`, `year`, `licence` and the `software` block (name,
+  version, licence, repository) true. `parts` holds one entry listing the
+  chapters' files in order; every chapter file must be listed, and every
+  listed file must exist. yardarm sets `size` and `form`: leave them.
+- `manual/chapters/NN-name.md`: one chapter each. The first line is
+  `# Chapter Title {#chapter-id}`, with an id that is unique. Sections are
+  `## Section Title {#chapter-section}`. Link to one with
+  `[its title](#its-id)`. No index marks.
+- `manual/motif.json` is its look. Do not change it unless the ticket asks.
+- Pandoc Markdown only: fenced code blocks with a language, pipe tables,
+  lists, **bold**, *italic*. No HTML, no TeX, no `$` maths.
+
+How it is written:
+
+- As short as it can be and still tell a user everything they need. Say a
+  thing once. Leave out how the program is built inside, what it does not
+  do, and advice a capable reader does not need.
+- Plain, exact prose. Every command shown is one the program really accepts;
+  every output shown is what it really prints (run it when you can). Never
+  invent a flag or a behaviour: read the code.
+- yardarm checks this itself. Every flag in a `bash`, `sh` or `console`
+  block that runs the program must be one its `--help` lists. Mark a shell
+  block `{.run}` (```` ```bash {.run} ````) when the block right after it
+  shows exactly what it prints: yardarm runs it in the project's directory
+  and compares.
+- No placeholders: no TODO, TBD or "coming soon"."""
+
+
+def manual_rules(size: Optional[manualsizes.Size] = None,
+                 form: str = "") -> str:
+    """The rules for a manual of ``size`` in ``form`` (DB-052)."""
+    size = size or manualsizes.BOOK
+    head = f"This manual is a {size.name}. {size.shape}"
+    if size.aim:
+        head += (f" Aim for about {size.aim} words in all; more than "
+                 f"{size.most} fails its check.")
+    if form:
+        head += (f"\nIts form: {form}. Where the rules below describe parts "
+                 f"or chapters of another form, the form wins.")
+    if size is manualsizes.BOOK and not form:
+        return MANUAL_RULES
+    if manualsizes.small(size):
+        return head + "\n\n" + SMALL_RULES
+    return (head + "\nThis goes before anything below that describes a "
+            "larger or differently shaped book.\n\n" + MANUAL_RULES)
+
+
 def cover_rules(motif: str) -> str:
     """What drawing the cover asks for, with the motif to draw it in."""
     from .cover_template import COVER_LATEX
@@ -956,7 +1013,10 @@ def _manual_problems(problems: List[str]) -> str:
 def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
                       others: List[Ticket], problems: List[str],
                       own_branch: bool = False, cover: str = "",
-                      conventions: str = "") -> str:
+                      conventions: str = "",
+                      size: Optional[manualsizes.Size] = None,
+                      form: str = "") -> str:
+    brief = manualsizes.small(size or manualsizes.BOOK)
     return _join(
         f"You are the technical author of the manual for the software "
         f"project \"{name}\". Its code is in the current directory and its "
@@ -965,7 +1025,7 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         "the manual describes what the code does, not what anyone hopes.",
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
-        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# How the manual is laid out and written\n" + manual_rules(size, form),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
@@ -976,9 +1036,13 @@ def docs_write_prompt(name: str, requirements: str, ticket: Ticket,
         "# What to do\n"
         "- Change only the manual: files under `manual/`. Do not change the "
         "program.\n"
-        "- Update every chapter the change touches: the guide where users "
-        "meet it, the reference where it is listed, the glossary for new "
-        "terms, and index marks for everything a reader would look up.\n"
+        + ("- Change what the ticket touches and no more, and keep the "
+           "manual as short as it is: fold new things in, and add a chapter "
+           "only when nothing else will do.\n" if brief else
+           "- Update every chapter the change touches: the guide where users "
+           "meet it, the reference where it is listed, the glossary for new "
+           "terms, and index marks for everything a reader would look up.\n")
+        +
         "- If the discussion reports review feedback or failed checks, fix "
         "exactly that.\n"
         + _sharing(own_branch),
@@ -1002,10 +1066,11 @@ def outline_text(outline: Dict[str, Any], mark: str = "") -> str:
     the chapter the reader writes."""
     lines = []
     if outline.get("story"):
-        lines += ["The Guide's worked story: " + str(outline["story"]), ""]
+        lines += ["The worked story: " + str(outline["story"]), ""]
     number = 0
     for part in outline.get("parts") or []:
-        lines.append(f"Part: {part.get('title', '')} ({part.get('file', '')})")
+        if part.get("file"):
+            lines.append(f"Part: {part.get('title', '')} ({part['file']})")
         for chapter in part.get("chapters") or []:
             number += 1
             you = "   <- yours" if chapter.get("file") == mark else ""
@@ -1017,19 +1082,25 @@ def outline_text(outline: Dict[str, Any], mark: str = "") -> str:
 
 def outline_prompt(name: str, requirements: str, ticket: Ticket,
                    others: List[Ticket], problems: List[str],
-                   conventions: str = "") -> str:
-    """The first of a whole manual's steps: its plan, chapter by chapter."""
+                   conventions: str = "", lines: int = 0) -> str:
+    """The first of a whole manual's steps: its size and form, and its
+    plan, chapter by chapter, for a program of about ``lines`` lines."""
+    top = manualsizes.rank(manualsizes.ceiling(lines))
+    sizes = "|".join(size.key for size in manualsizes.SIZES[:top + 1])
     return _join(
         f"You are the editor planning the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual, "
-        "as far as it goes, in `manual/`. Before anyone writes, plan the "
-        "whole book: each chapter will be written by a writer of its own, "
-        "side by side with the others, from your plan alone, so it must say "
+        "as far as it goes, in `manual/`. Before anyone writes, decide how "
+        "big it should be and what form it should take, and plan the "
+        "whole book: the writers work from your plan alone (a longer "
+        "manual's chapters each have a writer of their own, side by side), "
+        "so it must say "
         "exactly what each chapter covers. Read the code first, then any "
         "chapters there are. Do not create, change or delete any file. " + READ_ONLY,
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
-        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# Choose its size\n" + manualsizes.choosing(lines),
+        "# Choose its form\n" + manualsizes.forms(),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
@@ -1037,22 +1108,26 @@ def outline_prompt(name: str, requirements: str, ticket: Ticket,
         _discussion(ticket),
         "# The manual's check, as it stands\n" + _manual_problems(problems),
         "# What to do\n"
-        "- Lay out the parts (usually Getting Started, Guide and Reference) "
-        "and, in reading order, their chapters: every chapter the book "
-        "needs, and the chapters there are now that it should keep (with "
-        "their files). The preface stays as front matter: leave it out.\n"
+        "- Read the program and settle the size and the form first.\n"
+        "- Lay out the parts and, in reading order, their chapters: every "
+        "chapter that size and form need and none they do not, and the "
+        "chapters there are now that it should keep (with "
+        "their files). A page or a guide has one part, whose title and file "
+        "are empty. A book's preface stays as front matter: leave it out.\n"
         "- For each chapter give its file (`chapters/NN-name.md`, numbered "
         "in reading order), its title, its id (unique, lower case, "
         "hyphens) and what it covers: the commands, options, settings, "
         "files and behaviour it describes, in a few sentences, so that no "
         "two chapters cover the same thing and nothing is left out.\n"
-        "- Give the Guide's worked story: the one example a reader follows "
-        "from chapter to chapter, with the names and data it uses, so every "
-        "writer tells the same story.\n"
-        f"- At most {MAX_CHAPTERS} chapters; a glossary last.",
+        "- If one example runs through several chapters, give it as the "
+        "story: the names and data it uses, so every writer tells the same "
+        "one. Otherwise leave the story empty.\n"
+        "- Part files are `parts/N-name.md`; a glossary, if there is one, "
+        "comes last.",
         "# Your answer\nYour final message must be exactly one JSON object, "
         "with nothing before or after it:\n"
-        '{"story": "...", "parts": [{"title": "Getting Started", '
+        f'{{"size": "{sizes}", "form": "...", '
+        '"story": "...", "parts": [{"title": "Getting Started", '
         '"file": "parts/1-getting-started.md", "chapters": [{"file": '
         '"chapters/01-first-steps.md", "title": "First Steps", "id": '
         '"first-steps", "covers": "..."}]}]}',
@@ -1095,18 +1170,71 @@ def parse_outline(text: str) -> Optional[Dict[str, Any]]:
                           "chapters": chapters})
     if not parts:
         return None
-    return {"story": " ".join(str(obj.get("story") or "").split()),
-            "parts": parts}
+    out = {"story": " ".join(str(obj.get("story") or "").split()),
+           "parts": parts}
+    for key in ("size", "form"):
+        if isinstance(obj.get(key), str) and obj[key].strip():
+            out[key] = obj[key].strip()
+    return out
 
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def _outline_shape(outline: Dict[str, Any]
+                   ) -> Tuple[manualsizes.Size, str]:
+    return manualsizes.of(outline), manualsizes.form_of(outline)
+
+
+def small_manual_prompt(name: str, requirements: str, ticket: Ticket,
+                        others: List[Ticket], problems: List[str],
+                        outline: Dict[str, Any], own_branch: bool = False,
+                        conventions: str = "") -> str:
+    """The one writer of a manual too small to share out (DB-052)."""
+    size, form = _outline_shape(outline)
+    return _join(
+        f"You are the technical author of the manual for the software "
+        f"project \"{name}\": a {size.name}. Its code is in the current "
+        "directory and its manual in `manual/`. Write the manual, whole, "
+        "from the outline below. Read the code first: the manual says what "
+        "the code does.",
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# How the manual is laid out and written\n"
+        + manual_rules(size, form),
+        "# Other tickets in this project (context only)\n"
+        + _others(others, ticket.id),
+        "# Your ticket\n" + _ticket_header(ticket),
+        _notes(ticket),
+        _discussion(ticket),
+        "# The outline\n" + outline_text(outline),
+        "# The manual's check\n" + _manual_problems(problems),
+        "# What to do\n"
+        "- Write every chapter the outline lists, in its file. Files there "
+        "already are brought in step with the program, not started over; "
+        "delete chapter files the outline no longer lists.\n"
+        "- Fill in book.json's facts from the project, and a one-paragraph "
+        "`blurb`.\n"
+        "- Read it through once more and cut what a user would not miss.\n"
+        "- If the discussion reports review feedback or failed checks, fix "
+        "exactly that.\n"
+        "- Change only the manual: files under `manual/`.\n"
+        + _sharing(own_branch),
+        "# Your answer\nSummarise what you wrote. Then end your final "
+        "message with one line of its own, exactly:\n"
+        f"{RESULT_MARK} DONE\n"
+        "or, if you cannot finish without a decision from the project "
+        "owner:\n"
+        f"{RESULT_MARK} BLOCKED: {BLOCKED_HINT}",
+    )
+
+
 def chapter_prompt(name: str, requirements: str, ticket: Ticket,
                    outline: Dict[str, Any], chapter: Dict[str, str],
                    own_branch: bool = False, conventions: str = "") -> str:
     """One writer of a whole manual: one chapter, from the outline."""
+    size, form = _outline_shape(outline)
     return _join(
         f"You are one of several technical authors writing the manual for "
         f"the software project \"{name}\" at the same time. Its code is in "
@@ -1116,7 +1244,7 @@ def chapter_prompt(name: str, requirements: str, ticket: Ticket,
         "chapter describes first: the manual says what the code does.",
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
-        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# How the manual is laid out and written\n" + manual_rules(size, form),
         "# The ticket\n" + _ticket_header(ticket),
         _notes(ticket),
         "# The book's outline\n" + outline_text(outline, chapter["file"]),
@@ -1149,6 +1277,7 @@ def edit_prompt(name: str, requirements: str, ticket: Ticket,
                 outline: Dict[str, Any], own_branch: bool = False,
                 conventions: str = "") -> str:
     """The last of a whole manual's steps: one editor over every chapter."""
+    size, form = _outline_shape(outline)
     return _join(
         f"You are the editor of the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual in "
@@ -1156,7 +1285,7 @@ def edit_prompt(name: str, requirements: str, ticket: Ticket,
         "of its own working from the outline below. Make it one book.",
         "# Project requirements\n" + _requirements(requirements),
         _conventions(conventions),
-        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# How the manual is laid out and written\n" + manual_rules(size, form),
         "# Other tickets in this project (context only)\n"
         + _others(others, ticket.id),
         "# Your ticket\n" + _ticket_header(ticket),
@@ -1191,7 +1320,7 @@ def edit_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
-def _checklist(ticket: Ticket) -> str:
+def _checklist(ticket: Ticket, brief: bool = False) -> str:
     """A follow-up docs ticket's checklist: the merged tickets' acceptance
     criteria, each ticket's under its own heading."""
     blocks = []
@@ -1209,9 +1338,12 @@ def _checklist(ticket: Ticket) -> str:
     return ("# Your checklist: the merged tickets' acceptance criteria\n"
             "Each is behaviour the program now has. For every criterion a "
             "user can see -- a command, an option, a setting, an output, a "
-            "message, a file -- find where the manual covers it: in the "
-            "guide, where a user meets it; in the reference, where it is "
-            "listed; and in the index. A criterion no user can see (how the "
+            "message, a file -- find where the manual covers it"
+            + (". A few words are enough" if brief else
+               ": in the "
+               "guide, where a user meets it; in the reference, where it is "
+               "listed; and in the index")
+            + ". A criterion no user can see (how the "
             "code is built inside) needs nothing.\n\n"
             + "\n\n".join(blocks))
 
@@ -1219,14 +1351,18 @@ def _checklist(ticket: Ticket) -> str:
 def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
                        others: List[Ticket], problems: List[str],
                        cover: str = "",
-                       conventions: str = "") -> str:
+                       conventions: str = "",
+                       size: Optional[manualsizes.Size] = None,
+                       form: str = "") -> str:
+    brief = manualsizes.small(size or manualsizes.BOOK)
+    where = "the manual" if brief else "the guide, the reference or the index"
     return _join(
         f"You are the reviewer of the manual for the software project "
         f"\"{name}\". Its code is in the current directory and its manual "
         f"in `manual/`. Ticket {ticket.id} changed the manual; your job is "
         "to check that the manual is now true to the program and complete "
         "for what the ticket covers.",
-        "# How the manual is laid out and written\n" + MANUAL_RULES,
+        "# How the manual is laid out and written\n" + manual_rules(size, form),
         _conventions(conventions),
         "# The ticket\n" + _ticket_header(ticket),
         ("# The cover\n" + cover + "\n\nFor this ticket, check that "
@@ -1236,16 +1372,20 @@ def docs_review_prompt(name: str, requirements: str, ticket: Ticket,
         if cover else "",
         _notes(ticket),
         _discussion(ticket),
-        _checklist(ticket),
+        _checklist(ticket, brief),
         "# The manual's check\n" + _manual_problems(problems),
         "# What to do\n"
         "- Check every command, option, setting and output the changed "
         "chapters show against the code; run them where you can.\n"
-        "- Check that what the ticket covers is in the guide, the reference "
-        "and the index.\n"
+        + ("- Check that what the ticket covers is there, and that the "
+           "manual is no longer than it needs to be: padding, repetition or "
+           "a chapter the program does not need is a FAIL. Do not ask for "
+           "more than its size allows.\n" if brief else
+           "- Check that what the ticket covers is in the guide, the "
+           "reference and the index, as far as the manual has them.\n")
         + ("- Go through the checklist one criterion at a time. Any "
-           "criterion a user can see that is missing from the guide, the "
-           "reference or the index is a FAIL: name each one and where it "
+           f"criterion a user can see that is missing from {where} "
+           "is a FAIL: name each one and where it "
            "is missing (\"TA-003 criterion 2: not in the reference or the "
            "index\").\n" if any(e.get("criteria") for e in ticket.checklist)
            else "")
@@ -1478,6 +1618,15 @@ def parse_design(text: str) -> Tuple[Dict[str, Any], str]:
         return {}, ""
     question = str(obj.get("blocking_question") or "").strip()
     return model.normalise_design(obj), question
+
+
+def parse_complexity(text: str) -> str:
+    """The complexity a design answer rates its ticket, or ""."""
+    obj = extract_json(text, tuple(model.DESIGN_KEYS))
+    if obj is None:
+        return ""
+    value = str(obj.get("complexity") or "").strip().lower()
+    return value if value in model.COMPLEXITIES else ""
 
 
 def parse_plan(text: str) -> List[Dict[str, Any]]:

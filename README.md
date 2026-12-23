@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.20.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -457,20 +457,42 @@ workspace/manual/
 
 Chapters are Pandoc Markdown with an id on every heading and index marks,
 `[]{.ix t="term!subterm; other term"}`, before the sentences a reader
-looking a term up should land on. The usual parts are Getting Started, a
-Guide that follows one worked example through every feature, and a
-Reference of every command, option, setting, file and exit status, with a
-glossary.
+looking a term up should land on.
+
+**Its size and form** are not asked of you: the run that plans the manual
+reads the program and chooses them, the smallest size that tells a user
+what they need.
+
+| Size | For | What it is |
+|---|---|---|
+| page | a program with one job | one chapter, about 300 words: what it is, how to run it, what it prints |
+| guide | a small program | two to four short chapters, about 1,200 words, no parts |
+| handbook | several features, options to look up | four to eight chapters in two or three parts, and an index |
+| book | a large program | parts, a preface, a glossary, an index and a printed cover; up to 40 chapters |
+
+The form is how it talks to its reader: a quick start, a walkthrough,
+how-tos, a reference, a game's rules of play, a guide and reference, or
+another that suits the program better; its parts and chapters are named to
+match. yardarm also sets a ceiling by how much code there is (blank lines
+and tests left out): a page up to 150 lines, a guide up to 1,500, a
+handbook up to 6,000. An outline above it goes back to be planned smaller,
+and the check fails a page or a guide that runs long. When merged work
+takes the program past its ceiling, the next docs ticket plans the manual
+again. The choice is kept in `book.json` (`size`, `form`); a manual from
+before there were sizes stays the book it is until **Update it all**,
+which chooses afresh.
 
 **The motif** is the book's look, drawn from a world the program belongs
 to: colours for the title page, the accents and the text, the type, and an
 ornament. Five come built in (chart room, rack room, drafting sheet,
 ledger, field notebook). **Suggest motifs** has an agent propose three
 that fit the project, and **Describe the look you want** turns your own
-words into three to choose from. **Choose motif** changes it at any time.
+words into three to choose from. **Choose motif** changes it at any time;
+before there is a manual, it offers to start one in the motif you pick.
 
-**The cover** is drawn in the motif by a docs ticket of its own, made when
-the manual starts and pointed at the new look whenever the motif changes:
+**The cover** of a book (the smaller sizes have none) is drawn in the
+motif by a docs ticket of its own, made when the book is planned, worked on
+once it is written, and pointed at the new look whenever the motif changes:
 `manual/cover.latex`, the paperback's whole cover (back, spine and front)
 for the books repository's KDP build, filling the same `@@field@@` slots as
 its shared `tools/book/cover.latex` and keeping its geometry; and
@@ -480,11 +502,12 @@ needs and none it does not fill, braces that balance, nothing that writes
 files or runs commands, and an SVG with no script and no outside links.
 
 **The whole manual** -- the first edition, and **Update it all against
-the code** -- is written in three steps rather than by one agent run, so
-that a long book's later chapters are written as carefully as its first:
+the code** -- starts with an outline. A page or a guide is then written
+whole by one run. A handbook or a book is written in three steps, so
+that its later chapters are written as carefully as its first:
 
-1. **Outline.** An editor run reads the code (and the chapters there are)
-   and plans the book: its parts, each chapter's file, title, id and what
+1. **Outline.** An editor run reads the code (and the chapters there are),
+   chooses the size and form, and plans the manual: its parts, each chapter's file, title, id and what
    it covers, and the Guide's worked story. It changes nothing; yardarm
    keeps the outline on the ticket (shown on its page) and lists it in
    `book.json`.
@@ -557,7 +580,8 @@ Everything runs in the project's directory (a docs ticket's worktree),
 `--help` for 20 seconds at most and a `{.run}` block for 30. When the
 manual calls the program by a name that is not installed, a small script
 of that name runs the project's run command (`x`) in its place. A program
-that cannot be run at all is one problem, not a pass. A docs ticket's
+that cannot be run is one problem, not a pass; one whose manual shows no
+flags is not asked for `--help`, which it may not have. A docs ticket's
 reviewer is told all this; its problems send the ticket back as the
 frame's do, after the reviewer passes it.
 
@@ -773,6 +797,48 @@ step fails with "timed out waiting for llama runner", start Ollama with
 it raised (on a Mac, `launchctl setenv OLLAMA_LOAD_TIMEOUT 30m`, then quit
 and reopen Ollama). `OLLAMA_KEEP_ALIVE=30m` keeps the model loaded
 between steps. Lower `max_parallel` too: every run shares the one model.
+
+### Choosing models
+
+Left alone, an agent uses its own default model. ≡ → Models chooses others,
+agent by agent: one for every run, one for a stage, and one for each
+complexity of ticket.
+
+1. Pick the agent. Each is listed with what it uses now.
+2. Pick what to set: every run; design, design review, planning,
+   questions, building, testing or code review; or simple, moderate or
+   complex tickets. A Claude Code agent also offers a preset: Fable to
+   design and plan (and review designs, and ask questions), Opus for
+   complex tickets, Sonnet for the rest.
+3. Pick the model, from what the agent offers:
+   - **Claude Code** (`claude`): `fable`, `opus`, `sonnet` or `haiku`,
+     Claude Code's names for the latest of each, or a full model name
+     typed in to pin one.
+   - **Codex** (`codex`): type the name of a model your Codex account
+     offers.
+   - **Ollama's cloud** (`ollama-cloud`): Ollama's list of cloud models.
+   - **A local model** (`local`): your Ollama's models that can call
+     tools; yardarm makes the long-context copy the agent needs.
+   - Any other agent: a name typed in, as its `--model` takes it.
+
+A run's model is chosen this way: for building, testing and code review,
+the ticket's complexity first, then the stage, then every run; for any
+other stage, the stage, then every run. Nothing chosen: the agent's own
+default. Each run in a ticket's history names its model, and the log line
+that starts it says "started with claude on opus".
+
+The designer rates each ticket's complexity with its design: `simple` (a
+small, contained change with obvious tests), `moderate` (several parts or
+files) or `complex` (new structure, many parts, subtle or risky). The
+ticket's screen shows it, and Ticket → Complexity sets it yourself, which
+wins over the designer's, or hands it back.
+
+It is all in the agent's section of the settings: `model`, `model_<stage>`
+(`model_design`, `model_plan`, `model_implement`, `model_test`,
+`model_review`, ...) and `model_simple`, `model_moderate`,
+`model_complex`. yardarm puts `--model <name>` on the agent's command line
+for each run, in place of any model the command names itself (and, for
+the Ollama agents, of the `…_MODEL=` settings in front of it).
 
 ### An agent for each stage
 

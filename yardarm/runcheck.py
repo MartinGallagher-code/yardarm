@@ -375,9 +375,14 @@ def check_commands(directory: str, program_dir: str = "",
                  run_command, names) as program:
         try:
             for command in found:
+                used = flags(command.args)
+                if not used:
+                    # Nothing to look up, so no --help to ask for: a
+                    # program with no options may rightly refuse it.
+                    continue
                 text = program.help(command)
                 program_name = " ".join(command.prefix)
-                for flag in flags(command.args):
+                for flag in used:
                     if not listed(flag, text):
                         problems.append(
                             f"{command.path}:{command.line}: `{command.text}`"
