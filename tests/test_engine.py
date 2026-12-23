@@ -450,6 +450,113 @@ def test_done_merges_the_branch_and_tidies_up(ws, engine, script, settings):
 
 
 @needs_git
+def test_done_keeps_what_the_worktree_held_uncommitted(ws, engine, script,
+                                                       settings):
+    """DB-054: a person's own edits in the worktree are not merged, since
+    nothing tested them, and not lost either."""
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Add due dates")
+    started(engine, project)
+    drive(engine, lambda: ticket.column == model.REVIEW)
+    engine.pause_project(project, stop_running=True)
+    repo, tree = project.workspace_dir, project.worktree_dir(ticket.id)
+    # git status hides new files from a person who asked it to.
+    _git(repo, "config", "status.showUntrackedFiles", "no")
+    with open(os.path.join(tree, "built.txt"), "a") as f:
+        f.write("mine\n")
+    os.makedirs(os.path.join(tree, "notes"))
+    with open(os.path.join(tree, "notes", "new.txt"), "w") as f:
+        f.write("new\n")
+    engine.move_ticket(project, ticket, model.DONE)
+    assert ticket.column == model.DONE
+    assert not os.path.exists(tree)
+    assert not os.path.exists(os.path.join(repo, "notes"))
+    with open(os.path.join(repo, "built.txt")) as f:
+        assert "mine" not in f.read()
+    kept = f"yardarm-kept/{ticket.id}"
+    assert "mine" in _git(repo, "show", f"{kept}:built.txt")
+    assert _git(repo, "show", f"{kept}:notes/new.txt") == "new\n"
+    assert any(kept in c["text"] for c in ticket.comments)
+    # It outlives the tidying, which clears merged ticket branches.
+    engine.recover()
+    assert _git(repo, "branch", "--list", kept).strip()
+
+
+@needs_git
+def test_done_before_testing_keeps_all_the_work(ws, settings, script):
+    from yardarm import branches
+    project = git_project(ws, settings)
+    engine = Engine(ws, settings)
+    ticket = project.new_ticket("Half built")
+    repo, tree = project.workspace_dir, project.worktree_dir(ticket.id)
+    for n, name in enumerate(("", "-2")):
+        assert branches.open_worktree(repo, tree, ticket.id)[0]
+        with open(os.path.join(tree, "half.txt"), "w") as f:
+            f.write(f"half {n}\n")
+        engine.move_ticket(project, ticket, model.DONE)
+        assert ticket.column == model.DONE
+        assert not os.path.exists(os.path.join(repo, "half.txt"))
+        # A second time gets a branch of its own.
+        assert _git(repo, "show", f"yardarm-kept/{ticket.id}{name}:half.txt"
+                    ) == f"half {n}\n"
+        engine.move_ticket(project, ticket, model.BLOCKED)
+
+
+@needs_git
+def test_uncommitted_work_that_cannot_be_kept_stops_the_merge(
+        ws, settings, script, monkeypatch):
+    from yardarm import branches
+    project = git_project(ws, settings)
+    engine = Engine(ws, settings)
+    ticket = project.new_ticket("Half built")
+    repo, tree = project.workspace_dir, project.worktree_dir(ticket.id)
+    assert branches.open_worktree(repo, tree, ticket.id)[0]
+    with open(os.path.join(tree, "half.txt"), "w") as f:
+        f.write("half\n")
+    real = branches._git
+
+    def broken(directory, *args):
+        if args[0] == "commit-tree":
+            args = ("commit-tree", "no-such-tree")
+        return real(directory, *args)
+
+    monkeypatch.setattr(branches, "_git", broken)
+    engine.move_ticket(project, ticket, model.DONE)
+    assert ticket.column == model.IN_PROCESS
+    assert "could not be kept" in ticket.comments[-1]["text"]
+    assert os.path.exists(os.path.join(tree, "half.txt"))
+    # Nor does the tidying remove it, should the ticket be Done.
+    with ws.lock:
+        project.move(ticket, model.DONE, model.AUTHOR_HUMAN)
+    engine.recover()
+    assert os.path.exists(os.path.join(tree, "half.txt"))
+    monkeypatch.undo()
+    engine.recover()
+    assert not os.path.exists(tree)
+    assert _git(repo, "show", f"yardarm-kept/{ticket.id}:half.txt") == \
+        "half\n"
+
+
+@needs_git
+def test_a_failed_merge_leaves_no_kept_branch(ws, settings, script):
+    from yardarm import branches
+    project = git_project(ws, settings)
+    ticket = project.new_ticket("Clash")
+    repo, tree = project.workspace_dir, project.worktree_dir(ticket.id)
+    assert branches.open_worktree(repo, tree, ticket.id)[0]
+    for where, text in ((tree, "theirs"), (repo, "ours")):
+        with open(os.path.join(where, "same.txt"), "w") as f:
+            f.write(text + "\n")
+        branches.commit_ticket(where, text)
+    with open(os.path.join(tree, "more.txt"), "w") as f:
+        f.write("more\n")
+    merged, note, kept = branches.merge_ticket(repo, tree, ticket.id, "m")
+    assert (merged, kept) == (False, "") and "same.txt" in note
+    assert os.path.exists(os.path.join(tree, "more.txt"))
+    assert not _git(repo, "branch", "--list", "yardarm-kept/*").strip()
+
+
+@needs_git
 def test_a_rejected_ticket_leaves_the_workspace_alone(ws, engine, script,
                                                       settings):
     project = git_project(ws, settings)

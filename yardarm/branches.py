@@ -27,6 +27,9 @@ BRANCH_PREFIX = "yardarm/"
 #: The prefix branches had when yardarm was called dropbuild; such a branch
 #: is renamed to the new prefix the first time yardarm meets it.
 OLD_PREFIX = "dropbuild/"
+#: What a worktree still held uncommitted when it was removed is on a branch
+#: named this, plus the ticket's id; yardarm never merges or deletes one.
+KEPT_PREFIX = "yardarm-kept/"
 #: How long one git command may take.
 GIT_TIMEOUT = 120
 
@@ -89,6 +92,45 @@ def _commit_all(directory: str, message: str) -> Tuple[bool, str]:
         return False, "git commit failed: " + _why(result)
     head = _git(directory, "rev-parse", "--short", "HEAD").stdout.strip()
     return True, f"committed {head}" if head else "committed"
+
+
+def _keep_uncommitted(repo: str, path: str,
+                      ticket_id: str) -> Tuple[str, str]:
+    """Put what a worktree holds uncommitted on a branch of its own, before
+    the worktree is removed: (that branch or '', an error or '').
+
+    The commit is made beside the ticket's branch, not on it, so nothing
+    untested is merged; a half-resolved merge is kept as its files stand.
+    Files git ignores are not kept.  With an error, the worktree must not be
+    removed.
+    """
+    if not os.path.exists(os.path.join(path, ".git")):
+        return "", ""
+    # Asked for by name: a user's status.showUntrackedFiles=no hides them.
+    status = _git(path, "status", "--porcelain", "--untracked-files=all")
+    if status.returncode != 0:
+        return "", _why(status) or "git status failed"
+    if not status.stdout.strip():
+        return "", ""
+    added = _git(path, "add", "-A")
+    if added.returncode != 0:
+        return "", _why(added) or "git add failed"
+    tree = _git(path, "write-tree")
+    if tree.returncode != 0:
+        return "", _why(tree) or "git write-tree failed"
+    commit = _git(path, "commit-tree", tree.stdout.strip(), "-p", "HEAD",
+                  "-m", f"{ticket_id}: uncommitted when its worktree was "
+                        f"removed")
+    if commit.returncode != 0:
+        return "", _why(commit) or "git commit-tree failed"
+    name, n = KEPT_PREFIX + ticket_id, 1
+    while _has_branch(repo, name):
+        n += 1
+        name = f"{KEPT_PREFIX}{ticket_id}-{n}"
+    made = _git(repo, "branch", "--no-track", name, commit.stdout.strip())
+    if made.returncode != 0:
+        return "", _why(made) or "git branch failed"
+    return name, ""
 
 
 def _ensure_base(repo: str) -> str:
@@ -188,40 +230,49 @@ def has_branch(repo: str, ticket_id: str) -> bool:
 
 
 def merge_ticket(repo: str, path: str, ticket_id: str,
-                 message: str) -> Tuple[bool, str]:
+                 message: str) -> Tuple[bool, str, str]:
     """Merge the ticket's branch into the workspace and tidy up after it.
 
-    Returns (merged, note).  Only what is committed on the branch -- what
-    passed testing -- is merged.  On a conflict nothing changes: the merge
-    is undone, the branch and worktree stay, and the note lists the files.
-    On success the worktree and the branch are removed.
+    Returns (merged, note, kept).  Only what is committed on the branch --
+    what passed testing -- is merged.  On a conflict nothing changes: the
+    merge is undone, the branch and worktree stay, and the note lists the
+    files.  On success the worktree and the branch are removed; what the
+    worktree still held uncommitted is first put on the branch ``kept``
+    ('' when there was nothing), and if that fails nothing is merged.
     """
     branch = branch_name(ticket_id)
     with _lock(repo):
         try:
             if not _has_branch(repo, branch):
-                return True, ""
+                return True, "", ""
             error = _ensure_base(repo)
             if error:
-                return False, error
+                return False, error, ""
+            kept, error = _keep_uncommitted(repo, path, ticket_id)
+            if error:
+                return False, ("its worktree holds uncommitted changes that "
+                               "could not be kept: " + error), ""
             result = _git(repo, "merge", "--no-ff", "-q", "-m", message,
                           branch)
             if result.returncode != 0:
                 files = _git(repo, "diff", "--name-only",
                              "--diff-filter=U").stdout.split()
                 _git(repo, "merge", "--abort")
+                if kept:                # the worktree stays and holds it all
+                    _git(repo, "branch", "-D", kept)
                 if files:
-                    return False, "conflict in " + ", ".join(files)
-                return False, "git merge failed: " + _why(result)
+                    return False, "conflict in " + ", ".join(files), ""
+                return False, "git merge failed: " + _why(result), ""
             head = _git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
             _git(repo, "worktree", "remove", "--force", path)
             if os.path.isdir(path):
                 shutil.rmtree(path, ignore_errors=True)
             _git(repo, "worktree", "prune")
             _git(repo, "branch", "-D", branch)
-            return True, f"merged {branch} into {base_branch(repo)} ({head})"
+            return True, (f"merged {branch} into {base_branch(repo)} "
+                          f"({head})"), kept
         except (OSError, subprocess.SubprocessError) as exc:
-            return False, f"git failed: {exc}"
+            return False, f"git failed: {exc}", ""
 
 
 def commit_workspace(repo: str, message: str) -> str:
@@ -338,7 +389,8 @@ def tidy(repo: str, worktrees: str, live: Set[str]) -> List[str]:
     * lock files git left in the workspace and the worktrees;
     * a merge into the workspace that never finished, undone;
     * worktrees git no longer knows of, and folders that are not worktrees;
-    * the worktrees of tickets that are Done or gone;
+    * the worktrees of tickets that are Done or gone, with what they hold
+      uncommitted put on a branch first (one that cannot be is left);
     * their branches too, when the workspace already holds them -- a
       branch with work nowhere else is kept, and said so.
     """
@@ -383,6 +435,15 @@ def tidy(repo: str, worktrees: str, live: Set[str]) -> List[str]:
                         notes.append(f"removed worktrees/{name}, which git "
                                      f"did not know as a worktree")
                     elif name not in live:
+                        kept, error = _keep_uncommitted(repo, path, name)
+                        if error:
+                            notes.append(f"left the worktree of {name}: its "
+                                         f"uncommitted changes could not be "
+                                         f"kept: {error}")
+                            continue
+                        if kept:
+                            notes.append(f"kept the uncommitted changes of "
+                                         f"{name} on {kept}")
                         _git(repo, "worktree", "remove", "--force", path)
                         shutil.rmtree(path, ignore_errors=True)
                         notes.append(f"removed the worktree of {name}, "

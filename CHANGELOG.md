@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.22.2 — 2026-12-23
+
+- Moving a ticket to Done no longer deletes work that was never committed
+  (DB-054). Its worktree was removed by force once its branch was merged,
+  and an edit of your own in it, or all the work of a ticket moved to Done
+  before it was tested, went with it, with no word said. Now it is put on a
+  branch of its own first, `yardarm-kept/<id>`, which is not merged, and a
+  comment on the ticket and the activity log say so; if it cannot be, the
+  ticket is not merged and its worktree stays. The tidying at start-up keeps
+  what the worktree of a Done ticket holds the same way. Files git ignores
+  are still removed with the worktree.
+
 ## 0.22.1 — 2026-12-22
 
 - Ticket → Shell in its files (DB-053) opens your shell in the selected
