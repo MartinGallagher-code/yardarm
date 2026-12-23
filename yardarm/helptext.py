@@ -77,7 +77,8 @@ SECTIONS = (
         ("!", "A shell where x runs: on a ticket that is not Done, in its "
               "worktree; otherwise in the project's workspace; in the Files "
               "view, in the directory shown. exit comes back; the agents "
-              "keep working meanwhile."),
+              "keep working meanwhile. On the board, Ticket > Shell in its "
+              "files does the same for the selected ticket."),
         ("F", "The project's files: browse its directory, read any file, "
               "edit any text file."),
     )),

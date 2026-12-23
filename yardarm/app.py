@@ -157,6 +157,8 @@ MENUS: List[dict] = [
         {"label": "Comple~x~ity...", "name": "complexity"},
         {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
         {"sep": True},
+        {"label": "~S~hell in its files", "name": "ticket_shell",
+         "key": "!"},
         {"label": "Run o~u~tput...", "name": "output", "key": "o"},
         {"label": "Ticket ~a~ctivity", "name": "ticket_log"},
     ]},
@@ -200,7 +202,7 @@ NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause"
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
-                "ticket_log", "hold", "cancel", "retry_now", "complexity"}
+                "ticket_log", "hold", "cancel", "retry_now", "complexity", "ticket_shell"}
 
 #: What each F-key does, per view.
 FKEYS: Dict[str, Dict[int, str]] = {
@@ -615,6 +617,7 @@ class App:
             "code_review": self.a_code_review,
             "design_review": self.a_design_review,
             "shell": self.a_shell, "files": self.a_files,
+            "ticket_shell": self.a_ticket_shell,
             "view_file": self.a_view_file, "edit_file": self.a_edit_file,
         }
 
@@ -2105,6 +2108,31 @@ class App:
         assert project is not None
         with self.ws.lock:
             directory, what, code_dir = self.shell_directory(project)
+        self._open_shell(project, directory, what, code_dir)
+
+    def a_ticket_shell(self) -> None:
+        """Ticket > Shell in its files: the selected ticket's worktree, or
+        the workspace, saying why, when it has no files of its own."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        with self.ws.lock:
+            tree = self._own_work(project, ticket.id)
+            if tree:
+                directory, what, code_dir = (
+                    tree, self._own_work_label(ticket), tree)
+            else:
+                why = ("it is Done, and its work is merged here"
+                       if ticket.column == model.DONE else
+                       "it was cancelled, and nothing of it was kept"
+                       if ticket.column == model.CANCELLED else
+                       "nothing has been built for it yet")
+                directory, code_dir = self._workspace(project), ""
+                what = (f"the workspace: {ticket.id} has no files of its "
+                        f"own ({why})")
+        self._open_shell(project, directory, what, code_dir)
+
+    def _open_shell(self, project: Project, directory: str, what: str,
+                    code_dir: str) -> None:
         shell = os.environ.get("SHELL") or "/bin/sh"
         code, error = self.outside(
             [shell], cwd=directory, env=self._child_env(project, code_dir),

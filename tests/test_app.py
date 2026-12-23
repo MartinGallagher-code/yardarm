@@ -1141,6 +1141,54 @@ def test_the_shell_on_a_ticket_opens_its_own_work(app, monkeypatch,
     assert app.shell_directory(project)[0] == project.workspace_dir
 
 
+def test_the_ticket_menu_opens_a_shell_in_the_tickets_files(
+        app, monkeypatch, tmp_path, no_screen):
+    """DB-053."""
+    project = project_with_board(app)
+    ticket = ticket_in(project, model.REVIEW, "Todo list")
+    tree = project.worktree_dir(ticket.id)
+    os.makedirs(tree)
+    out = tmp_path / "shell.txt"
+    shell = tmp_path / "fake-shell"
+    shell.write_text(f'#!/bin/sh\npwd -P > "{out}"\n')
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    banners = []
+    real = app.outside
+
+    def outside(argv, **kwargs):
+        banners.append(kwargs.get("banner", ""))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(app, "outside", outside)
+    app.view.select(ticket.id)
+    at = [m["name"] for m in app.menus()].index("ticket")
+    [item] = [i for i in app._menu_items(at)
+              if i.get("name") == "ticket_shell"]
+    assert item["label"] == "~S~hell in its files"
+    assert not item.get("disabled")
+    app.act("ticket_shell")
+    assert out.read_text().strip() == os.path.realpath(tree)
+    assert f"{ticket.id}'s own work (Review, not Done yet)" in banners[-1]
+    # Done and merged, or not built yet: the workspace, and why.
+    with app.ws.lock:
+        project.move(ticket, model.DONE, model.AUTHOR_HUMAN)
+    app.view.select(ticket.id)
+    assert app.ticket() is ticket
+    app.act("ticket_shell")
+    assert out.read_text().strip() == os.path.realpath(project.workspace_dir)
+    assert f"{ticket.id} has no files of its own (it is Done, and its " \
+        "work is merged here)" in banners[-1]
+    other = ticket_in(project, model.BACKLOG, "Not started")
+    app.view.select(other.id)
+    app.act("ticket_shell")
+    assert "nothing has been built for it yet" in banners[-1]
+    # With no ticket selected there is nothing to open.
+    app.views.pop()
+    app.act("ticket_shell")
+    assert app.message == "No ticket here: choose one on the board."
+
+
 def test_run_uses_the_agents_command(app, monkeypatch, no_screen):
     project = project_with_board(app)
     project.set_run_command("pwd -P > ran.txt; exit 3", "TA-001")
