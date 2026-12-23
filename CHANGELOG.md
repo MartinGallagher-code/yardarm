@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.21.0 — 2026-12-22
+
+- A manual is sized to its program (DB-052). There are four sizes: a page,
+  a short guide, a handbook and the full book, which was the only one
+  before, so that a program that prints the answer to 2+2 was given 14
+  chapters in 3 parts. The run that plans the manual reads the program and
+  picks the smallest that tells a user what they need; nobody is asked.
+  yardarm holds it to a ceiling by how much code there is (a page up to
+  150 lines, a guide up to 1,500, a handbook up to 6,000), the check fails
+  a page or guide that runs long, and the reviewer fails padding.
+- The same run chooses the manual's form -- a quick start, how-tos, a
+  reference, a game's rules of play, or another -- and names its parts and
+  chapters to suit, instead of always Getting Started, Guide and
+  Reference.
+- A page or a guide is written whole in one run, with no preface, index,
+  glossary or printed cover, and builds as a short document rather than a
+  book with a title page. Only a book gets a cover ticket, once it is
+  planned, and it waits for the book to be written.
+- The manual's check asks the program for `--help` only when the manual
+  shows a flag to look up. Before, the manual of a program that takes no
+  arguments, and so refuses `--help`, could never pass and ended in
+  Blocked.
+- When merged work takes a program past its manual's ceiling, the next
+  docs ticket plans the manual again. Manuals from before stay as they are
+  until Manual → Update it all, which chooses afresh.
+
 ## 0.19.1 — 2026-12-22
 
 - Manual → Choose motif works before there is a manual (DB-051). It lists

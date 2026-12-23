@@ -1868,9 +1868,8 @@ class App:
             if dialogs.confirm(
                     self.stdscr, "Start a manual",
                     f"{project.name} has no manual yet. Start one in the "
-                    f"{motif.name} motif? Tickets are added to write it and "
-                    f"to draw its cover, and agents work on them when the "
-                    f"project runs.", default_yes=True):
+                    f"{motif.name} motif? A ticket is added to write it, and "
+                    f"agents work on it when the project runs.", default_yes=True):
                 self._start_manual(project, motif)
             return
         self.engine.set_motif(project, motif)

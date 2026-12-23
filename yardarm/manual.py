@@ -46,6 +46,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import manualsizes
+
 #: The manual's folder, inside the project's workspace.
 MANUAL_DIR = "manual"
 #: The licences a manual's text may carry: (name, address).
@@ -331,6 +333,7 @@ def create(directory: str, name: str, author: str, motif: Motif,
         "cover": {"title-lines": [name], "kicker": "A guide and reference",
                   "tagline": "", "category": "Computing"},
         "motif": "motif.json",
+        "size": "",                    # chosen when the manual is planned
         "front": ["chapters/00-preface.md"],
         "parts": [{"file": f, "chapters": []} for f, _ in STANDARD_PARTS],
     }
@@ -346,17 +349,63 @@ def create(directory: str, name: str, author: str, motif: Motif,
     save_motif(directory, motif)
 
 
-def apply_outline(directory: str, outline: Dict[str, Any]) -> None:
+def _drop(path: str, generated: bool) -> None:
+    """Remove a file yardarm wrote itself and nobody has written since."""
+    if generated:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def apply_outline(directory: str, outline: Dict[str, Any],
+                  lines: int = 0) -> None:
     """List a whole manual's outline in book.json -- its parts and, in
-    order, their chapters -- and give each part its one-line file.  The
-    front matter, and part files no longer listed, are left alone."""
+    order, their chapters -- and give each part its one-line file.
+
+    With a size (:mod:`manualsizes`), the manual takes its shape: only a
+    book has a preface, and what yardarm wrote for a larger one and nobody
+    has touched is taken away.  Written files no longer listed are left for
+    the writer, whom the check tells about them.
+    """
     book = load_book(directory)
-    book["parts"] = [{"file": part["file"],
-                      "chapters": [c["file"] for c in part["chapters"]]}
-                     for part in outline.get("parts") or []]
+    book["parts"] = [
+        dict({"file": part["file"]} if part.get("file") else {},
+             chapters=[c["file"] for c in part["chapters"]])
+        for part in outline.get("parts") or []]
+    if outline.get("size"):
+        size = manualsizes.BY_KEY[outline["size"]]
+        book["size"] = size.key
+        book["form"] = str(outline.get("form") or "")
+        book["planned-lines"] = lines
+        preface = "chapters/00-preface.md"
+        path = os.path.join(directory, preface)
+        blank = PREFACE.format(name=str(book.get("title") or ""))
+        if size.full:
+            if not book.get("front"):
+                book["front"] = [preface]
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(blank)
+        else:
+            book["front"] = []
+            _drop(path, _read(path) == blank)
+        if book.get("subtitle") in [s.subtitle for s in manualsizes.SIZES]:
+            book["subtitle"] = size.subtitle
+        cover = book.get("cover")
+        if isinstance(cover, dict) and not size.full \
+                and cover.get("kicker") == "A guide and reference":
+            cover["kicker"] = ""
+        for old, title in STANDARD_PARTS:
+            if old not in [p.get("file") for p in book["parts"]]:
+                old = os.path.join(directory, old)
+                _drop(old, _read(old) == f"# {title} {{.part}}\n")
     _write_json(os.path.join(directory, "book.json"), book)
     os.makedirs(os.path.join(directory, "chapters"), exist_ok=True)
     for part in outline.get("parts") or []:
+        if not part.get("file"):
+            continue
         path = os.path.join(directory, part["file"])
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
@@ -525,8 +574,14 @@ def check(directory: str) -> List[str]:
                         f"of {', '.join(LICENCES)}")
     if load_motif(directory) is None:
         problems.append("motif.json is missing: choose a motif")
+    size = manualsizes.of(book)
     order = reading_order(book)
     chapters = [c for c in order if c[0] == "chapter"]
+    if len(chapters) > size.max_chapters:
+        problems.append(f"the manual is a {size.name}, which has at most "
+                        f"{size.max_chapters} chapter"
+                        f"{'' if size.max_chapters == 1 else 's'}, and it "
+                        f"has {len(chapters)}: say it in fewer")
     if not chapters:
         problems.append("the book has no chapters yet: list them in "
                         "book.json's parts")
@@ -564,7 +619,7 @@ def check(directory: str) -> List[str]:
         found = PLACEHOLDER.search(item.text)
         if found:
             problems.append(f"{path} still holds '{found.group(0)}'")
-        if kind == "chapter" and item.marks == 0 \
+        if size.index and kind == "chapter" and item.marks == 0 \
                 and "glossary" not in path.lower():
             problems.append(f"{path} has no index marks "
                             f"([]{{.ix t=\"term\"}})")
@@ -581,7 +636,12 @@ def check(directory: str) -> List[str]:
                 problems.append(f"{item.path} links to #{target}, which no "
                                 f"heading has")
     problems.extend(check_cover(directory))
-    if chapters and sum(c.marks for c in scanned) < 3:
+    words = sum(len(item.text.split()) for item in scanned)
+    if size.most and words > size.most:
+        problems.append(f"the manual is a {size.name} and runs to {words} "
+                        f"words: cut it to {size.most} at most, about "
+                        f"{size.aim} if it can be")
+    if size.index and chapters and sum(c.marks for c in scanned) < 3:
         problems.append("the index would be nearly empty: mark the terms a "
                         "reader will look up")
     return problems
@@ -976,8 +1036,20 @@ section.copyright-page {{ break-before: page; }}
 @media screen {{ section.chapter, section.part-page, section.index,
   section.toc, section.copyright-page {{ margin-top: 3em; padding-top: 2em;
   border-top: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }} }}
+.masthead {{ background: var(--field); color: var(--paper);
+  font-family: {motif.heading_font}; margin: -2em -2.5em 2em;
+  padding: 0.9em 2.5em; }}
+.masthead .ornament {{ color: var(--accent); }}
+.masthead .name {{ font-weight: bold; }}
+.masthead .subtitle {{ opacity: 0.8; margin-left: 0.6em; }}
+body.page section, body.guide section {{ break-before: auto; }}
+body.guide section.toc h1 {{ font-size: 1.2em; }}
+body.page section.chapter {{ margin-top: 0; padding-top: 0; border: 0; }}
+body.page footer.copyright, body.guide footer.copyright {{
+  border-top: 1px solid var(--accent); padding-top: 1em; font-size: 0.72em; }}
 @media print {{
   html {{ background: none; }}
+  .masthead {{ margin: 0 0 1.5em; }}
   body {{ max-width: none; padding: 0; margin: 0; }}
   .titlepage {{ margin: 0; min-height: {height - 1.8:.2f}in; }}
   h1, h2, h3 {{ break-after: avoid; }}
@@ -1001,9 +1073,11 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
     subtitle = str(book.get("subtitle") or "")
     cover = book.get("cover") or {}
 
+    size = manualsizes.of(book)
+    compact = manualsizes.small(size)
     body: List[str] = []
-    art = _cover_art(directory)
-    body.append(
+    art = "" if compact else _cover_art(directory)
+    title_page = (
         '<section class="titlepage">'
         + (art or f'<div class="ornament">{html.escape(motif.ornament)}'
                   f'</div>') +
@@ -1016,8 +1090,19 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
         f'{html.escape(str(book.get("author") or ""))}</div></section>')
     copyright_html = "".join(f"<p>{renderer.inline(line)}</p>"
                              for line in copyright_lines(book, facts))
-    body.append('<section class="copyright-page"><div class="copyright">'
-                + copyright_html + "</div></section>")
+    if compact:
+        # A small manual starts at the top of its first page, and its
+        # copyright lines are at the foot of its last.
+        body.append(
+            '<header class="masthead">'
+            f'<span class="ornament">{html.escape(motif.ornament)}</span> '
+            f'<span class="name">{html.escape(title)}</span>'
+            + (f' <span class="subtitle">{html.escape(subtitle)}</span>'
+               if subtitle else "") + "</header>")
+    else:
+        body.append(title_page)
+        body.append('<section class="copyright-page"><div class="copyright">'
+                    + copyright_html + "</div></section>")
 
     toc: List[str] = []
     chapters: List[str] = []
@@ -1048,7 +1133,8 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
         label = ""
         if kind == "chapter":
             number += 1
-            label = str(number)
+            # One chapter needs no number.
+            label = str(number) if size.max_chapters > 1 else ""
         renderer.where = label or name
         rest = "\n".join(lines[first + 1:]) if first is not None else ""
         sections: List[Tuple[str, str, str]] = []
@@ -1067,21 +1153,26 @@ def build_html(directory: str, out_path: str) -> Tuple[str, List[str]]:
                    + (f"<ol>{sub}</ol>" if sub else "") + "</li>")
     if open_part:
         toc.append("</ol></li>")
-    index = _index_html(renderer)
+    index = _index_html(renderer) if size.index else ""
     if index:
         toc.append('<li class="part"><a href="#index">Index</a></li>')
-    body.append('<section class="toc"><h1>Contents</h1><ol>'
-                + "".join(toc) + "</ol></section>")
+    if size.max_chapters > 1:
+        body.append('<section class="toc"><h1>Contents</h1><ol>'
+                    + "".join(toc) + "</ol></section>")
     body.extend(chapters)
     if index:
         body.append(index)
+    if compact:
+        body.append('<footer class="copyright">' + copyright_html
+                    + "</footer>")
     page = ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, "
             "initial-scale=1\">"
             f"<title>{html.escape(title)}</title>"
             f"<meta name=\"author\" content=\""
             f"{html.escape(str(book.get('author') or ''))}\">"
-            f"<style>{_css(motif, book)}</style></head><body>\n"
+            f"<style>{_css(motif, book)}</style></head>"
+            f"<body class=\"{size.key}\">\n"
             + "\n".join(body) + "\n</body></html>\n")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as handle:
