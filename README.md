@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.22.1  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.2  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -417,6 +417,13 @@ the worktree.
 
 Moving a ticket to Done merges its branch into the workspace and removes
 the branch and worktree. Moving it anywhere else leaves the workspace alone.
+Only what was committed when the ticket passed testing is merged. Anything
+the worktree still holds uncommitted (an edit of your own, or a ticket moved
+to Done before it was tested) is first put on a branch, `yardarm-kept/<id>`,
+and a comment on the ticket says so; if that fails, nothing is merged or
+removed. yardarm never merges or deletes such a branch: look with `git diff
+HEAD...yardarm-kept/<id>` in `workspace/`, and delete it when you are done
+with it. Files git ignores (a `.venv`, a build) go with the worktree.
 
 Two tickets can each pass on their own and still break once both are
 merged, so a ticket is only merged as it was tested. If the workspace has
@@ -433,8 +440,8 @@ When yardarm starts, and when a project is restarted with nothing
 running, it tidies what a crash leaves behind: git lock files, a merge into
 the workspace that never finished, folders in `worktrees/` that are not
 worktrees, and the worktrees and merged branches of tickets that are Done
-or gone. A branch whose work is merged nowhere is kept, and the activity
-log says so.
+or gone. A branch whose work is merged nowhere is kept, and so is what a
+worktree holds uncommitted, on `yardarm-kept/<id>`; the activity log says so.
 
 `git = no` in the settings turns all of this off: every run then works in
 the shared workspace, and nothing is committed.

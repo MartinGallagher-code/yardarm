@@ -2974,12 +2974,22 @@ class Engine:
         repo = project.workspace_dir
         if not self.settings.git or not branches.has_branch(repo, ticket.id):
             return True
-        merged, note = branches.merge_ticket(
+        merged, note, kept = branches.merge_ticket(
             repo, project.worktree_dir(ticket.id), ticket.id,
             f"{ticket.id}: {ticket.title}")
         if merged:
             if note:
                 project.log(ticket.id, LOG_OK, f"git: {note}")
+                if kept:
+                    project.comment(
+                        ticket, model.AUTHOR_SYSTEM,
+                        f"Its worktree still held changes that were never "
+                        f"committed, so never tested. They were not merged; "
+                        f"they are kept on the branch {kept} in the "
+                        f"workspace's repository.")
+                    project.log(ticket.id, LOG_ERROR,
+                                f"git: uncommitted changes not merged; kept "
+                                f"on {kept}")
                 if not ticket.is_docs:
                     self._follow_up(project, ticket)
             return True
