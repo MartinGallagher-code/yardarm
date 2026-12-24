@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.22.2  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.3  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -1056,7 +1056,9 @@ opener =
 - `exact_colours`: draw exact colours on a 256-colour terminal; `no` uses
   the terminal's own palette.
 - `editor`: blank for the built-in editor, or a command such as `vim`,
-  `nano` or `$EDITOR`.
+  `nano` or `$EDITOR`. It opens whole files, a project's requirements among
+  them; a ticket's text, notes and comments are always written in the
+  built-in one.
 - `opener`: what W opens files with; blank for the system's default.
 
 Any `[agent:NAME]` section adds an agent. `{mode_args}` becomes

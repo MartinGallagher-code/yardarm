@@ -264,6 +264,18 @@ def test_keys():
     assert util.typed_char(10) is None
 
 
+def test_an_empty_config_home_counts_as_unset(tmp_path, monkeypatch):
+    """DB-055: it put the settings in the current directory."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", "")
+    want = str(tmp_path / ".config")
+    assert config.config_base() == want
+    assert config.config_path() == os.path.join(want, "yardarm",
+                                                "config.ini")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert config.config_base() == want
+
+
 def test_settings_and_projects_from_before_the_rename_still_count(
         tmp_path, monkeypatch):
     # yardarm was called dropbuild: its settings and projects stay put.
