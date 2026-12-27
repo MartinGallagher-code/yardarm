@@ -683,8 +683,15 @@ class Project:
         return seen
 
     def tickets_in(self, column: str) -> List[Ticket]:
+        """A column's tickets in the order they are worked on: by priority,
+        then number."""
         return sorted((t for t in self.tickets.values() if t.column == column),
                       key=Ticket.sort_key)
+
+    def cards_in(self, column: str) -> List[Ticket]:
+        """A column's tickets in the order they are shown: by number."""
+        return sorted((t for t in self.tickets.values() if t.column == column),
+                      key=lambda t: t.number)
 
     def counts(self) -> Dict[str, int]:
         out = dict.fromkeys(model.ALL_COLUMN_KEYS, 0)

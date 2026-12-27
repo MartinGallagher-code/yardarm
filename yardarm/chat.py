@@ -207,7 +207,7 @@ def _board(project: Project) -> str:
            f"{'running' if project.state == model.RUNNING else 'paused'}"
            + (", auto-approve on" if project.auto_approve else "")]
     for column in model.COLUMN_KEYS:
-        tickets = project.tickets_in(column)
+        tickets = project.cards_in(column)
         if tickets:
             out.append(f"{model.column_title(column)}: " + "; ".join(
                 f"{t.id} {t.title}" + (" (held)" if t.held else "")

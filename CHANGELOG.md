@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.4 — 2026-12-27
+
+- The board's columns are in ticket number order (DB-056). They were sorted
+  by priority first, so a high-priority card jumped above lower numbers.
+  Priority still decides which ticket is worked on first. Cancelled tickets
+  stay at the foot of Done, in number order among themselves.
+- A reused variable name that the newest mypy rejects is renamed, so CI
+  passes again.
+
 ## 0.22.3 — 2026-12-23
 
 - Three small faults (DB-055). `XDG_CONFIG_HOME` set but empty no longer

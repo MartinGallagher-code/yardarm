@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.22.3  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.22.4  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -124,11 +124,13 @@ Only one yardarm runs on a given root at a time.
   running activity log of the one under the cursor. Tab moves between the
   list and the log. Archived projects are left out until `H` shows them.
 - **Board.** One project's kanban board: Backlog, In Process, Testing,
-  Review, Blocked, Done, with cancelled tickets at the foot of Done. A card
-  shows what is happening to it: the stage an agent is running, a retry
-  back-off, review, help needed, waiting for another ticket (◄), held (‖),
-  cancelled (×). The strip along the bottom shows the selected ticket and
-  what comes next for it.
+  Review, Blocked, Done, with cancelled tickets at the foot of Done. Each
+  column is in ticket number order; priority (`!` high, `▼` low) decides
+  which ticket is worked on first, not where its card is. A card shows what
+  is happening to it: the stage an agent is running, a retry back-off,
+  review, help needed, waiting for another ticket (◄), held (‖), cancelled
+  (×). The strip along the bottom shows the selected ticket and what comes
+  next for it.
 - **Ticket.** The whole ticket as a document: description, the design
   document field by field (each marked as meeting its bar or not, with the
   gaps), notes, comments, its history and every agent run. `G` (or End)
