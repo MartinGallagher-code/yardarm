@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.22.4  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.23.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -222,9 +222,11 @@ quits.
 Every ticket is planned from the requirements, so a gap in them becomes a
 guess in a ticket. Before planning, then, `P` has the agent read the
 requirements (and the code, if there is any) and ask you about what they
-leave open: up to ten questions, each saying why it matters, and only
-those whose answers would change what gets built. The activity log shows
-it as "Asking about the requirements started with" the agent.
+leave open: as many questions as the project needs, up to 25, each saying
+why it matters, and only those whose answers would change what gets built.
+It is told to leave out minor ones, where a sensible default would do or a
+wrong guess is cheap to change. The activity log shows it as "Asking about
+the requirements started with" the agent.
 
 The questions open by themselves when they arrive, if the project is on
 screen, and otherwise wait for `P` on it, from one session to the next.

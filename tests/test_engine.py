@@ -741,7 +741,7 @@ def test_questions_wait_for_the_owner_then_planning_reads_the_answers(
     assert script.calls()[0]["argv"] == ["--read-only"]
     prompt = script.calls()[0]["prompt"]
     assert "A todo app with lists and due dates." in prompt
-    assert "at most 10 questions" in prompt
+    assert "25 is the ceiling, not a target" in prompt
     assert project.questions() == QUESTIONS
     assert project.questions_asked() > 0
     assert not engine.planning(project) and project.tickets == {}

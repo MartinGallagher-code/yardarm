@@ -776,8 +776,9 @@ def plan_prompt(name: str, requirements: str, tickets: List[Ticket],
     )
 
 
-#: The most questions a questions run may ask before planning.
-MAX_QUESTIONS = 10
+#: The most questions a questions run may ask before planning: room for a
+#: large project's real gaps; the prompt, not this, keeps minor ones out.
+MAX_QUESTIONS = 25
 
 
 def questions_prompt(name: str, requirements: str, tickets: List[Ticket],
@@ -793,14 +794,21 @@ def questions_prompt(name: str, requirements: str, tickets: List[Ticket],
         _conventions(conventions),
         "# Tickets that already exist\n" + _others(tickets),
         "# What to do\n"
-        f"Ask the owner at most {limit} questions: only those whose answers "
-        "would change what gets built -- a gap (something the project "
-        "plainly needs that the requirements do not settle), an ambiguity "
+        "Ask the owner every question that matters and no others: only "
+        "those whose answers would change what gets built -- a gap "
+        "(something the project plainly needs that the requirements do not settle), an ambiguity "
         "(words that could mean two different programs), or a "
         "contradiction (two requirements that cannot both hold). Ask the "
         "most important first. Each question is one sentence the owner can "
         "answer in a line, and says why it matters: what would be built "
         "differently depending on the answer.\n\n"
+        "Let the project set the number: a small or clear one may need two "
+        "or three, a large one with much left open may need many more. "
+        f"{limit} is the ceiling, not a target; never add questions to "
+        "reach it. Leave out a minor one: where a sensible default would "
+        "suit the owner, or a wrong guess would be cheap to change later, "
+        "it is not worth asking. Where one answer would settle several "
+        "questions, ask that one.\n\n"
         "Do not ask what the requirements or the code already answer, what "
         "the Decisions section (if there is one) settles, matters of taste "
         "a developer can choose well, or anything for its own sake. If "
