@@ -109,7 +109,8 @@ SECTIONS = (
         ("m  F8", "Move the ticket to any column."),
         ("<  >", "Move the ticket one column left or right."),
         ("d  F9", "Mark a ticket in Review as Done."),
-        ("+  -", "Raise or lower its priority."),
+        ("+  -", "Raise or lower its priority: which ticket is worked on "
+                "first. The cards stay in number order."),
         ("D", "Send it back through the design stage."),
         ("o", "The output of its agent runs."),
         ("h", "Hold the ticket: its run stops and none starts on it until h "

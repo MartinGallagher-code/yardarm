@@ -358,3 +358,23 @@ def test_the_run_log(app, project, tmp_path):
     assert view.top is None
     assert not view.handle_key(app, ord("z"))
     assert app.ticket() is ticket
+
+
+def test_every_lane_is_in_ticket_number_order(app, project, engine):
+    """Priority decides what is worked on first, not where a card is."""
+    put(project, model.BACKLOG, "Low", priority="low")
+    put(project, model.BACKLOG, "Normal")
+    put(project, model.BACKLOG, "High", priority="high")
+    board = BoardView(project)
+    assert [t.number for t in board.cards(model.BACKLOG)] == [1, 2, 3]
+    assert [t.number for t in engine.candidates(project)] == [3, 2, 1]
+    for column in model.COLUMN_KEYS[1:]:
+        for ticket in reversed(list(project.tickets.values())):
+            project.move(ticket, column, model.AUTHOR_SYSTEM)
+        assert [t.number for t in board.cards(column)] == [1, 2, 3], column
+    # The cancelled stay at the foot of Done, in order among themselves.
+    for number in (3, 1):
+        ticket = next(t for t in project.tickets.values()
+                      if t.number == number)
+        project.move(ticket, model.CANCELLED, model.AUTHOR_SYSTEM)
+    assert [t.number for t in board.cards(model.DONE)] == [2, 1, 3]

@@ -444,10 +444,11 @@ class BoardView(View):
         return model.COLUMN_KEYS[self.col]
 
     def cards(self, column: str) -> List[Ticket]:
-        """The cards in one lane; the Done lane ends with the cancelled."""
-        cards = self.project.tickets_in(column)
+        """The cards in one lane, by ticket number; the Done lane ends with
+        the cancelled."""
+        cards = self.project.cards_in(column)
         if column == model.DONE:
-            cards += self.project.tickets_in(model.CANCELLED)
+            cards += self.project.cards_in(model.CANCELLED)
         return cards
 
     def current_ticket(self, app: "App") -> Optional[Ticket]:
@@ -1018,8 +1019,8 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
         doc.para("No agent has worked on this ticket yet.", "textdim")
     for run in reversed(ticket.runs):
         started = run.get("started") or 0
-        ended = run.get("ended")
-        took = duration((ended or now) - started) if started else "?"
+        ended_at = run.get("ended")
+        took = duration((ended_at or now) - started) if started else "?"
         outcome = run.get("outcome", "?")
         role = {"running": "busy", "done": "good", "passed": "good",
                 "complete": "good"}.get(outcome, "textdim")
