@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 — 2026-12-27
+
+- Planning can ask up to 25 questions about the requirements, where it
+  stopped at ten (DB-057). The agent is told to let the project set the
+  number, that 25 is a ceiling and not a target, and to leave out minor
+  questions: those a sensible default would settle, or where a wrong guess
+  is cheap to change later.
+
 ## 0.22.4 — 2026-12-27
 
 - The board's columns are in ticket number order (DB-056). They were sorted
