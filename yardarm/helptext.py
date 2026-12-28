@@ -28,6 +28,10 @@ SECTIONS = (
         ("≡ > Models", "Choose an agent's models: for every run, a stage, "
                        "or a ticket's complexity (Fable to design, Opus "
                        "for complex tickets, Sonnet for the rest...)."),
+        ("View > Scorecard", "How often each model's work passed first "
+                             "time, and its tokens a ticket, by stage and "
+                             "complexity. a: this project or all of them; "
+                             "Enter: set a model it suggests."),
         ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
                              "on a model in Ollama's cloud, with your "
                              "Ollama API key."),

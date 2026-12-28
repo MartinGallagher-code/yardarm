@@ -40,7 +40,8 @@ from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
 from .util import plural, read_key, truncate, typed_char, wrap
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
-                    RunLogView, TicketView, View, run_stage)
+                    RunLogView, ScorecardView, TicketView, View, run_stage,
+                    suggestion_text)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -167,6 +168,7 @@ MENUS: List[dict] = [
         {"label": "~B~oard", "name": "board"},
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
         {"label": "~F~iles", "name": "files", "key": "F"},
+        {"label": "~S~corecard of models", "name": "scorecard"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
         {"label": "~A~rchived projects too", "name": "show_archived",
@@ -218,6 +220,7 @@ FKEYS: Dict[str, Dict[int, str]] = {
     "log": {1: "help", 2: "requirements", 3: "board", 4: "events_only",
             5: "start", 6: "pause", 8: "restart", 9: "plan", 10: "quit"},
     "runlog": {1: "help", 10: "quit"},
+    "scorecard": {1: "help", 10: "quit"},
     "files": {1: "help", 2: "requirements", 3: "view_file", 4: "edit_file",
               5: "start", 6: "pause", 8: "shell", 9: "run", 10: "quit"},
     "file": {1: "help", 4: "edit_file", 8: "shell", 10: "quit"},
@@ -575,6 +578,8 @@ class App:
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
             "ollama_cloud": self.a_ollama_cloud, "ask": self.a_ask,
+            "scorecard": self.a_scorecard,
+            "scorecard_use": self.a_scorecard_use,
             "models": self.a_models, "complexity": self.a_complexity,
             "gemini": self.a_gemini,
             "agy": self.a_agy,
@@ -1158,17 +1163,62 @@ class App:
                 if value is None:
                     continue
                 values = {key: value}
-            for role, value in values.items():
-                if not config.save_value(f"agent:{name}",
-                                         f"model_{role}" if role else "model",
-                                         value):
-                    dialogs.message(self.stdscr, "Models",
-                                    f"Could not write "
-                                    f"{config.config_path()}.", error=True)
-                    return
-            self.reload_settings()
-            self.say(f"{name}: {models.describe(self.settings.profiles[name])}"
-                     f". The next runs use it.")
+            if not self._save_models(name, values):
+                return
+
+    def _save_models(self, name: str, values: Dict[str, str]) -> bool:
+        """Keep agent ``name``'s models in the settings, and read them
+        again; False, having said so, when they cannot be written."""
+        for role, value in values.items():
+            if not config.save_value(f"agent:{name}",
+                                     f"model_{role}" if role else "model",
+                                     value):
+                dialogs.message(self.stdscr, "Models",
+                                f"Could not write "
+                                f"{config.config_path()}.", error=True)
+                return False
+        self.reload_settings()
+        self.say(f"{name}: {models.describe(self.settings.profiles[name])}"
+                 f". The next runs use it.")
+        return True
+
+    def a_scorecard(self) -> None:
+        """How each model has done: every project from the projects screen,
+        else the project showing (DB-059)."""
+        if isinstance(self.view, ScorecardView):
+            return
+        self.views.append(ScorecardView(
+            self.project(), isinstance(self.view, ProjectsView)))
+
+    def a_scorecard_use(self) -> None:
+        """Set a model the scorecard suggests, once the person agrees."""
+        view = self.view
+        if not isinstance(view, ScorecardView):
+            return
+        view.count(self, fresh=True)
+        offers = view.offers
+        if not offers:
+            self.say("The scorecard has no model to suggest.")
+            return
+        picked: Optional[int] = 0
+        if len(offers) > 1:
+            picked = dialogs.menu(
+                self.stdscr, "Suggestions",
+                [f"{o.agent}: {o.model} for {o.role} ({o.passed} of "
+                 f"{o.judged}, now {o.current_passed} of {o.current_judged})"
+                 for o in offers])
+        if picked is None:
+            return
+        offer = offers[picked]
+        reach = "its designs" if offer.role == offer.stage else \
+            f"building, testing and code review of {offer.role} tickets"
+        if dialogs.confirm(
+                self.stdscr, "Use this model?",
+                f"{suggestion_text(offer)}\n\nThis sets {offer.agent}'s "
+                f"model for {reach}, in every project. The tickets were not "
+                f"shared out at random, so this is a hint, not proof."):
+            self._save_models(offer.agent, {offer.role: offer.model})
+            view.count(self, fresh=True)
 
     def _pick_model(self, name: str, kind: str, role: str,
                     current: str) -> Optional[str]:
