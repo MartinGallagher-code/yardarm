@@ -22,7 +22,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import files, manualsizes, model, theme
+from . import files, manualsizes, model, scorecard, theme
 from .model import Ticket
 from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
 from .agent import Usage
@@ -1150,6 +1150,154 @@ class LogView(View):
 
     def hint(self, app: "App") -> str:
         return "v events only / everything  End follow  Bksp back  Esc menu"
+
+
+def scorecard_document(card: List[scorecard.Row],
+                       offers: List[scorecard.Suggestion],
+                       width: int) -> List[DocRow]:
+    """The scorecard as rows: a table for each stage, then what it
+    suggests."""
+    doc = Document(width)
+    if not card:
+        doc.para("Nothing to show yet: no agent has finished a run on a code "
+                 "ticket here.", "paneldim")
+        return doc.rows
+    name_w = max(12, doc.width - 53)
+    for stage, title in scorecard.STAGES:
+        found = [row for row in card if row.stage == stage]
+        if not found:
+            continue
+        judged = stage in scorecard.JUDGED
+        doc.heading(title)
+        doc.line((ljust("Agent and model", name_w) + ljust(" Tickets are", 13)
+                  + rjust("Runs", 5) + rjust("Tickets", 8)
+                  + rjust("First pass" if judged else "", 15)
+                  + rjust("Tokens each", 12), "paneldim"))
+        for row in found:
+            name = f"{row.agent} {row.model or '(its default)'}"
+            segs: DocRow = [
+                (ljust(truncate(name, name_w), name_w), "panelbright"),
+                (ljust(" " + (row.complexity or "not rated"), 13)
+                 + rjust(str(row.runs), 5) + rjust(str(row.tickets), 8),
+                 "text")]
+            if not judged:
+                segs.append((rjust("", 15), "text"))
+            elif not row.judged:
+                segs.append((rjust("-", 15), "paneldim"))
+            else:
+                few = row.judged < scorecard.ENOUGH
+                share = "few" if few else \
+                    f"{100 * row.passed // row.judged}%"
+                segs.append((rjust(f"{row.passed} of {row.judged} {share}",
+                                   15), "paneldim" if few else "text"))
+            each = row.per_ticket
+            segs.append((rjust("not told" if each is None else tokens(each),
+                               12), "paneldim" if each is None else "text"))
+            doc.line(*segs)
+    doc.heading("Suggestions")
+    for offer in offers:
+        doc.bullets([suggestion_text(offer)])
+    if offers:
+        doc.para("Enter sets one, after asking.", "paneldim", 2)
+    else:
+        doc.para(f"None: no model an agent has used is clearly ahead of the "
+                 f"one it uses now. Both need {scorecard.ENOUGH} tickets "
+                 f"counted.", "paneldim", 2)
+    doc.heading("How to read this")
+    doc.para("First pass: tickets whose first build went on to Review with "
+             "nothing sending it back, or whose first design cleared its "
+             "bars and its review. \"few\" marks too few tickets to go by. "
+             "Tokens each: a ticket's tokens at that stage, every try "
+             "included. Tickets were not shared out at random, so a model "
+             "given the harder ones looks worse than it is.", "paneldim")
+    return doc.rows
+
+
+def suggestion_text(offer: scorecard.Suggestion) -> str:
+    """What a suggestion says: the setting, and the counts behind it."""
+    what = "designs" if offer.stage == model.STAGE_DESIGN else \
+        f"builds of {offer.role} tickets"
+    return (f"{offer.agent}: {offer.model} for {offer.role} "
+            f"{'tickets' if offer.role != offer.stage else 'runs'}. "
+            f"{offer.passed} of {offer.judged} first {what} passed, against "
+            f"{offer.current_passed} of {offer.current_judged} with "
+            f"{offer.current or 'its default model'}, in use now.")
+
+
+class ScorecardView(View):
+    """How each model has done, for one project or all of them (DB-059)."""
+
+    name = "scorecard"
+    #: Seconds between counts: the screen is redrawn far more often.
+    EVERY = 2.0
+
+    def __init__(self, project: Optional[Project], everything: bool) -> None:
+        self.project = project
+        self.everything = everything or project is None
+        self.top = 0
+        self._body = 1
+        self._total = 0
+        self._counted = 0.0
+        self.card: List[scorecard.Row] = []
+        self.offers: List[scorecard.Suggestion] = []
+
+    def current_project(self, app: "App") -> Optional[Project]:
+        return self.project
+
+    def count(self, app: "App", fresh: bool = False) -> None:
+        """Count again, if it is time to or ``fresh`` is asked for."""
+        at = time.monotonic()
+        if self._counted and not fresh and at - self._counted < self.EVERY:
+            return
+        with app.ws.lock:
+            chosen = list(app.ws.projects.values()) \
+                if self.everything or self.project is None else [self.project]
+            self.card = scorecard.rows(
+                [t for project in chosen for t in project.tickets.values()])
+            self.offers = scorecard.suggestions(self.card,
+                                                app.settings.profiles)
+        self._counted = at
+
+    def draw(self, app: "App", win, y: int, x: int, h: int, w: int) -> None:
+        self.count(app)
+        where = "every project" if self.everything or self.project is None \
+            else self.project.name
+        window(win, y, x, h, w, f"Scorecard {theme.glyph('dot')} {where}",
+               True)
+        rows = scorecard_document(self.card, self.offers, w - 6)
+        self._body = h - 2
+        self._total = len(rows)
+        self.top = max(0, min(self.top, len(rows) - self._body))
+        for i in range(min(self._body, len(rows) - self.top)):
+            paint_row(win, y + 1 + i, x + 2, w - 5, rows[self.top + i])
+        theme.scrollbar(win, y + 1, x + w - 1, self._body, self.top,
+                        self._body, len(rows))
+
+    def handle_key(self, app: "App", key) -> bool:
+        if key == ord("a"):
+            if self.project is not None:
+                self.everything = not self.everything
+                self.top = 0
+                self.count(app, fresh=True)
+            return True
+        if key in (curses.KEY_ENTER, 10, 13):
+            app.act("scorecard_use")
+            return True
+        top = _scroll(key, self.top, self._body, self._total)
+        if top is None:
+            return False
+        self.top = top
+        return True
+
+    def keybar(self, app: "App") -> List[Tuple[str, str]]:
+        return [("1", "Help"), ("10", "Quit")]
+
+    def hint(self, app: "App") -> str:
+        scope = "" if self.project is None else \
+            f"a {self.project.name} only  " if self.everything else \
+            "a every project  "
+        use = "Enter use a suggestion  " if self.offers else ""
+        return f"{scope}{use}Bksp back  Esc menu"
 
 
 class RunLogView(View):

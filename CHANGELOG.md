@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.0 — 2026-12-28
+
+- A scorecard of models (DB-059). View → Scorecard of models shows, for
+  each stage and complexity of ticket, how often each agent and model
+  passed first time and the tokens it used a ticket, for one project or all
+  of them. It is counted from what the tickets already record, so it covers
+  the work done before this version and starts no agent. Where a model has
+  done clearly better than the one its agent uses now, with at least five
+  tickets counted for each, it suggests it, and Enter sets it after asking.
+
 ## 0.23.0 — 2026-12-27
 
 - Planning can ask up to 25 questions about the requirements, where it

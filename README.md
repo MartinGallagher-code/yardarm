@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.23.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.24.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -143,6 +143,8 @@ Only one yardarm runs on a given root at a time.
 - **Files.** The project's directory, a directory at a time, in the manner
   of a commander's panel: requirements, tickets, runs and the workspace's
   code. It never goes above the project.
+- **Scorecard.** How often each model's work passed first time and what it
+  cost, by stage and complexity (below, "The scorecard").
 - **File.** One file, read-only, with line numbers (anything that is not
   text is shown as a hex dump), read again whenever it changes.
 
@@ -853,6 +855,43 @@ It is all in the agent's section of the settings: `model`, `model_<stage>`
 `model_complex`. yardarm puts `--model <name>` on the agent's command line
 for each run, in place of any model the command names itself (and, for
 the Ollama agents, of the `…_MODEL=` settings in front of it).
+
+### The scorecard
+
+View → Scorecard of models shows how each model has done, counted from
+what the tickets already record: no agent runs, and it costs no tokens. From
+the projects screen it counts every project, archived ones too; from
+anywhere else, the project showing, and `a` switches between the two.
+
+For each stage and complexity of ticket there is a line for each agent and
+model, with its runs, its tickets, its **first pass** and its tokens a
+ticket (every try at that stage, among the runs that report them; "not
+told" when none does).
+
+- A **build** passes first time when the ticket's first build goes on to
+  Review with nothing sending it back: not a tester, the project's checks,
+  the start check or the code review, nor you from Review. A build that
+  fails or ends asking for help has not passed. A re-test before merging
+  that fails, or a merge conflict, is not held against it.
+- A **design** passes first time when the first one clears every bar, and
+  its design review if the project has one.
+- Testing and the reviews have no first pass: a tester that fails a ticket
+  may well be right.
+
+A run that was stopped, ran out of tokens or could not start is not a try,
+and a ticket still on its way is not counted yet. A line with fewer than
+five tickets counted says "few". A ticket is listed under the complexity it
+has now. The manual's tickets, planning and questions are left out.
+
+Under **Suggestions** it names a model when the same agent has done clearly
+better with it than with the one it uses now: at least five tickets counted
+for each, and a difference that chance alone would give less than one time
+in ten. Designs are compared as a whole, builds by complexity. Enter sets
+the model, after asking, as ≡ → Models would: for every project, and a
+complexity's model is used for testing and code review too. Tickets are not
+shared out at random -- the model you give the hard ones looks worse than it
+is -- so take a suggestion as a hint. yardarm never changes a model by
+itself.
 
 ### An agent for each stage
 
