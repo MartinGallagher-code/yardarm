@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.24.1  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.25.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -269,6 +269,37 @@ file that is there. The check command yardarm runs itself (below, "The
 project's checks") stays in `project.json`, where you set it; AGENTS.md
 can say the same in words.
 
+## The ship's log
+
+Each ticket's failures teach the agents working on that ticket, and nobody
+else. The ship's log carries them over to the rest of the project. View →
+Ship's log has the project's agent read what sent its code tickets back to
+be built again -- the testers, the project's checks, the start check and the
+code review's blocking findings -- and propose up to five rules that would
+have prevented what recurs. It is one read-only run, and only you start it.
+
+When the activity log says rules are proposed, open View → Ship's log again
+to go through them. Each comes with its evidence: the tickets it was seen
+in, out of how many built, and about how many tokens the rework took (the
+runs between each failure and the next, or Review). yardarm works those
+figures out itself, and drops a rule whose failures are not real ones of two
+tickets or more. For each rule:
+
+- **Accept** adds it under **Lessons** in `workspace/AGENTS.md`, which every
+  run reads. The rest of the file is left as it is. With git on, a ticket
+  started afterwards has it in its worktree.
+- **Edit** lets you word it yourself first, on one line of up to 300
+  characters.
+- **Reject** keeps it out, and the next reading is told not to propose it
+  again.
+- **Leave it** keeps it for later, as Esc does for the rest.
+
+Lessons holds ten rules, since every run pays to read them; take one out
+with `C` to make room. `shipslog.json` keeps every rule with its evidence and
+what you decided. The manual's tickets are not read. Every failure is kept
+on its ticket from 0.25.0 on; those of older tickets are read from the
+comments they left.
+
 ## Archiving a project
 
 A project you are not working on can be archived: `a` on the projects
@@ -415,6 +446,7 @@ Everything about a project stays in its directory:
     workspace/AGENTS.md  how the project is built; every run reads it
     worktrees/TA-001/    one ticket's work in progress, on its own branch
     build/               the manual, built (below, "The manual")
+    shipslog.json        the rules proposed from what sent tickets back
     motifs.json          the motifs an agent last suggested for the manual
 ```
 

@@ -33,15 +33,15 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, agy, branches, chat, config, dialogs, files, gemini,
                helptext, launch, localmodel, manual, model, models,
-               ollamacloud, oldnames, runcheck, textedit, theme)
+               ollamacloud, oldnames, runcheck, shipslog, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
 from .util import plural, read_key, truncate, typed_char, wrap
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
-                    RunLogView, ScorecardView, TicketView, View, run_stage,
-                    suggestion_text)
+                    RunLogView, ScorecardView, TicketView, View, rule_text,
+                    run_stage, suggestion_text)
 
 #: How long getch() waits for a key before the screen is redrawn anyway.
 POLL_MS = 500
@@ -169,6 +169,7 @@ MENUS: List[dict] = [
         {"label": "Activity ~l~og", "name": "log", "key": "l"},
         {"label": "~F~iles", "name": "files", "key": "F"},
         {"label": "~S~corecard of models", "name": "scorecard"},
+        {"label": "S~h~ip's log...", "name": "shipslog"},
         {"sep": True},
         {"label": "~E~vents only", "name": "events_only", "key": "v"},
         {"label": "~A~rchived projects too", "name": "show_archived",
@@ -200,7 +201,7 @@ NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause"
                  "manual_check", "manual_refresh", "open_file", "run",
                  "run_command", "check_command", "shell", "files",
                  "view_file", "edit_file", "auto_approve", "archive",
-                 "code_review", "design_review"}
+                 "code_review", "design_review", "shipslog"}
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
@@ -578,7 +579,7 @@ class App:
             "about": self.a_about, "colours": self.a_colours,
             "settings": self.a_settings, "help": self.a_help,
             "ollama_cloud": self.a_ollama_cloud, "ask": self.a_ask,
-            "scorecard": self.a_scorecard,
+            "scorecard": self.a_scorecard, "shipslog": self.a_shipslog,
             "scorecard_use": self.a_scorecard_use,
             "models": self.a_models, "complexity": self.a_complexity,
             "gemini": self.a_gemini,
@@ -1189,6 +1190,107 @@ class App:
             return
         self.views.append(ScorecardView(
             self.project(), isinstance(self.view, ProjectsView)))
+
+    def a_shipslog(self) -> None:
+        """Rules from what sent the project's tickets back (DB-058): decide
+        on those that wait, else have an agent look for more."""
+        project = self.project()
+        assert project is not None
+        rules = shipslog.load(project)
+        if shipslog.in_state(rules, shipslog.PROPOSED):
+            self._decide_rules(project)
+            return
+        if self.engine.reading_failures(project):
+            self.say("An agent is reading what sent tickets back; its rules "
+                     "will wait here.")
+            return
+        with self.ws.lock:
+            failures = shipslog.gather(project.tickets.values())
+        accepted, rejected = (len(shipslog.in_state(rules, state)) for state
+                              in (shipslog.ACCEPTED, shipslog.REJECTED))
+        agent = self.settings.profile(project.agent).name
+        tickets = len({f.ticket for f in failures})
+        text = (f"{project.name}'s code tickets were sent back "
+                f"{plural(len(failures), 'time')}, {plural(tickets, 'ticket')}"
+                f" in all.")
+        if accepted or rejected:
+            text += (f" You have accepted {plural(accepted, 'rule')} so far "
+                     f"and rejected {rejected}.")
+        if not shipslog.enough(failures):
+            dialogs.message(
+                self.stdscr, "Ship's log", "\n".join(wrap(
+                    f"{text} A rule needs the same mistake in "
+                    f"{shipslog.FEWEST_TICKETS} tickets or more, so there is "
+                    f"nothing to read yet.", 60)))
+            return
+        if not dialogs.confirm(
+                self.stdscr, "Ship's log",
+                f"{text}\n\nHave {agent} read why, and propose rules that "
+                f"would have prevented what recurs? It is one run, and "
+                f"changes nothing: you accept or reject each rule."):
+            return
+        why = self.engine.read_failures(project)
+        self.say(f"Ship's log: {why}." if why else
+                 f"{agent} is reading what sent tickets back; View > Ship's "
+                 f"log shows the rules when the log says they are there.")
+
+    def _decide_rules(self, project: Project) -> None:
+        """The rules proposed, one at a time."""
+        waiting = shipslog.in_state(shipslog.load(project),
+                                    shipslog.PROPOSED)
+        done = {shipslog.ACCEPTED: 0, shipslog.REJECTED: 0}
+        for number, rule in enumerate(waiting, 1):
+            title = (f"Ship's log {theme.glyph('dot')} rule {number} of "
+                     f"{len(waiting)}")
+            draft = rule["rule"]
+            state = ""
+            while not state:
+                choice = dialogs.menu(
+                    self.stdscr, title,
+                    ["Accept: add it to Lessons in AGENTS.md",
+                     "Edit it, then accept",
+                     "Reject: do not propose it again",
+                     "Leave it for later"],
+                    text="\n".join(wrap(rule_text(rule), 64)))
+                if choice is None:
+                    break
+                if choice == 3:
+                    state = shipslog.PROPOSED
+                    continue
+                wording = rule["rule"]
+                if choice == 1:
+                    typed = dialogs.prompt(
+                        self.stdscr, title, "The rule, on one line:",
+                        draft)
+                    if typed is None or not typed.strip():
+                        continue
+                    wording = draft = typed
+                wanted = shipslog.REJECTED if choice == 2 \
+                    else shipslog.ACCEPTED
+                with self.ws.lock:
+                    problem = shipslog.decide(project, rule["id"], wanted,
+                                              time.time(), wording)
+                    if not problem:
+                        project.log(model.STAGE_SHIPSLOG, LOG_EVENT,
+                                    f"Rule {rule['id']} {wanted}: "
+                                    f"{shipslog.one_line(wording)}")
+                if problem:
+                    dialogs.message(self.stdscr, "Ship's log",
+                                    "\n".join(wrap(f"Not accepted: "
+                                                   f"{problem}.", 60)),
+                                    error=True)
+                    continue
+                state = wanted
+                done[state] += 1
+            if not state:
+                break
+        left = len(shipslog.in_state(shipslog.load(project),
+                                     shipslog.PROPOSED))
+        self.say(f"Ship's log: {done[shipslog.ACCEPTED]} accepted, "
+                 f"{done[shipslog.REJECTED]} rejected"
+                 + (f", {left} waiting" if left else "")
+                 + (". Tickets started from now on read them."
+                    if done[shipslog.ACCEPTED] else "."))
 
     def a_scorecard_use(self) -> None:
         """Set a model the scorecard suggests, once the person agrees."""

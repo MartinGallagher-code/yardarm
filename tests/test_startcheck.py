@@ -144,6 +144,7 @@ def test_a_ticket_whose_program_does_not_start_goes_back(ws, engine, script,
     drive(engine, lambda: ticket.attempts == 1, steps=60)
     assert ticket.column == model.IN_PROCESS
     back = ticket.comments[-1]["text"]
+    assert ticket.failures[0]["kind"] == "start"
     assert back.startswith("The program did not start: the tests and checks "
                            "passed, but the program does not start")
     assert "echo 'Traceback: boom' && exit 1" in back

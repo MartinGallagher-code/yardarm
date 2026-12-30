@@ -32,6 +32,11 @@ SECTIONS = (
                              "time, and its tokens a ticket, by stage and "
                              "complexity. a: this project or all of them; "
                              "Enter: set a model it suggests."),
+        ("View > Ship's log", "Have an agent read what sent the project's "
+                              "tickets back and propose rules that would "
+                              "have prevented it. Those you accept go under "
+                              "Lessons in AGENTS.md, which every run "
+                              "reads."),
         ("≡ > Ollama cloud", "Add the agent 'ollama-cloud': Claude Code "
                              "on a model in Ollama's cloud, with your "
                              "Ollama API key."),

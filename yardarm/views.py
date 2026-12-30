@@ -412,7 +412,8 @@ STAGE_SHORT = {model.STAGE_DESIGN: "design",
                model.STAGE_TEST: "test", model.STAGE_REVIEW: "review",
                model.STAGE_PLAN: "plan", model.STAGE_LAUNCH: "start",
                model.STAGE_QUESTIONS: "ask", model.STAGE_OUTLINE: "outline",
-               model.STAGE_CHAPTER: "write", model.STAGE_EDIT: "edit"}
+               model.STAGE_CHAPTER: "write", model.STAGE_EDIT: "edit",
+               model.STAGE_SHIPSLOG: "ship's log"}
 
 
 class BoardView(View):
@@ -1222,6 +1223,20 @@ def suggestion_text(offer: scorecard.Suggestion) -> str:
             f"{offer.passed} of {offer.judged} first {what} passed, against "
             f"{offer.current_passed} of {offer.current_judged} with "
             f"{offer.current or 'its default model'}, in use now.")
+
+
+def rule_text(rule: Dict[str, Any]) -> str:
+    """A proposed rule with its evidence, for the dialog that asks."""
+    of = [str(t) for t in rule.get("tickets") or []]
+    shown = ", ".join(of[:8]) + (f" and {len(of) - 8} more"
+                                 if len(of) > 8 else "")
+    spent = rule.get("tokens")
+    cost = (f"The rework took about {tokens(spent)} tokens."
+            if isinstance(spent, int) else
+            "What the rework took was not reported.")
+    why = f"{rule['why']}\n" if rule.get("why") else ""
+    return (f"{rule['rule']}\n\n{why}Seen in {len(of)} of "
+            f"{rule.get('built', len(of))} tickets built: {shown}. {cost}")
 
 
 class ScorecardView(View):
