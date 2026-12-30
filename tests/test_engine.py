@@ -1060,6 +1060,44 @@ def test_merged_work_leaves_one_docs_ticket_behind(ws, engine, script,
     assert all(e["criteria"] for e in follow[0].checklist)
 
 
+def test_a_follow_up_waits_for_the_first_edition(ws, engine, script,
+                                                 settings):
+    """DB-063: there is no manual to bring up to date before it."""
+    from yardarm.engine import FOLLOW_UP_TITLE
+    project = _manual_project(ws, engine, settings)
+    [edition] = [t for t in project.tickets.values()
+                 if t.title == "Manual: write the first edition"]
+    first = project.new_ticket("Add due dates")
+    second = project.new_ticket("Add lists")
+    with ws.lock:
+        for ticket in (first, second):
+            project.move(ticket, model.DONE, model.AUTHOR_HUMAN)
+        project.move(edition, model.REVIEW, model.AUTHOR_HUMAN)
+        engine._follow_up(project, first)
+        [follow] = [t for t in project.tickets.values()
+                    if t.title == FOLLOW_UP_TITLE]
+        assert follow.depends_on == [edition.id]
+        engine._wait_for_dependencies(project)
+        assert follow.column == model.BLOCKED and follow.waiting
+        # Work merged while it waits still collects in the one ticket.
+        engine._follow_up(project, second)
+        assert [e["ticket"] for e in follow.checklist] == [first.id,
+                                                           second.id]
+        assert len([t for t in project.tickets.values()
+                    if t.title == FOLLOW_UP_TITLE]) == 1
+        # Cancelled, the first edition is this ticket's to write.
+        project.move(edition, model.CANCELLED, model.AUTHOR_HUMAN)
+        engine._wait_for_dependencies(project)
+        assert follow.column == model.BACKLOG and follow.whole_manual
+        assert engine.stage_for(follow) == model.STAGE_OUTLINE
+        # As it is of one opened after that.
+        project.move(follow, model.CANCELLED, model.AUTHOR_HUMAN)
+        engine._follow_up(project, second)
+        later = list(project.tickets.values())[-1]
+        assert later.title == FOLLOW_UP_TITLE and later.whole_manual
+        assert later.depends_on == []
+
+
 def test_a_follow_up_carries_each_merged_tickets_criteria(ws, engine,
                                                           settings):
     """DB-027: the criteria are the docs reviewer's checklist."""

@@ -416,6 +416,11 @@ def load_book(directory: str) -> Dict[str, Any]:
     return _read_json(os.path.join(directory, "book.json")) or {}
 
 
+def has_chapters(book: Dict[str, Any]) -> bool:
+    """Whether any chapter has been written, beyond the frame's preface."""
+    return any(kind == "chapter" for kind, _path in reading_order(book))
+
+
 def reading_order(book: Dict[str, Any]) -> List[Tuple[str, str]]:
     """Every file of the book in order: (kind, path), kind one of
     ``front``, ``part`` and ``chapter``."""

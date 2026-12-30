@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.24.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.24.1  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -356,7 +356,9 @@ from, in order:
    choice back.
 2. **The agent.** Every build and test run is asked to end with a
    `YARDARM-RUN: <command>` line saying how the project is started as it
-   now stands, and the latest is kept in `project.json`.
+   now stands. The latest is kept in `project.json`, and each ticket's
+   with the ticket: in a ticket's own folder its own command is used, else
+   the merged work's, never one that only another unfinished ticket gave.
 3. **A guess from the files**: a Makefile `run` target, a `package.json`
    `start` or `dev` script, `Cargo.toml`, `go.mod`, `manage.py`, a Python
    `__main__.py`, `main.py` or `app.py` (with the project's own `.venv` if
@@ -373,9 +375,11 @@ otherwise in the project's `workspace/`. `YARDARM_PROJECT` and
 `YARDARM_WORKSPACE` are set, the second to the worktree or the workspace,
 and the shell's first line says which; `exit` comes back. The agents keep working on the
 project's tickets while you are in either. On the board, **Ticket → Shell
-in its files** opens the selected ticket's worktree the same way; a ticket
-with no files of its own (Done and merged, cancelled, or not built yet)
-opens the workspace, and the first lines say why.
+in its files** opens the selected ticket's worktree the same way, a cancelled
+ticket's too, since it is kept; a ticket with no files of its own (Done and
+merged, or not built yet) opens the workspace, and the first lines say why.
+For a cancelled ticket whose worktree is gone they name the branch that
+holds its work.
 
 ## Files
 
@@ -545,7 +549,8 @@ agent writes, a reviewer checks the manual against the code, and the
 manual's own check must pass before the ticket goes to Review, and so must
 what it shows of the program (below). Every code ticket merged at Done
 leaves a docs ticket behind it; merges collect in one docs ticket while it
-waits in the Backlog, and each is written in one run. The docs ticket
+waits in the Backlog, and each is written in one run. While the first
+edition is not finished that ticket waits for it (in Blocked, by itself). The docs ticket
 carries, under each merged ticket's own heading, its summary, how users
 meet it, the files it changed and its **acceptance criteria**. Those
 criteria are the docs reviewer's checklist: each one a user can see must be
@@ -1173,7 +1178,8 @@ check):
    folder: what git tracks, and the new files it does not ignore. No
    `.venv`, `node_modules` or build output. (Without git: everything but
    those.)
-2. It runs the run command there with `/bin/sh`, in a terminal of its own
+2. It runs the run command there with `/bin/sh` (yours, else the one this
+   ticket's agent gave, else that of the work merged into its branch), in a terminal of its own
    (so a program that draws a screen can draw it), with nothing typed, at
    low priority.
 3. It passes when the command exits with status 0, or is still running

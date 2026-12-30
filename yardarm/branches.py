@@ -229,6 +229,24 @@ def has_branch(repo: str, ticket_id: str) -> bool:
         return _has_branch(repo, branch_name(ticket_id))
 
 
+def unmerged_work(repo: str, ticket_id: str) -> List[str]:
+    """The branches that hold work of the ticket the workspace does not: its
+    own, and those its uncommitted changes were kept on (DB-062)."""
+    if not available(repo):
+        return []
+    own, kept = branch_name(ticket_id), KEPT_PREFIX + ticket_id
+    try:
+        with _lock(repo):
+            names = _git(repo, "for-each-ref", "--format=%(refname:short)",
+                         "refs/heads/" + own, "refs/heads/" + kept,
+                         f"refs/heads/{kept}-*").stdout.split()
+            return [name for name in names
+                    if _git(repo, "merge-base", "--is-ancestor", name,
+                            "HEAD").returncode != 0]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
 def merge_ticket(repo: str, path: str, ticket_id: str,
                  message: str) -> Tuple[bool, str, str]:
     """Merge the ticket's branch into the workspace and tidy up after it.
