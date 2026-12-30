@@ -218,6 +218,9 @@ class Project:
         #: changes: its files, tickets and state are as they were.
         self.archived = False
         self.tickets: Dict[str, Ticket] = {}
+        #: The entrants of tickets' sea trials (yardarm.trials), apart from
+        #: the tickets so that nothing takes one for a ticket.
+        self.entrants: Dict[str, Ticket] = {}
         self.log_lines: Deque[LogLine] = collections.deque(maxlen=LOG_MEMORY)
         #: Bumped for every line logged, so a view can tell something is new.
         self.log_seq = 0
@@ -377,15 +380,24 @@ class Project:
         return os.path.join(self.path, "build")
 
     def worktree_dir(self, ticket_id: str) -> str:
-        """Where a ticket is built and tested, on a branch of its own."""
-        return os.path.join(self.worktrees_dir, ticket_id)
+        """Where a ticket is built and tested, on a branch of its own: for
+        one with sea trials behind it, where the entrant chosen was."""
+        ticket = self.tickets.get(ticket_id)
+        home = str(ticket.trial.get("home") or "") if ticket else ""
+        return os.path.join(self.worktrees_dir,
+                            home if home in self.entrants else ticket_id)
+
+    @property
+    def trials_dir(self) -> str:
+        return os.path.join(self.path, "trials")
 
     @property
     def log_file(self) -> str:
         return os.path.join(self.path, "activity.log")
 
     def ticket_file(self, ticket_id: str) -> str:
-        return os.path.join(self.tickets_dir, f"{ticket_id}.json")
+        return os.path.join(self.trials_dir if ticket_id in self.entrants
+                            else self.tickets_dir, f"{ticket_id}.json")
 
     def run_dir(self, owner: str) -> str:
         return os.path.join(self.runs_dir, owner)
@@ -453,6 +465,23 @@ class Project:
             # hand -- must not be handed out again.
             self.next_number = max(self.next_number, ticket.number + 1)
 
+        self.entrants = {}
+        try:
+            names = sorted(os.listdir(self.trials_dir))
+        except OSError:
+            names = []
+        for name in names:
+            data = read_json(os.path.join(self.trials_dir, name)) \
+                if name.endswith(".json") else None
+            entrant = Ticket.from_dict(data) if data else None
+            if entrant is not None and entrant.id == name[:-5] \
+                    and entrant.trial_of:
+                self.entrants[entrant.id] = entrant
+
+    def find(self, ticket_id: str) -> Optional[Ticket]:
+        """A ticket, or an entrant of one's sea trials."""
+        return self.tickets.get(ticket_id) or self.entrants.get(ticket_id)
+
     def _load_log_tail(self) -> None:
         # Under the log's own lock: a run's thread may be logging right now.
         with self._log_lock:
@@ -501,6 +530,8 @@ class Project:
 
     def save_ticket(self, ticket: Ticket) -> None:
         ticket.updated = now()
+        if ticket.id in self.entrants:
+            os.makedirs(self.trials_dir, exist_ok=True)
         write_json(self.ticket_file(ticket.id), ticket.to_dict())
 
     # -- requirements --------------------------------------------------------
@@ -680,8 +711,16 @@ class Project:
         """Every token the project's runs used."""
         from .agent import Usage
         total = Usage.from_dict(self.other_usage)
-        for ticket in self.tickets.values():
+        for ticket in [*self.tickets.values(), *self.entrants.values()]:
             total = total + ticket.usage
+        return total
+
+    def ticket_usage(self, ticket: Ticket):
+        """Every token spent on a ticket, its sea trials' included."""
+        total = ticket.usage
+        for entrant in self.entrants.values():
+            if entrant.trial_of == ticket.id:
+                total = total + entrant.usage
         return total
 
     def unfinished(self, ticket: Ticket) -> List[str]:

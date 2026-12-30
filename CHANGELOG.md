@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.26.0 — 2026-12-30
+
+- Sea trials (DB-060): Ticket → Sea trials has two agents, or two models of
+  one, build the same ticket apart, from the same commit, each on a branch
+  of its own. Both go through the usual testing and code review. The one
+  that passes wins; if both do, a judge that is not told who built which
+  recommends one; if neither does, you choose. The winner becomes the
+  ticket's work, and you can take the other's instead until the ticket is
+  Done or cancelled. It costs about twice as much, so it is off unless you
+  start it, and asks first.
+- A ticket's activity and run output include its entrants', and the
+  scorecard counts each entrant as a build of its own.
+
 ## 0.25.0 — 2026-12-30
 
 - The ship's log (DB-058): a project learns from its own rework. View →

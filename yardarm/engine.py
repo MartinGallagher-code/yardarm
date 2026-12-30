@@ -61,15 +61,16 @@ the workspace's lock, by the engine and the screen alike.
 from __future__ import annotations
 
 import os
+import random
 import re
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from . import (branches, guard, launch, manual, manualsizes, model, models,
-               procs, prompts, runcheck, shipslog, startcheck)
+               procs, prompts, runcheck, shipslog, startcheck, trials)
 from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -150,10 +151,12 @@ LAUNCH_KEY = "#launch"
 SHIPSLOG_KEY = "#" + model.STAGE_SHIPSLOG
 #: The most of what came with a failure that is kept on the ticket.
 FAILURE_KEPT = 4000
-#: A whole manual's steps run with the agent chosen for building.
+#: A whole manual's steps run with the agent chosen for building, and the
+#: judge of sea trials with the one for code review.
 WRITES_AS_BUILD = {model.STAGE_OUTLINE: model.STAGE_IMPLEMENT,
                    model.STAGE_CHAPTER: model.STAGE_IMPLEMENT,
-                   model.STAGE_EDIT: model.STAGE_IMPLEMENT}
+                   model.STAGE_EDIT: model.STAGE_IMPLEMENT,
+                   model.STAGE_JUDGE: model.STAGE_REVIEW}
 #: The stages that work on a ticket's files, in its worktree.
 WRITING_STAGES = (model.STAGE_IMPLEMENT, model.STAGE_TEST,
                   model.STAGE_CHAPTER, model.STAGE_EDIT)
@@ -531,6 +534,9 @@ class Engine:
         with self.lock:
             for project in self.ws.projects.values():
                 for ticket in project.tickets.values():
+                    trials.mend(project, ticket)
+                for ticket in [*project.tickets.values(),
+                               *project.entrants.values()]:
                     if ticket.active is None:
                         continue
                     self._close_open_runs(ticket, "interrupted")
@@ -549,6 +555,9 @@ class Engine:
         worktree and branch stay, so bringing it back loses nothing."""
         live = {t.id for t in project.tickets.values()
                 if t.column != model.DONE}
+        # An entrant's worktree goes on being the ticket's if it is chosen.
+        live |= {e.id for e in project.entrants.values()
+                 if not trials.gone(e)}
         for note in branches.tidy(project.workspace_dir,
                                   project.worktrees_dir, live):
             project.log("", LOG_EVENT, f"git tidy: {note}")
@@ -560,7 +569,19 @@ class Engine:
 
     def task_for(self, project: Project, ticket_id: str) -> Optional[Task]:
         with self.lock:
-            return self.tasks.get((project.slug, ticket_id))
+            own = self.tasks.get((project.slug, ticket_id))
+            ticket = project.tickets.get(ticket_id)
+            if own is not None or ticket is None:
+                return own
+            # While its sea trials go, an entrant's run is the ticket's.
+            return next(iter(self._ticket_tasks(project, ticket)), None)
+
+    def _ticket_tasks(self, project: Project, ticket: Ticket) -> List[Task]:
+        """What is going on the ticket, its sea trials' entrants included;
+        the caller holds the lock."""
+        ids = [ticket.id] + [e.id for e in trials.sides(project, ticket)]
+        return [self.tasks[project.slug, i] for i in ids
+                if (project.slug, i) in self.tasks]
 
     def live(self) -> List[Task]:
         with self.lock:
@@ -600,6 +621,17 @@ class Engine:
             or self.settings.stage_agents.get(stage) or project.agent
         return self.settings.profile(name).name
 
+    def runs_with(self, project: Project, ticket: Ticket, stage: str
+                  ) -> Tuple[str, Optional[str]]:
+        """The agent a ticket's stage runs with, and the model it must use
+        if that is settled: an entrant's build is its own, and everything
+        that judges it is the project's, the same for both (DB-060)."""
+        if ticket.trial_of and stage == model.STAGE_IMPLEMENT:
+            return (self.settings.profile(
+                str(ticket.trial.get("agent") or "")).name,
+                    str(ticket.trial.get("model") or ""))
+        return self.agent_for(project, stage), None
+
     def fan_out_for(self, project: Project) -> int:
         """How many runs side by side one ticket's stage may use."""
         return max(1, min(MAX_FAN_OUT,
@@ -628,6 +660,8 @@ class Engine:
         """One pass over every running project: start what may start."""
         with self.lock:
             now = time.time()
+            for project in self.ws.projects.values():
+                self._clear_trials(project)
             if now < self.problem_until:
                 return
             self.problem = ""
@@ -639,13 +673,22 @@ class Engine:
         """The tickets that could use a run, in the order they get one; a
         ticket a person holds is left out."""
         out: List[Ticket] = []
+        entrants = sorted((e for t in project.tickets.values()
+                           if self._on_trial(project, t)
+                           for e in trials.sides(project, t)),
+                          key=lambda e: (e.sort_key(), e.id))
         for column in (model.TESTING, model.IN_PROCESS, model.BACKLOG):
             out.extend(t for t in project.tickets_in(column)
-                       if not t.held and not project.unfinished(t))
+                       if not t.held and not project.unfinished(t)
+                       and trials.state(t) not in (trials.RUNNING,
+                                                   trials.CHOOSE))
+            out.extend(e for e in entrants if e.column == column)
         return out
 
     @staticmethod
     def stage_for(ticket: Ticket) -> str:
+        if trials.state(ticket) == trials.JUDGING:
+            return model.STAGE_JUDGE
         if ticket.is_docs:
             if ticket.column == model.TESTING:
                 return model.STAGE_TEST
@@ -670,16 +713,25 @@ class Engine:
     def _schedule(self, project: Project, now: float) -> None:
         self._wait_for_dependencies(project)
         self._retry_failed_tests(project)
+        self._run_trials(project)
         if project.auto_approve:
             self._auto_approve(project)
         # max_parallel counts agent runs, a fanned-out stage's parts each;
         # the project's own limit counts its tickets.
         free = self.settings.max_parallel - self.runs_going()
-        mine = sum(1 for t in self.tasks.values() if t.project is project)
-        tickets = self.limit_for(project) - mine
+        # A ticket on sea trials is one ticket, though two are at it.
+        mine: Set[str] = set()
+        for going in self.tasks.values():
+            if going.project is project:
+                worked = project.find(going.ticket_id)
+                mine.add((worked.trial_of if worked else "") or going.key[1])
         for ticket in self.candidates(project):
-            if free <= 0 or tickets <= 0:
+            if free <= 0:
                 return
+            counts_as = ticket.trial_of or ticket.id
+            if len(mine) >= self.limit_for(project) \
+                    and counts_as not in mine:
+                continue
             if (project.slug, ticket.id) in self.tasks:
                 continue
             if ticket.retry_after > now:
@@ -695,11 +747,18 @@ class Engine:
                 self._design_done(project, ticket,
                                   "Design complete; design review turned off")
                 continue
-            if self.agent_for(project, stage) in self.tokens_waiting(now):
+            if self.runs_with(project, ticket, stage)[0] \
+                    in self.tokens_waiting(now):
+                continue
+            if ticket.trial_of and not self._worktree(project, ticket,
+                                                      sync=False)[1]:
+                # Never in the shared workspace, where the two would meet.
+                project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                             "it has no worktree of its own to work in")
                 continue
             task = self._begin(project, ticket, stage, room=free)
             free -= task.size
-            tickets -= 1
+            mine.add(counts_as)
 
     def _wait_for_dependencies(self, project: Project) -> None:
         """Park the tickets that cannot start yet, and bring back those that
@@ -805,6 +864,9 @@ class Engine:
         others = list(project.tickets.values())
         # As the stage's folder has them: a build may have changed them.
         rules = project.conventions(cwd)
+        branch = ticket.id if ticket is not None else ""
+        if ticket is not None and ticket.trial_of:
+            ticket = trials.as_shown(project, ticket)
         if stage == model.STAGE_MOTIF:
             current = manual.load_motif(project.manual_dir)
             return prompts.motif_prompt(
@@ -830,6 +892,12 @@ class Engine:
         if stage == model.STAGE_PLAN or ticket is None:
             return prompts.plan_prompt(project.name, requirements, others,
                                        conventions=rules)
+        if stage == model.STAGE_JUDGE:
+            return prompts.judge_prompt(
+                project.name, requirements, ticket,
+                [(branches.ticket_diff(project.workspace_dir, entrant.id),
+                  entrant.findings) for entrant in self._judged(
+                      project, ticket)], conventions=rules)
         if ticket.is_docs and stage == model.STAGE_CHAPTER:
             chapters = model.outline_chapters(ticket.outline)
             number = share[2][0] if share is not None else \
@@ -881,10 +949,10 @@ class Engine:
                                             conventions=rules)
         if stage == model.STAGE_REVIEW:
             git = self.settings.git and own_branch
-            diff = branches.ticket_diff(project.workspace_dir, ticket.id) \
+            diff = branches.ticket_diff(project.workspace_dir, branch) \
                 if git else ""
             previous = _previous_findings(ticket, share)
-            since = branches.diff_since(project.workspace_dir, ticket.id,
+            since = branches.diff_since(project.workspace_dir, branch,
                                         ticket.review_commit) \
                 if git and previous and ticket.review_commit else ""
             return prompts.review_prompt(project.name, requirements, ticket,
@@ -952,13 +1020,14 @@ class Engine:
             cwd, own_branch = self._worktree(
                 project, ticket, sync=stage in (
                     model.STAGE_IMPLEMENT, model.STAGE_OUTLINE,
-                    model.STAGE_EDIT))
-        profile = self.settings.profile(
-            self.agent_for(project, stage) if ticket is not None
-            else project.agent)
+                    model.STAGE_EDIT) and not ticket.trial_of)
+        agent, settled = self.runs_with(project, ticket, stage) \
+            if ticket is not None else (project.agent, None)
+        profile = self.settings.profile(agent)
         shares = self._shares(project, ticket, stage, room)
-        chosen_model = models.choose(
-            profile, stage,
+        chosen_model = settled if settled is not None else models.choose(
+            profile, model.STAGE_REVIEW if stage == model.STAGE_JUDGE
+            else stage,
             model.complexity_of(ticket) if ticket is not None else "")
         now = time.time()
         if ticket is not None and ticket.column == model.BACKLOG and \
@@ -1131,7 +1200,7 @@ class Engine:
         lock: it runs the program."""
         project = task.project
         with self.lock:
-            ticket = project.tickets.get(task.ticket_id)
+            ticket = project.find(task.ticket_id)
             if ticket is None or not ticket.is_docs or task.discard or \
                     not result.ok:
                 return
@@ -1148,7 +1217,7 @@ class Engine:
         testers change can be told apart afterwards.  Not under the lock."""
         project = task.project
         with self.lock:
-            ticket = project.tickets.get(task.ticket_id)
+            ticket = project.find(task.ticket_id)
             if ticket is None or ticket.is_docs or task.discard:
                 return
             directory = task.cwd or project.workspace_dir
@@ -1165,7 +1234,7 @@ class Engine:
         the process limits and a timeout.  Not under the lock."""
         project = task.project
         with self.lock:
-            ticket = project.tickets.get(task.ticket_id)
+            ticket = project.find(task.ticket_id)
             if ticket is None or ticket.is_docs or task.discard \
                     or (task.changes is not None and task.changes.outside):
                 return
@@ -1256,7 +1325,7 @@ class Engine:
         a clean copy of the ticket's files (DB-050).  Not under the lock."""
         project = task.project
         with self.lock:
-            ticket = project.tickets.get(task.ticket_id)
+            ticket = project.find(task.ticket_id)
             if not self.settings.start_check or ticket is None \
                     or ticket.is_docs or task.discard \
                     or (task.changes is not None and task.changes.outside) \
@@ -1413,13 +1482,12 @@ class Engine:
         """Count a part's tokens, and stop the rest past the ticket's cap;
         the caller holds the lock."""
         project = task.project
-        ticket = project.tickets.get(task.ticket_id)
+        ticket = project.find(task.ticket_id)
         if ticket is None or part.result is None:
             return
         self._record_usage(project, ticket, part.number, part.result)
         cap = self.settings.ticket_tokens
-        if not cap or task.discard \
-                or ticket.usage.tokens - ticket.budget_from < cap:
+        if not cap or task.discard or self._spent(project, ticket) < cap:
             return
         going = [p for p in task.parts if p.result is None]
         if going:
@@ -1463,7 +1531,7 @@ class Engine:
             if task.stage == model.STAGE_QUESTIONS:
                 return self._finish_questions(task, result)
             return self._finish_plan(task, result)
-        ticket = project.tickets.get(task.ticket_id)
+        ticket = project.find(task.ticket_id)
         if ticket is None:
             return None
         ticket.active = None
@@ -1491,15 +1559,24 @@ class Engine:
                     + (f", ${price:.2f}" if price else "")
                     + f"; the ticket so far {tokens(ticket.usage.tokens)}")
 
+    @staticmethod
+    def _spent(project: Project, ticket: Ticket) -> int:
+        """The tokens that count against the ticket's cap; an entrant's
+        count against the ticket's it is an entrant of."""
+        ticket = project.tickets.get(ticket.trial_of) or ticket
+        return project.ticket_usage(ticket).tokens - ticket.budget_from
+
     def _hold_to_cap(self, project: Project, ticket: Ticket) -> None:
         """Block a ticket that has used up its tokens: no more runs on it
         until a person moves it on."""
         cap = self.settings.ticket_tokens
-        if not cap or ticket.column not in model.WORK_COLUMNS:
+        spent = self._spent(project, ticket)
+        ticket = project.tickets.get(ticket.trial_of) or ticket
+        if not cap or ticket.column not in model.WORK_COLUMNS \
+                or spent < cap:
             return
-        spent = ticket.usage.tokens - ticket.budget_from
-        if spent < cap:
-            return
+        for task in self._ticket_tasks(project, ticket):
+            self._stop_task(task, f"{ticket.id} is over its token cap")
         ticket.land_on_pass = False
         project.comment(ticket, model.AUTHOR_SYSTEM,
                         f"This ticket has used {tokens(spent)} tokens, over "
@@ -1580,6 +1657,9 @@ class Engine:
             return None
         if task.stage == model.STAGE_DESIGN_REVIEW:
             self._finish_design_review(project, ticket, task, result)
+            return None
+        if task.stage == model.STAGE_JUDGE:
+            self._finish_judge(project, ticket, task, result)
             return None
         if task.stage in (model.STAGE_IMPLEMENT, model.STAGE_EDIT):
             self._finish_implement(project, ticket, task, result)
@@ -1780,9 +1860,13 @@ class Engine:
         rest, command = prompts.parse_run(text)
         if command:
             ticket.run_command = command
-            project.set_run_command(command, ticket.id)
+            if not ticket.trial_of:
+                project.set_run_command(command, ticket.id)
         rest, check = prompts.parse_check(rest)
-        if check:
+        if check and ticket.trial_of:
+            # Not the project's while it would test the other entrant.
+            ticket.trial.setdefault("check", check)
+        elif check:
             project.set_check_command(check, ticket.id)
         return rest
 
@@ -1801,6 +1885,179 @@ class Engine:
                         f"in the final message; took {verdict} from earlier "
                         f"in what it said")
         return verdict, detail, summary
+
+    # -- sea trials (yardarm.trials, DB-060) -----------------------------------
+    @staticmethod
+    def _on_trial(project: Project, ticket: Ticket) -> bool:
+        """Whether the ticket's entrants may be worked on now."""
+        return trials.state(ticket) == trials.RUNNING and not ticket.held \
+            and ticket.column in model.WORK_COLUMNS \
+            and not project.unfinished(ticket)
+
+    def trial_problem(self, project: Project, ticket: Ticket) -> str:
+        """Why sea trials cannot start on the ticket; "" when they can."""
+        with self.lock:
+            if (project.slug, ticket.id) in self.tasks:
+                return "a run is going on it"
+            return trials.problem(project, ticket, self.settings.git)
+
+    def start_trial(self, project: Project, ticket: Ticket,
+                    picks: List[Tuple[str, str]]) -> str:
+        """Have two agents, each an (agent, model), build the ticket; why
+        not, or ""."""
+        with self.lock:
+            why = self.trial_problem(project, ticket) or (
+                "the two entrants are the same" if len(set(picks)) != 2
+                else trials.enter(project, ticket, picks, time.time()))
+            if why:
+                return why
+            project.move(ticket, model.IN_PROCESS, model.AUTHOR_HUMAN,
+                         "sea trials: two agents build it")
+        self.wake()
+        return ""
+
+    @staticmethod
+    def may_move(ticket: Ticket, column: str) -> bool:
+        """Whether a person may move a ticket whose sea trials have no
+        winner: it has no work of its own to review or merge yet, and one
+        that waits for the owner's choice has none to carry on with."""
+        if trials.state(ticket) == trials.CHOOSE:
+            return column in (model.BLOCKED, model.CANCELLED)
+        return column not in (model.TESTING, model.REVIEW, model.DONE)
+
+    def _run_trials(self, project: Project) -> None:
+        """Settle the trials whose entrants have both finished; the caller
+        holds the lock."""
+        for ticket in list(project.tickets.values()):
+            if not self._on_trial(project, ticket) \
+                    or self._ticket_tasks(project, ticket):
+                continue
+            entrants = trials.sides(project, ticket)
+            if any(e.column in model.WORK_COLUMNS for e in entrants):
+                continue
+            passed = [e for e in entrants if trials.passed(e)]
+            for out in entrants:
+                if out not in passed:       # so that its changes can be seen
+                    branches.commit_ticket(project.worktree_dir(out.id),
+                                           f"{out.id}: work in progress")
+            if len(passed) > 1:
+                order = [e.id for e in passed]
+                random.shuffle(order)
+                ticket.trial.update(state=trials.JUDGING, order=order,
+                                    judge_tries=0)
+                project.save_ticket(ticket)
+                project.log(ticket.id, LOG_OK, "Sea trials: both passed; a "
+                                               "judge compares them next")
+            elif passed:
+                self._adopt(project, ticket, passed[0],
+                            "It passed, and the other did not.")
+            else:
+                self._owner_chooses(project, ticket,
+                                    "Neither entrant passed. Choose the one "
+                                    "to carry on with.")
+
+    def _adopt(self, project: Project, ticket: Ticket, entrant: Ticket,
+               reason: str, actor: str = model.AUTHOR_SYSTEM) -> str:
+        error = trials.adopt(project, ticket, entrant, reason, actor)
+        if error:
+            project.log(ticket.id, LOG_ERROR, f"Sea trials: {error}")
+            if trials.unsettled(ticket):
+                self._owner_chooses(project, ticket,
+                                    f"{trials.side(entrant)} could not be "
+                                    f"made the ticket's work ({error}). "
+                                    f"Choose one to try again.")
+        return error
+
+    @staticmethod
+    def _owner_chooses(project: Project, ticket: Ticket, why: str) -> None:
+        ticket.trial.update(state=trials.CHOOSE, reason=why)
+        project.comment(ticket, model.AUTHOR_SYSTEM,
+                        f"Sea trials: {why} (Ticket > Sea trials)\n\n"
+                        + "\n".join(trials.result_line(e) for e in
+                                    trials.sides(project, ticket)))
+        project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                     "sea trials: waiting for you to choose")
+
+    @staticmethod
+    def _judged(project: Project, ticket: Ticket) -> List[Ticket]:
+        """The entrants in the order the judge sees them."""
+        found = [project.entrants.get(str(i))
+                 for i in ticket.trial.get("order") or []]
+        return [e for e in found if e is not None]
+
+    def _finish_judge(self, project: Project, ticket: Ticket, task: Task,
+                      result: RunResult) -> None:
+        judged = self._judged(project, ticket)
+        answer = prompts.parse_judge(result.final, len(judged)) \
+            if result.ok else None
+        if answer is None:
+            self._close_run(ticket, task.number, "failed")
+            reason = result.failure() if not result.ok else \
+                "it did not say which is better"
+            tries = int(ticket.trial.get("judge_tries") or 0) + 1
+            ticket.trial["judge_tries"] = tries
+            if tries >= trials.JUDGE_TRIES:
+                self._owner_chooses(project, ticket,
+                                    f"Both entrants passed, but the judge "
+                                    f"gave no answer ({reason}). Choose "
+                                    f"one.")
+                return
+            wait = backoff(tries)
+            ticket.retry_after = time.time() + wait
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_ERROR,
+                        f"The judge gave no answer: {reason}. Asking again "
+                        f"in {int(wait)}s.")
+            return
+        self._close_run(ticket, task.number, "done")
+        better, reasons = answer
+        winner = judged[better - 1]
+        names = ", ".join(f"solution {n} is {trials.side(e)}"
+                          for n, e in enumerate(judged, 1))
+        self._adopt(project, ticket, winner,
+                    f"Both passed, and the judge ({task.agent}) recommends "
+                    f"it: {reasons or 'no reasons given'} (It was not told "
+                    f"who built which; {names}.)")
+
+    def choose_entrant(self, project: Project, ticket: Ticket,
+                       entrant: Ticket) -> str:
+        """The owner takes an entrant's work for the ticket's, in place of
+        what it has; why not, or ""."""
+        with self.lock:
+            if self._ticket_tasks(project, ticket) \
+                    or entrant not in trials.choosable(project, ticket):
+                return "it cannot be chosen now"
+            why = self._adopt(project, ticket, entrant, "You chose it.",
+                              model.AUTHOR_HUMAN)
+        self.wake()
+        return why
+
+    def end_trial(self, project: Project, ticket: Ticket) -> None:
+        """The owner calls the trials off: neither is kept, and the ticket
+        is built as any other."""
+        with self.lock:
+            if not trials.unsettled(ticket):
+                return
+            for task in self._ticket_tasks(project, ticket):
+                self._stop_task(task, "the sea trials were called off")
+            for entrant in trials.sides(project, ticket):
+                entrant.trial["drop"] = True
+                project.save_ticket(entrant)
+            ticket.trial = {}
+            ticket.retry_after = 0.0
+            project.save_ticket(ticket)
+            project.log(ticket.id, LOG_EVENT, "Sea trials called off by you")
+            project.move(ticket, model.BACKLOG, model.AUTHOR_HUMAN,
+                         "sea trials called off")
+        self.wake()
+
+    def _clear_trials(self, project: Project) -> None:
+        """Remove what is left of entrants finished with; the caller holds
+        the lock."""
+        for entrant in list(project.entrants.values()):
+            if (project.slug, entrant.id) not in self.tasks \
+                    and trials.finished_with(project, entrant):
+                trials.clear(project, entrant)
 
     def _finish_implement(self, project: Project, ticket: Ticket, task: Task,
                           result: RunResult) -> None:
@@ -1954,7 +2211,13 @@ class Engine:
                            "since. Nothing was merged." if landing else "")
                         + (f"\n\n{summary}" if summary else ""),
                         stage=task.stage)
-        if ticket.attempts >= self.settings.max_attempts:
+        if ticket.trial_of and len(ticket.failures) >= trials.TRIES:
+            project.move(ticket, model.BLOCKED, model.AUTHOR_SYSTEM,
+                         f"{FAILED_TESTING} "
+                         f"{plural(len(ticket.failures), 'time')}")
+            return
+        if not ticket.trial_of \
+                and ticket.attempts >= self.settings.max_attempts:
             if ticket.fix_rounds < self.settings.fix_rounds:
                 self._fix_round(project, ticket, ticket.attempts)
                 return
@@ -2869,14 +3132,15 @@ class Engine:
             self.stop_project_runs(project, "restarted")
             project.load()
             work = 0
-            for ticket in project.tickets.values():
+            for ticket in [*project.tickets.values(),
+                           *project.entrants.values()]:
                 changed = False
                 if ticket.active is not None:
                     self._close_open_runs(ticket, "stopped")
                     ticket.active = None
                     changed = True
                 if ticket.column in model.WORK_COLUMNS:
-                    work += 1
+                    work += not ticket.trial_of
                     if ticket.attempts or ticket.retry_after \
                             or ticket.design_attempts:
                         ticket.attempts = 0
@@ -2959,15 +3223,24 @@ class Engine:
         it first.
         """
         with self.lock:
-            task = self.tasks.get((project.slug, ticket.id))
-            if task is not None:
+            if trials.unsettled(ticket) and not self.may_move(ticket,
+                                                              column):
+                project.log(ticket.id, LOG_ERROR,
+                            f"Not moved to {model.column_title(column)}: its "
+                            f"sea trials have no winner yet")
+                return
+            for task in self._ticket_tasks(project, ticket):
                 self._stop_task(task, f"moved to {model.column_title(column)}")
+            for entrant in trials.sides(project, ticket):
+                if entrant.retry_after:
+                    entrant.retry_after = 0.0
+                    project.save_ticket(entrant)
             ticket.attempts = 0
             ticket.design_attempts = 0
             ticket.fix_rounds = 0
             ticket.retry_after = 0.0
             ticket.land_on_pass = False
-            ticket.budget_from = ticket.usage.tokens
+            ticket.budget_from = project.ticket_usage(ticket).tokens
             ticket.held = False
             ticket.waiting, ticket.wait_from = False, ""
             why = ""
@@ -2988,10 +3261,9 @@ class Engine:
         with self.lock:
             stopped = False
             if hold:
-                task = self.tasks.get((project.slug, ticket.id))
-                if task is not None and not task.discard:
+                for task in self._ticket_tasks(project, ticket):
+                    stopped = stopped or not task.discard
                     self._stop_task(task, "held")
-                    stopped = True
             if ticket.held != hold:
                 ticket.held = hold
                 project.save_ticket(ticket)
@@ -3012,14 +3284,19 @@ class Engine:
         with self.lock:
             now = time.time()
             waited: List[str] = []
-            if ticket.retry_after > now:
-                waited.append(f"its retry in {int(ticket.retry_after - now)}s")
-                ticket.retry_after = 0.0
-                project.save_ticket(ticket)
-            agent = self.agent_for(project, self.stage_for(ticket))
-            if agent in self.tokens_waiting(now):
-                waited.append(f"{agent}'s wait for tokens")
-                self.token_until.pop(agent, None)
+            for each in [e for e in trials.sides(project, ticket)
+                         if e.column in model.WORK_COLUMNS] \
+                    if self._on_trial(project, ticket) else [ticket]:
+                if each.retry_after > now:
+                    waited.append(f"its retry in "
+                                  f"{int(each.retry_after - now)}s")
+                    each.retry_after = 0.0
+                    project.save_ticket(each)
+                agent = self.runs_with(project, each,
+                                       self.stage_for(each))[0]
+                if agent in self.tokens_waiting(now):
+                    waited.append(f"{agent}'s wait for tokens")
+                    self.token_until.pop(agent, None)
             if self.problem_until > now:
                 waited.append(f"the wait after \"{self.problem}\"")
                 self.problem_until = 0.0
@@ -3128,6 +3405,8 @@ class Engine:
         """A person edits one design field; the design's remaining problems."""
         spec = model.FIELD_BY_KEY[key]
         with self.lock:
+            if trials.unsettled(ticket):
+                return ["its sea trials are going, from the design as it is"]
             ticket.design[key] = model.as_items(value) if spec.kind == "list" \
                 else model.as_text(value)
             problems = model.design_problems(ticket.design)
@@ -3143,6 +3422,8 @@ class Engine:
     def redesign(self, project: Project, ticket: Ticket) -> None:
         """Send the ticket back through the design stage."""
         with self.lock:
+            if trials.unsettled(ticket):
+                return                  # both entrants build from this one
             task = self.tasks.get((project.slug, ticket.id))
             if task is not None:
                 self._stop_task(task, "redesign asked for")

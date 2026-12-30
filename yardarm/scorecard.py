@@ -16,7 +16,8 @@ A first try still on its way, or one a person took back before it was
 judged, is not counted either way.  Testing and the reviews have no pass
 rate: a tester that fails a ticket may well be right.
 
-Only code tickets count; a manual's tickets go through other steps.
+A ticket's sea trials count as two tickets, one for each entrant: the
+fairest comparison there is.  Only code tickets count; a manual's tickets go through other steps.
 Planning and questions belong to no ticket, so they are not here.
 
 :func:`suggestions` compares the model in use with the others the same agent
@@ -161,6 +162,8 @@ def _judge_build(ticket: Ticket) -> Tuple[Optional[Dict[str, Any]],
                                           Optional[bool]]:
     """The ticket's first build, and whether it passed; None for not
     known."""
+    if ticket.trial.get("winner"):
+        return None, None         # its first build was its entrants' (DB-060)
     runs = _runs(ticket)
     first, after, again = _first(runs, model.STAGE_IMPLEMENT)
     if first is None:
