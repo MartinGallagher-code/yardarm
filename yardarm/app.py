@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import (__version__, agy, chat, config, dialogs, files, gemini,
+from . import (__version__, agy, branches, chat, config, dialogs, files, gemini,
                helptext, launch, localmodel, manual, model, models,
                ollamacloud, oldnames, runcheck, shipslog, textedit, theme)
 from .config import MAX_FAN_OUT, Settings
@@ -2269,19 +2269,32 @@ class App:
         assert project is not None and ticket is not None
         with self.ws.lock:
             tree = self._own_work(project, ticket.id)
+            if not tree and ticket.column == model.CANCELLED and \
+                    os.path.isdir(project.worktree_dir(ticket.id)):
+                tree = project.worktree_dir(ticket.id)    # kept (DB-062)
             if tree:
                 directory, what, code_dir = (
                     tree, self._own_work_label(ticket), tree)
             else:
                 why = ("it is Done, and its work is merged here"
                        if ticket.column == model.DONE else
-                       "it was cancelled, and nothing of it was kept"
+                       self._cancelled_work(project, ticket.id)
                        if ticket.column == model.CANCELLED else
                        "nothing has been built for it yet")
                 directory, code_dir = self._workspace(project), ""
                 what = (f"the workspace: {ticket.id} has no files of its "
                         f"own ({why})")
         self._open_shell(project, directory, what, code_dir)
+
+    @staticmethod
+    def _cancelled_work(project: Project, ticket_id: str) -> str:
+        """Where the work of a cancelled ticket with no worktree is."""
+        names = branches.unmerged_work(project.workspace_dir, ticket_id)
+        if not names:
+            return "it was cancelled, and nothing of it was kept"
+        return (f"it was cancelled; its work is on the "
+                f"branch{'es' if len(names) > 1 else ''} "
+                + " and ".join(names))
 
     def _open_shell(self, project: Project, directory: str, what: str,
                     code_dir: str) -> None:
@@ -2329,6 +2342,8 @@ class App:
 
     @staticmethod
     def _own_work_label(ticket: Ticket) -> str:
+        if ticket.column == model.CANCELLED:
+            return f"{ticket.id}'s own work, kept when it was cancelled"
         return (f"{ticket.id}'s own work "
                 f"({model.column_title(ticket.column)}, not Done yet)")
 
@@ -2367,15 +2382,21 @@ class App:
         project = self.project()
         assert project is not None
         with self.ws.lock:
-            places = self.run_places(project)
-            _key, where, _label, directory = places[0]
-            found = launch.resolve(project, directory)
-        if found is None:
+            # Each place with the command its own files support (DB-061).
+            places = [(place, found) for place in self.run_places(project)
+                      for found in [self._command_in(project, place[3])]
+                      if found is not None]
+        if not places:
             self._no_run_command(project)
             return
+        (_key, where, _label, directory), found = places[0]
         options = [("r", "Run it", directory)]
-        for key, _what, label, path in places[1:]:
+        commands = {directory: found.command}
+        for (key, _what, label, path), other in places[1:]:
+            if other.command != found.command:
+                label += f": {truncate(other.command, 40)}"
             options.append((key, label, path))
+            commands[path] = other.command
         options += [("c", "Change the command...", ""),
                     ("a", "Ask the agent how to start it", "")]
         choice = dialogs.menu(
@@ -2392,7 +2413,16 @@ class App:
         elif key == "a":
             self._ask_how_to_run(project)
         else:
-            self.run_project(project, found.command, path)
+            self.run_project(project, commands[path], path)
+
+    @staticmethod
+    def _command_in(project: Project,
+                    directory: str) -> Optional[launch.RunCommand]:
+        """How to start the project in ``directory``, one of its places."""
+        for ticket in project.tickets.values():
+            if directory == project.worktree_dir(ticket.id):
+                return launch.resolve_ticket(project, ticket, directory)
+        return launch.resolve_merged(project, directory)
 
     def run_project(self, project: Project, command: str,
                     directory: str = "") -> None:

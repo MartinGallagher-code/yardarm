@@ -396,6 +396,11 @@ class Ticket:
     #: ``wait_from`` by itself once they are all finished.
     waiting: bool = False
     wait_from: str = ""
+    #: How this ticket's agent says the project is started, with its work.
+    run_command: str = ""
+    #: The merged work's command when the ticket's branch last took that
+    #: work in; None before 0.24.1, or when it has not been noted.
+    run_base: Optional[str] = None
 
     @property
     def usage(self) -> "Usage":
@@ -466,6 +471,8 @@ class Ticket:
             "budget_from": self.budget_from,
             "held": self.held,
             "depends_on": list(self.depends_on),
+            "run_command": self.run_command,
+            "run_base": self.run_base,
             "waiting": self.waiting,
             "wait_from": self.wait_from,
         }
@@ -525,6 +532,9 @@ class Ticket:
         except (TypeError, ValueError):
             ticket.budget_from = 0
         ticket.held = bool(data.get("held", False))
+        ticket.run_command = str(data.get("run_command") or "")
+        base = data.get("run_base")
+        ticket.run_base = base if isinstance(base, str) else None
         ticket.depends_on = [str(d) for d in data.get("depends_on") or []
                              if str(d).strip()]
         ticket.waiting = bool(data.get("waiting", False))

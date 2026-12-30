@@ -192,6 +192,9 @@ class Project:
         self.run_command = ""
         #: Which run said so: a ticket id, or "launch".
         self.run_from = ""
+        #: The one the work merged so far is started with; "" when not
+        #: noted (see ``merged_run``).
+        self.run_merged = ""
         #: The project owner's own command, which wins over the agent's.
         self.run_override = ""
         #: How the project's own checks are run (tests, linter, type
@@ -415,6 +418,7 @@ class Project:
                              if v} if isinstance(agents, dict) else {}
         self.run_command = str(data.get("run_command") or "")
         self.run_from = str(data.get("run_from") or "")
+        self.run_merged = str(data.get("run_merged") or "")
         self.run_override = str(data.get("run_override") or "")
         self.check_command = str(data.get("check_command") or "")
         self.check_from = str(data.get("check_from") or "")
@@ -484,6 +488,7 @@ class Project:
             "other_usage": self.other_usage,
             "run_command": self.run_command,
             "run_from": self.run_from,
+            "run_merged": self.run_merged,
             "run_override": self.run_override,
             "check_command": self.check_command,
             "check_from": self.check_from,
@@ -524,6 +529,7 @@ class Project:
         command = command.strip()
         if not command or command == self.run_command:
             return False
+        self.run_merged = self.merged_run       # noted while it is known
         self.run_command = command
         self.run_from = said_by
         self.save()
@@ -531,6 +537,26 @@ class Project:
         self.log(said_by if said_by != "launch" else "", LOG_EVENT,
                  f"How to run it: {command}{note}")
         return True
+
+    @property
+    def merged_run(self) -> str:
+        """How the agent says the work merged so far is started: not a
+        command that a ticket still being built gave."""
+        if self.run_merged:
+            return self.run_merged
+        giver = self.tickets.get(self.run_from)
+        if giver is not None and giver.column != model.DONE:
+            return ""
+        return self.run_command
+
+    def merge_run_command(self, ticket: Ticket) -> None:
+        """``ticket`` is merged: how it is started is how the merged work
+        is.  The caller holds the lock."""
+        if not ticket.run_command:
+            return
+        self.run_merged = ticket.run_command
+        if not self.set_run_command(ticket.run_command, ticket.id):
+            self.save()
 
     @property
     def checks(self) -> str:

@@ -14,6 +14,23 @@
   tickets are read from their comments.
 - Builders are told to leave the Lessons in AGENTS.md alone.
 
+## 0.24.1 — 2026-12-30
+
+- The start check tries a ticket with a command its own files support
+  (DB-061): yours, else the one this ticket's agent gave, else that of the
+  work merged into its branch, else a guess from its files. It used the
+  project's latest, which another ticket still being built might have given,
+  so a ticket with nothing wrong in it could fail until it was Blocked. `x`
+  and the manual's check choose the same way, and once a ticket is merged
+  its command is the project's.
+- Work merged before the manual's first edition is written waits for it
+  (DB-063). Its "bring it up to date" ticket was given to an agent with no
+  manual to update; it now depends on the first edition, and if that is
+  cancelled it writes the whole manual.
+- Ticket → Shell in its files opens a cancelled ticket's own folder, which
+  is kept (DB-062). It opened the workspace and said that nothing of the
+  ticket was kept. With the folder gone, it names the branch.
+
 ## 0.24.0 — 2026-12-28
 
 - A scorecard of models (DB-059). View → Scorecard of models shows, for

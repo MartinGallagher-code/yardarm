@@ -8,7 +8,9 @@ Three places say how, and the first that has an answer wins:
    command).  It is rarely needed.
 2. **The agent.**  Every build and test run is asked to end with a
    ``YARDARM-RUN: <command>`` line saying how the project is started as it
-   now stands, and the latest one is kept in ``project.json``.  When none has
+   now stands, and the latest one is kept in ``project.json`` -- and with
+   its ticket, since only that ticket's files are sure to support it until
+   it is merged (:func:`resolve_ticket`).  When none has
    said, the owner can ask for a short read-only run that only answers that
    question (the *launch* stage).
 3. **A guess from the files** in ``workspace/``: a Makefile with a ``run``
@@ -154,3 +156,39 @@ def resolve(project, directory: str = "") -> Optional[RunCommand]:
         return RunCommand(project.run_command, FROM_AGENT,
                           f"the agent said so ({said})")
     return guess(directory or project.workspace_dir)
+
+
+def resolve_merged(project, directory: str) -> Optional[RunCommand]:
+    """How to start the merged work, in the workspace: by the command it
+    was merged with, when a ticket still being built has since given
+    another (DB-061)."""
+    merged = project.merged_run
+    if merged and project.run_command not in ("", merged) \
+            and not project.run_override:
+        return RunCommand(merged, FROM_AGENT,
+                          "the agent said so, of the work merged so far")
+    return resolve(project, directory)
+
+
+def resolve_ticket(project, ticket, directory: str) -> Optional[RunCommand]:
+    """How to start ``project`` as ``ticket`` has it in ``directory``.
+
+    In a worktree of its own a ticket has its own work and what was merged
+    before it was last brought up to date, and nothing of any other ticket
+    still being built.  So a command that only such a ticket gave is not
+    used there (DB-061): the owner's is, else the one this ticket's agent
+    gave, else the merged work's, else a guess from the files.
+    """
+    if project.run_override or directory in ("", project.workspace_dir):
+        return resolve(project, directory)
+    own = ticket.run_command
+    if not own and project.run_from == ticket.id:     # before 0.24.1
+        own = project.run_command
+    if own:
+        return RunCommand(own, FROM_AGENT, f"the agent said so ({ticket.id})")
+    merged = project.merged_run if ticket.run_base is None \
+        else ticket.run_base
+    if merged:
+        return RunCommand(merged, FROM_AGENT,
+                          "the agent said so, of the work merged so far")
+    return guess(directory)
