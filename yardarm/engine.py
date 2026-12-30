@@ -153,6 +153,8 @@ WRITES_AS_BUILD = {model.STAGE_OUTLINE: model.STAGE_IMPLEMENT,
 #: The stages that work on a ticket's files, in its worktree.
 WRITING_STAGES = (model.STAGE_IMPLEMENT, model.STAGE_TEST,
                   model.STAGE_CHAPTER, model.STAGE_EDIT)
+#: The title of the docs ticket that writes the manual.
+FIRST_EDITION_TITLE = "Manual: write the first edition"
 #: The title of the docs ticket that collects merged work for the manual.
 FOLLOW_UP_TITLE = "Manual: bring it up to date with merged work"
 
@@ -719,6 +721,11 @@ class Engine:
                 finished = ", ".join(
                     f"{d} {model.column_title(project.tickets[d].column)}"
                     for d in ticket.depends_on if d in project.tickets)
+                if ticket.is_docs and ticket.title == FOLLOW_UP_TITLE and \
+                        not ticket.runs and not manual.has_chapters(
+                            manual.load_book(project.manual_dir)):
+                    # The first edition was cancelled: write it all.
+                    ticket.whole_manual = True
                 project.move(ticket, back, model.AUTHOR_SYSTEM,
                              f"what it waited for is finished ({finished})")
                 continue
@@ -1042,6 +1049,8 @@ class Engine:
                         f"git: merge conflict in {files}, left for the agent")
         elif note:
             project.log(ticket.id, LOG_EVENT, f"git: {note}")
+        if note.startswith("new branch ") or sync and not note:
+            ticket.run_base = project.merged_run    # it now holds that work
         return path, True
 
     def _execute(self, task: Task) -> None:
@@ -1114,7 +1123,7 @@ class Engine:
             if prompts.read_verdict(result.final, result.said)[0] != "PASS":
                 return
             directory = task.cwd or project.workspace_dir
-            found = launch.resolve(project, directory)
+            found = launch.resolve_ticket(project, ticket, directory)
         task.manual_problems = runcheck.check_commands(
             os.path.join(directory, manual.MANUAL_DIR), directory,
             found.command if found else "")
@@ -1240,7 +1249,7 @@ class Engine:
                     or not self._testers_passed(task, result):
                 return
             cwd = task.cwd or project.workspace_dir
-            found = launch.resolve(project, cwd)
+            found = launch.resolve_ticket(project, ticket, cwd)
             if found is None:
                 project.log(ticket.id, LOG_EVENT,
                             "No run command yet, so the program was not "
@@ -1751,6 +1760,7 @@ class Engine:
         line's; the answer without them."""
         rest, command = prompts.parse_run(text)
         if command:
+            ticket.run_command = command
             project.set_run_command(command, ticket.id)
         rest, check = prompts.parse_check(rest)
         if check:
@@ -2489,7 +2499,9 @@ class Engine:
             return
         rest, command = prompts.parse_run(result.final)
         if command:
+            project.run_merged = command       # it read the workspace
             if not project.set_run_command(command, tag):
+                project.save()
                 project.log(tag, LOG_OK, f"How to run it: {command} (as "
                                          f"before)")
             return
@@ -2543,7 +2555,7 @@ class Engine:
             manual.create(project.manual_dir, project.name, author, motif)
             self._commit_manual(project, "yardarm: start the manual")
             ticket = project.new_ticket(
-                "Manual: write the first edition",
+                FIRST_EDITION_TITLE,
                 "Write the program's manual from its code and "
                 "documentation: what it is, how to install and run it, and "
                 "everything a user needs to use it. As small as will do "
@@ -2675,6 +2687,8 @@ class Engine:
             lines.append(f"Files changed: {shown}")
         section = "\n\n".join(lines)
         waiting = [t for t in project.tickets_in(model.BACKLOG)
+                   + [t for t in project.tickets_in(model.BLOCKED)
+                      if t.waiting]
                    if t.is_docs and t.title == FOLLOW_UP_TITLE
                    and not t.runs]
         if waiting:
@@ -2696,6 +2710,15 @@ class Engine:
             actor=model.AUTHOR_SYSTEM, kind=model.KIND_DOCS)
         ticket.checklist.append(entry)
         ticket.whole_manual = replan
+        # Until the first edition is written there is nothing to bring up
+        # to date (DB-063).
+        ticket.depends_on = [
+            t.id for t in project.tickets.values()
+            if t.is_docs and t.title == FIRST_EDITION_TITLE
+            and t.column not in model.FINISHED_COLUMNS]
+        if not ticket.depends_on and not manual.has_chapters(
+                manual.load_book(project.manual_dir)):
+            ticket.whole_manual = True      # it was cancelled: write it all
         project.save_ticket(ticket)
         project.log(ticket.id, LOG_EVENT, f"Docs follow-up for {merged.id}")
 
@@ -2954,6 +2977,7 @@ class Engine:
             project.log(ticket.id, LOG_ERROR, f"git: {note}")
             return model.IN_PROCESS, f"could not bring it up to date with " \
                                      f"{base}"
+        ticket.run_base = project.merged_run
         ticket.land_on_pass = True
         waiting = "" if project.state == model.RUNNING else \
             " Start the project for the re-test to run."
@@ -2978,6 +3002,7 @@ class Engine:
             repo, project.worktree_dir(ticket.id), ticket.id,
             f"{ticket.id}: {ticket.title}")
         if merged:
+            project.merge_run_command(ticket)
             if note:
                 project.log(ticket.id, LOG_OK, f"git: {note}")
                 if kept:

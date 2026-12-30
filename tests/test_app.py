@@ -8,6 +8,7 @@ from __future__ import annotations
 import curses
 import os
 import shlex
+import shutil
 import sys
 
 import pytest
@@ -1183,10 +1184,49 @@ def test_the_ticket_menu_opens_a_shell_in_the_tickets_files(
     app.view.select(other.id)
     app.act("ticket_shell")
     assert "nothing has been built for it yet" in banners[-1]
+    # Cancelled: its worktree is kept, and opened (DB-062).
+    with app.ws.lock:
+        project.move(other, model.CANCELLED, model.AUTHOR_HUMAN)
+    app.view.select(other.id)
+    kept = project.worktree_dir(other.id)
+    os.makedirs(kept)
+    app.act("ticket_shell")
+    assert out.read_text().strip() == os.path.realpath(kept)
+    assert f"{other.id}'s own work, kept when it was cancelled" in banners[-1]
+    os.rmdir(kept)
+    app.act("ticket_shell")
+    assert "it was cancelled, and nothing of it was kept" in banners[-1]
     # With no ticket selected there is nothing to open.
     app.views.pop()
     app.act("ticket_shell")
     assert app.message == "No ticket here: choose one on the board."
+
+
+@pytest.mark.skipif(shutil.which("git") is None,
+                    reason="git is not installed")
+def test_a_cancelled_tickets_branches_are_named(app):
+    """DB-062: with its worktree gone."""
+    from yardarm import branches
+    from yardarm.app import App
+    with app.ws.lock:
+        project = app.ws.create_project("Gitty", git=True)
+    repo, ticket = project.workspace_dir, project.new_ticket("One")
+    tree = project.worktree_dir(ticket.id)
+    assert branches.open_worktree(repo, tree, ticket.id)[0]
+    said = App._cancelled_work(project, ticket.id)
+    assert said == "it was cancelled, and nothing of it was kept"
+    with open(os.path.join(tree, "a.py"), "w") as handle:
+        handle.write("a\n")
+    branches.commit_ticket(tree, "one")
+    own = branches.branch_name(ticket.id)
+    assert App._cancelled_work(project, ticket.id) == \
+        f"it was cancelled; its work is on the branch {own}"
+    with open(os.path.join(tree, "b.py"), "w") as handle:
+        handle.write("b\n")
+    kept, error = branches._keep_uncommitted(repo, tree, ticket.id)
+    assert kept and not error
+    assert App._cancelled_work(project, ticket.id).endswith(
+        f"branches {kept} and {own}")
 
 
 def test_run_uses_the_agents_command(app, monkeypatch, no_screen):

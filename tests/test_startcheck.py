@@ -193,3 +193,95 @@ def test_the_prompt_and_the_ticket_screen(ws, engine, settings):
                           "outcome": "failed", "after": "testing"})
     text = draw(app, TicketView(project, ticket.id), keys=[ord("G")])
     assert "Started it: .venv/bin/simple  exited 127" in text
+
+
+@needs_git
+def test_a_command_from_another_unmerged_ticket_is_not_tried(ws, engine,
+                                                             script,
+                                                             settings):
+    """DB-061: two tickets built side by side; one gives a run command that
+    only its own files support, and the other must not fail over it."""
+    from test_engine import drive, started
+    settings.git = settings.start_check = True
+    settings.start_quiet_seconds = 2
+    with ws.lock:
+        project = ws.create_project("Todo", git=True)
+    first = project.new_ticket("Add a script")
+    second = project.new_ticket("Add notes")
+    script.add("implement",
+               {"final": "Built.\nYARDARM-RUN: sh new.sh\n"
+                         "YARDARM-RESULT: DONE",
+                "write": {"new.sh": "echo hello\n"}},
+               {"final": "Built.\nYARDARM-RESULT: DONE",
+                "write": {"main.py": "print('notes')\n"}})
+    started(engine, project)
+    drive(engine, lambda: first.column == model.REVIEW
+          and second.column == model.REVIEW, steps=120)
+    gave = first if first.run_command else second
+    other = second if gave is first else first
+    assert gave.run_command == project.run_command == "sh new.sh"
+    assert gave.checks[-1]["command"] == "sh new.sh"
+    assert gave.checks[-1]["outcome"] == "passed"
+    assert other.attempts == 0
+    assert [c["command"] for c in other.checks
+            if c["kind"] == "start"] == ["python3 main.py"]
+    # Merged, the command is the project's, and the other ticket's too once
+    # its branch holds that work.
+    engine.pause_project(project, stop_running=True)
+    assert project.merged_run == ""
+    engine.move_ticket(project, gave, model.DONE)
+    assert gave.column == model.DONE and project.merged_run == "sh new.sh"
+    engine.move_ticket(project, other, model.DONE)
+    assert other.column == model.TESTING and other.run_base == "sh new.sh"
+    engine.start_project(project)
+    drive(engine, lambda: other.column == model.DONE, steps=120)
+    assert other.checks[-1]["command"] == "sh new.sh"
+
+
+def test_which_command_a_tickets_own_files_support(ws):
+    """DB-061, one choice at a time."""
+    from test_engine import make
+    from yardarm import launch
+    from yardarm.store import Project
+    project = make(ws)
+    done, mine, other = (project.new_ticket(t) for t in "abc")
+    tree = project.worktree_dir(mine.id)
+    os.makedirs(tree)
+
+    def command():
+        found = launch.resolve_ticket(project, mine, tree)
+        return found and found.command
+
+    project.set_run_command("run other", other.id)
+    assert command() is None
+    done.run_command = "run done"
+    project.move(done, model.DONE, model.AUTHOR_HUMAN)
+    project.merge_run_command(done)
+    assert (project.run_command, project.run_from) == ("run done", done.id)
+    project.set_run_command("run other", other.id)
+    assert command() == "run done"
+    again = Project(project.path).load()
+    assert again.merged_run == "run done"
+    # What its branch holds, not what has been merged since.
+    mine.run_base = ""
+    assert command() is None
+    with open(os.path.join(tree, "main.py"), "w") as handle:
+        handle.write("print(1)\n")
+    assert command() == "python3 main.py"
+    mine.run_command = "run mine"
+    assert command() == "run mine"
+    # The workspace runs what is merged; the owner's own command wins.
+    here = project.workspace_dir
+    assert launch.resolve_merged(project, here).command == "run done"
+    project.set_run_override("run it my way")
+    assert command() == "run it my way"
+    assert launch.resolve_merged(project, here).command == "run it my way"
+    # A project from before 0.24.1: the giver is all there is to go by.
+    project.set_run_override("")
+    project.run_merged = mine.run_command = ""
+    mine.run_base = None
+    assert command() == "python3 main.py"            # another ticket's
+    project.run_from = mine.id
+    assert command() == "run other"
+    project.run_from = done.id
+    assert project.merged_run == "run other"
