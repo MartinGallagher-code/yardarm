@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.25.0 — 2026-12-30
+
+- The ship's log (DB-058): a project learns from its own rework. View →
+  Ship's log has an agent read what sent the project's code tickets back --
+  testers, checks, the start check, code reviews -- and propose short rules
+  that would have prevented what recurs, each with the tickets it was seen
+  in and about what the rework took. You accept, edit or reject each; an
+  accepted rule goes under Lessons in AGENTS.md, which every run reads, and
+  a rejected one is not proposed again.
+- Every failure is now kept on its ticket (`failures`), where a code
+  review's findings were written over by the next round's. Those of older
+  tickets are read from their comments.
+- Builders are told to leave the Lessons in AGENTS.md alone.
+
 ## 0.24.0 — 2026-12-28
 
 - A scorecard of models (DB-059). View → Scorecard of models shows, for

@@ -107,6 +107,9 @@ KIND_DOCS = "docs"
 KINDS = (KIND_CODE, KIND_DOCS)
 #: Working out how a person starts the project (see :mod:`yardarm.launch`).
 STAGE_LAUNCH = "launch"
+#: Reading what sent tickets back, for the rules that would have saved it
+#: (see :mod:`yardarm.shipslog`).
+STAGE_SHIPSLOG = "shipslog"
 
 STAGE_VERBS = {
     STAGE_DESIGN: "designing",
@@ -121,6 +124,7 @@ STAGE_VERBS = {
     STAGE_EDIT: "editing the manual",
     STAGE_MOTIF: "suggesting motifs",
     STAGE_LAUNCH: "finding how to start",
+    STAGE_SHIPSLOG: "reading what sent tickets back",
 }
 
 # Who wrote a comment.
@@ -344,6 +348,11 @@ class Ticket:
     #: Every run of the project's own checks on this ticket: {time,
     #: command, exit, seconds, outcome, after, log}.
     checks: List[Dict[str, Any]] = field(default_factory=list)
+    #: Every time it was sent back to be built again, never written over:
+    #: {time, kind, stage, run, detail, summary, findings, landing}, the kind
+    #: one of :data:`yardarm.shipslog.KINDS`, the findings a code review's
+    #: blocking ones (DB-058).
+    failures: List[Dict[str, Any]] = field(default_factory=list)
     #: Passed testing, and waits in Testing for the code review.
     review_pending: bool = False
     #: What the last code review found: {focus, file, line, problem,
@@ -442,6 +451,7 @@ class Ticket:
             "history": list(self.history),
             "runs": list(self.runs),
             "checks": list(self.checks),
+            "failures": list(self.failures),
             "review_pending": self.review_pending,
             "findings": list(self.findings),
             "review_commit": self.review_commit,
@@ -489,6 +499,9 @@ class Ticket:
         ticket.runs = list(data.get("runs") or [])
         ticket.checks = [c for c in data.get("checks") or []
                          if isinstance(c, dict)]
+        failures = data.get("failures")
+        ticket.failures = [f for f in (failures if isinstance(failures, list)
+                                       else []) if isinstance(f, dict)]
         ticket.review_pending = data.get("review_pending") is True
         ticket.findings = [f for f in data.get("findings") or []
                            if isinstance(f, dict)]

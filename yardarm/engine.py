@@ -69,7 +69,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import (branches, guard, launch, manual, manualsizes, model, models,
-               procs, prompts, runcheck, startcheck)
+               procs, prompts, runcheck, shipslog, startcheck)
 from .agent import AgentRun, RunResult, out_of_tokens, token_wait
 from .config import MAX_FAN_OUT, Settings
 from .model import Ticket
@@ -146,6 +146,10 @@ QUESTIONS_KEY = "#" + model.STAGE_QUESTIONS
 MOTIF_KEY = "#motif"
 #: The key a project's how-to-start-it run is filed under.
 LAUNCH_KEY = "#launch"
+#: The key a project's reading of its failures is filed under.
+SHIPSLOG_KEY = "#" + model.STAGE_SHIPSLOG
+#: The most of what came with a failure that is kept on the ticket.
+FAILURE_KEPT = 4000
 #: A whole manual's steps run with the agent chosen for building.
 WRITES_AS_BUILD = {model.STAGE_OUTLINE: model.STAGE_IMPLEMENT,
                    model.STAGE_CHAPTER: model.STAGE_IMPLEMENT,
@@ -800,6 +804,17 @@ class Engine:
                 project.name, requirements,
                 f"{current.name}: {current.description}" if current else "",
                 self._motif_wishes.get(project.slug, ""))
+        if stage == model.STAGE_SHIPSLOG:
+            said, left_out = shipslog.evidence(shipslog.gather(others))
+            log = shipslog.load(project)
+            return prompts.shipslog_prompt(
+                project.name, requirements, said, left_out,
+                conventions=rules, most=shipslog.MOST_PROPOSED,
+                fewest=shipslog.FEWEST_TICKETS, chars=shipslog.RULE_CHARS,
+                accepted=[r["rule"] for r in shipslog.in_state(
+                    log, shipslog.ACCEPTED)],
+                rejected=[r["rule"] for r in shipslog.in_state(
+                    log, shipslog.REJECTED)])
         if stage == model.STAGE_LAUNCH:
             return prompts.launch_prompt(project.name, requirements)
         if stage == model.STAGE_QUESTIONS:
@@ -1311,7 +1326,8 @@ class Engine:
             f"give a better one on a YARDARM-RUN: line. The last lines of "
             f"its output ({task.start_log}):\n\n{output}"
             + (f"\n\nThe tester said:\n{summary}" if summary else ""),
-            heading="The program did not start", author=model.AUTHOR_SYSTEM)
+            heading="The program did not start", author=model.AUTHOR_SYSTEM,
+            kind="start")
         return True
 
     def _install_tools(self, project: Project, ticket_id: str, cwd: str,
@@ -1432,6 +1448,9 @@ class Engine:
         if not task.ticket_id:
             if task.stage == model.STAGE_MOTIF:
                 return self._finish_motif(task, result)
+            if task.stage == model.STAGE_SHIPSLOG:
+                self._finish_shipslog(task, result)
+                return None
             if task.stage == model.STAGE_QUESTIONS:
                 return self._finish_questions(task, result)
             return self._finish_plan(task, result)
@@ -1898,12 +1917,25 @@ class Engine:
 
     def _test_failed(self, project: Project, ticket: Ticket, task: Task,
                      detail: str, summary: str, heading: str = "Tests failed",
-                     author: str = model.AUTHOR_AGENT, why: str = "") -> None:
+                     author: str = model.AUTHOR_AGENT, why: str = "",
+                     kind: str = "test",
+                     findings: Optional[List[Dict[str, Any]]] = None) -> None:
         """The ticket failed testing: back to be built, or Blocked after
-        too many tries."""
+        too many tries.  ``kind`` and a code review's blocking ``findings``
+        are kept on the ticket for the ship's log (DB-058)."""
         ticket.attempts += 1
         landing = ticket.land_on_pass
         ticket.land_on_pass = False
+        failure: Dict[str, Any] = {
+            "time": time.time(), "kind": kind, "stage": task.stage,
+            "run": task.number, "detail": detail[:FAILURE_KEPT]}
+        if findings:
+            failure["findings"] = [dict(f) for f in findings]
+        elif summary:
+            failure["summary"] = summary[:FAILURE_KEPT]
+        if landing:
+            failure["landing"] = True
+        ticket.failures.append(failure)
         project.comment(ticket, author,
                         f"{heading}: {detail or 'no detail given'}"
                         + ("\n\nThis was the re-test on top of the "
@@ -2262,7 +2294,8 @@ class Engine:
                 f"{_where(first)}{first['problem']}"
                 + (f"; and {'; '.join(broken)}" if broken else ""),
                 body, heading="Review asked for changes",
-                why=f"code review by {task.agent} asked for changes")
+                why=f"code review by {task.agent} asked for changes",
+                kind="review", findings=blocking)
             return
         ticket.review_pending = False
         ticket.retry_after = 0.0
@@ -2332,7 +2365,7 @@ class Engine:
                     + ("; undone" if changes.undone else ""))
         self._test_failed(project, ticket, task, detail, summary,
                           heading="Testing failed",
-                          author=model.AUTHOR_SYSTEM)
+                          author=model.AUTHOR_SYSTEM, kind="tester")
 
     def _checks_failed(self, project: Project, ticket: Ticket, task: Task,
                        summary: str) -> bool:
@@ -2370,7 +2403,7 @@ class Engine:
             project, ticket, task, detail,
             f"The last lines of its output ({check.log}):\n\n{output}"
             + (f"\n\nThe tester said:\n{summary}" if summary else ""),
-            heading="Checks failed", author=model.AUTHOR_SYSTEM)
+            heading="Checks failed", author=model.AUTHOR_SYSTEM, kind="checks")
         return True
 
     def _finish_plan(self, task: Task, result: RunResult
@@ -2618,6 +2651,58 @@ class Engine:
             self._motif_wishes[project.slug] = wishes
             self._begin(project, None, model.STAGE_MOTIF)
             return True
+
+    # -- the ship's log ----------------------------------------------------------
+    def read_failures(self, project: Project) -> str:
+        """Start a run that reads what sent the project's tickets back and
+        proposes rules (:mod:`yardarm.shipslog`); "" when started, else why
+        not."""
+        with self.lock:
+            if self.reading_failures(project):
+                return "an agent is already reading them"
+            if not shipslog.enough(shipslog.gather(
+                    project.tickets.values())):
+                return (f"a rule needs failures of "
+                        f"{shipslog.FEWEST_TICKETS} code tickets or more, "
+                        f"and there are not that many")
+            self._begin(project, None, model.STAGE_SHIPSLOG)
+            return ""
+
+    def reading_failures(self, project: Project) -> bool:
+        with self.lock:
+            return (project.slug, SHIPSLOG_KEY) in self.tasks
+
+    def _finish_shipslog(self, task: Task, result: RunResult) -> None:
+        """Keep the rules proposed, for the owner to decide on."""
+        project, tag = task.project, model.STAGE_SHIPSLOG
+        if task.discard or result.cancelled:
+            project.log(tag, LOG_EVENT, "Reading the failures stopped")
+            return
+        if result.missing:
+            self.problem = f"{task.agent} could not start"
+            self.problem_until = time.time() + MISSING_BACKOFF
+            project.log(tag, LOG_ERROR, result.error)
+            return
+        line = out_of_tokens(result)
+        if line:
+            self._tokens_out(project, tag, task.agent, line, again=False)
+            return
+        known = shipslog.load(project)
+        found = shipslog.propose(result.final, list(project.tickets.values()),
+                                 known, time.time()) if result.ok else None
+        if found is None:
+            why = result.failure() if not result.ok else \
+                "the answer held no JSON object with rules"
+            project.log(tag, LOG_ERROR, f"No rules proposed: {why}")
+            return
+        if not found:
+            project.log(tag, LOG_OK, "The failures were read: nothing that "
+                        "recurs and calls for a new rule")
+            return
+        shipslog.save(project, known + found)
+        project.log(tag, LOG_OK,
+                    f"{plural(len(found), 'rule')} proposed from what sent "
+                    f"tickets back: View > Ship's log to decide")
 
     def suggesting(self, project: Project) -> bool:
         with self.lock:

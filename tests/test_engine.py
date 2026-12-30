@@ -2207,6 +2207,7 @@ def test_a_tester_that_changes_the_program_fails_and_is_undone(
     text = next(c["text"] for c in reversed(ticket.comments)
                 if c["text"].startswith("Testing failed"))
     assert "the tester changed files outside the tests" in text
+    assert ticket.failures[0]["kind"] == "tester"
     assert "app.py (changed)" in text and "helper.py (added)" in text
     assert "old.py (deleted)" in text
     assert "tests/test_app.py" not in text.split(";")[0]
@@ -2509,6 +2510,7 @@ def test_reviewers_get_the_tickets_diff(ws, engine, script, settings):
 # -- fix rounds after failing testing (DB-033) ---------------------------------
 class _Task:
     stage = model.STAGE_TEST
+    number = 1
     agent = "stub"
 
 
