@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.26.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.26.1  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -90,6 +90,23 @@ frame out of line.
 
 Python 3.9 or newer on Linux or macOS. Install the agent you want to use
 (`codex`, `claude`, or both), put it on the `PATH`, and sign in to it.
+
+The whole program is one file,
+[`yardarm.pyz`](https://github.com/MartinGallagher-code/yardarm/releases/latest/download/yardarm.pyz),
+and that link always fetches the newest version:
+
+```bash
+curl -fLO https://github.com/MartinGallagher-code/yardarm/releases/latest/download/yardarm.pyz
+```
+
+```bash
+python3 yardarm.pyz
+```
+
+Every version is on the
+[releases page](https://github.com/MartinGallagher-code/yardarm/releases),
+with its changes and a checksum. Or install it from a clone of this
+repository, which gives you the `yardarm` command:
 
 ```bash
 pip install .
@@ -1468,6 +1485,10 @@ The tests never run a real agent: `tests/stub_agent.py` stands in for one
 and answers from a script. The screens are drawn on a real curses screen on
 a pseudo-terminal, and one test starts the program itself on a terminal and
 watches a ticket travel from Backlog to Review.
+
+Merging to `main` publishes the version: once CI's checks pass, its `release`
+job builds `yardarm.pyz` with `scripts/build_pyz.py` and puts it on a GitHub
+release, with that version's section of `CHANGELOG.md` as the notes.
 
 ## License
 

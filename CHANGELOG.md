@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.26.1 — 2026-12-31
+
+- Each version is now a GitHub release with the whole program in one file,
+  `yardarm.pyz`, and its checksum (DB-064). The link in the README always
+  fetches the newest. CI publishes it when a change is merged to `main` and
+  every check has passed.
+
 ## 0.26.0 — 2026-12-30
 
 - Sea trials (DB-060): Ticket → Sea trials has two agents, or two models of
