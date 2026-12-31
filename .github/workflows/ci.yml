@@ -81,3 +81,28 @@ jobs:
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) exit 0 ;; esac
           git fetch --depth=1 origin "$BEFORE"
           bash tests/check_version.sh FETCH_HEAD
+
+  # Every version merged to main becomes a GitHub release with yardarm.pyz
+  # attached, once everything above has passed (DB-064). The README's link,
+  # releases/latest/download/yardarm.pyz, fetches the newest.
+  release:
+    needs: [test, lint, version]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the release, unless this version has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 scripts/build_pyz.py dist)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is released already"
+            exit 0
+          fi
+          gh release create "v$version" --target "$GITHUB_SHA" \
+            --title "yardarm $version" --notes-file dist/notes.md \
+            dist/yardarm.pyz dist/yardarm.pyz.sha256
