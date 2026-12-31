@@ -160,13 +160,14 @@ def base_branch(repo: str) -> str:
 
 
 def open_worktree(repo: str, path: str, ticket_id: str,
-                  sync: bool = True) -> Tuple[str, str]:
+                  sync: bool = True, start: str = "") -> Tuple[str, str]:
     """The ticket's worktree, made if need be: (its path or '', a note).
 
     With ``sync``, an existing worktree is brought up to date with the
     workspace's branch first, so a ticket sent back picks up what has been merged since.  If
     that merge conflicts, the conflict is left in the files for the agent to
-    resolve, and the note says so.
+    resolve, and the note says so.  A new branch starts from ``start``, by
+    default the workspace as it stands.
     """
     branch = branch_name(ticket_id)
     with _lock(repo):
@@ -184,7 +185,7 @@ def open_worktree(repo: str, path: str, ticket_id: str,
                 note = f"reopened branch {branch}"
             else:
                 result = _git(repo, "worktree", "add", "-q", "-b", branch,
-                              path, "HEAD")
+                              path, start or "HEAD")
                 note = f"new branch {branch}"
             if result.returncode != 0:
                 return "", "git worktree failed: " + _why(result)
@@ -219,6 +220,51 @@ def commit_ticket(path: str, message: str) -> str:
             return _commit_all(path, message)[1]
     except (OSError, subprocess.SubprocessError) as exc:
         return f"git failed: {exc}"
+
+
+def rename(repo: str, ticket_id: str, new_id: str) -> str:
+    """Make one ticket's branch another's (DB-060), its worktree staying
+    where it is; an error, or ''."""
+    try:
+        with _lock(repo):
+            result = _git(repo, "branch", "-m", branch_name(ticket_id),
+                          branch_name(new_id))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git failed: {exc}"
+    return "" if result.returncode == 0 else \
+        "git branch failed: " + _why(result)
+
+
+def discard(repo: str, path: str, ticket_id: str) -> Tuple[str, str]:
+    """Remove a branch and its worktree though the work is not merged
+    (DB-060): (note, error).  What was uncommitted is committed first, and
+    the note names the commit, so that all of it can be brought back until
+    git clears it out.  With an error, nothing is removed."""
+    if not available(repo):
+        return "", ""
+    branch = branch_name(ticket_id)
+    with _lock(repo):
+        try:
+            if os.path.exists(os.path.join(path, ".git")):
+                made, note = _commit_all(path, f"{ticket_id}: when it was "
+                                               f"removed")
+                if not made and note != "nothing to commit":
+                    return "", note
+            if not _has_branch(repo, branch):
+                return "", ""
+            head = _git(repo, "rev-parse", "--short",
+                        branch).stdout.strip()
+            _git(repo, "worktree", "remove", "--force", path)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            _git(repo, "worktree", "prune")
+            result = _git(repo, "branch", "-D", branch)
+            if result.returncode != 0:
+                return "", "git branch failed: " + _why(result)
+            return (f"removed {branch} and its worktree (git branch "
+                    f"{branch} {head} brings the work back)"), ""
+        except (OSError, subprocess.SubprocessError) as exc:
+            return "", f"git failed: {exc}"
 
 
 def has_branch(repo: str, ticket_id: str) -> bool:

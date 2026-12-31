@@ -22,7 +22,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import files, manualsizes, model, scorecard, theme
+from . import files, manualsizes, model, scorecard, theme, trials
 from .model import Ticket
 from .store import LOG_AGENT, LOG_ERROR, LOG_EVENT, LOG_OK, LogLine, Project
 from .agent import Usage
@@ -106,7 +106,9 @@ class LogPane:
         if app.events_only:
             lines = [line for line in lines if line.kind != LOG_AGENT]
         if self.ticket:
-            lines = [line for line in lines if line.ticket == self.ticket]
+            wanted = {self.ticket} | {e.id for e in project.entrants.values()
+                                      if e.trial_of == self.ticket}
+            lines = [line for line in lines if line.ticket in wanted]
         return lines
 
     def rows(self, lines: List[LogLine], width: int,
@@ -514,6 +516,8 @@ class BoardView(View):
                 and self.project.unfinished(ticket):
             return "waits", "paneldim"
         if ticket.column in model.WORK_COLUMNS:
+            if trials.state(ticket) == trials.RUNNING:
+                return "sea trials", "paneldim"
             if ticket.retry_after > now:
                 return f"retry {duration(ticket.retry_after - now)}", "paused"
             # Every new Backlog ticket is still to be designed; say so only
@@ -528,7 +532,8 @@ class BoardView(View):
         if ticket.column == model.REVIEW:
             return "review", "attention"
         if ticket.column == model.BLOCKED:
-            return "help", "blocked"
+            return ("choose" if trials.state(ticket) == trials.CHOOSE
+                    else "help"), "blocked"
         return "", "panel"
 
     def _draw_cards(self, app: "App", win, column: str, cards: List[Ticket],
@@ -593,6 +598,14 @@ class BoardView(View):
     def _status_line(self, app: "App", ticket: Ticket,
                      now: float) -> Tuple[str, str]:
         task = app.engine.task_for(self.project, ticket.id)
+        if trials.state(ticket) == trials.RUNNING and not ticket.held \
+                and ticket.column in model.WORK_COLUMNS:
+            text = "Sea trials: " + "; ".join(
+                f"{trials.side(e)} {trials.standing(e)}"
+                for e in trials.sides(self.project, ticket)) + "."
+            if self.project.state != model.RUNNING:
+                return f"{text} Paused (s starts the project).", "paused"
+            return text, "busy" if task is not None else "panel"
         if task is not None and not task.discard:
             return (f"{model.STAGE_VERBS[task.stage].capitalize()} for "
                     f"{duration(now - task.started)} with {task.agent} "
@@ -620,6 +633,9 @@ class BoardView(View):
                         "panel")
             return ("Waiting for you to review it: d marks it done, c "
                     "comments, m moves it back.", "attention")
+        if trials.state(ticket) == trials.CHOOSE:
+            return (f"{trials.summary(self.project, ticket)} (Ticket > Sea "
+                    f"trials)", "blocked")
         if ticket.column == model.BLOCKED:
             last = next((c for c in reversed(ticket.comments)
                          if c.get("author") != model.AUTHOR_HUMAN), None)
@@ -672,7 +688,7 @@ class BoardView(View):
                      (f"  {theme.glyph('dot')}  attempts {ticket.attempts}/"
                       f"{app.settings.max_attempts}", "label"),
                      (f"  {theme.glyph('dot')}  "
-                      f"{usage_text(app.settings, ticket)}", "label")])
+                      f"{usage_text(app.settings, ticket, self.project)}", "label")])
         rows.append([self._status_line(app, ticket, now)])
         if ticket.comments and h >= 7:
             last = ticket.comments[-1]
@@ -786,9 +802,9 @@ class Document:
                       first=[(theme.glyph("bullet") + " ", role)])
 
 
-def usage_text(settings, ticket: Ticket) -> str:
+def usage_text(settings, ticket: Ticket, project: Project) -> str:
     """A ticket's tokens for a line: "1.2M tokens, $3.10", with its cap."""
-    used = ticket.usage
+    used = project.ticket_usage(ticket)
     text = f"{tokens(used.tokens)} tokens"
     cap = settings.ticket_tokens
     if cap:
@@ -887,6 +903,20 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
     elif ticket.review_pending and ticket.column == model.TESTING:
         doc.line(("Now ", "label"),
                  ("passed testing; the code review is next", "busy"))
+
+    entrants = trials.sides(project, ticket)
+    if entrants:
+        doc.heading("Sea trials")
+        doc.para(trials.summary(project, ticket), "text", 2)
+        for entrant in entrants:
+            chosen = ticket.trial.get("winner") == entrant.id
+            doc.para(trials.result_line(entrant), "text", 2, first=[
+                (f"{theme.glyph('check' if chosen else 'dot')} ",
+                 "good" if chosen else "label")])
+        doc.para("Ticket > Sea trials shows what each of them changed"
+                 + (" and takes one for the ticket's work."
+                    if trials.choosable(project, ticket) else "."),
+                 "textdim", 2)
 
     doc.heading("Description")
     doc.para(ticket.description or "(none)",
@@ -1015,7 +1045,7 @@ def ticket_document(app: "App", project: Project, ticket: Ticket,
                      first=[(f"{stamp(check.get('time'))}  ", "logtime")])
 
     doc.heading(f"Runs ({len(ticket.runs)}; "
-                f"{usage_text(app.settings, ticket)})")
+                f"{usage_text(app.settings, ticket, project)})")
     if not ticket.runs:
         doc.para("No agent has worked on this ticket yet.", "textdim")
     for run in reversed(ticket.runs):
@@ -1268,7 +1298,9 @@ class ScorecardView(View):
             chosen = list(app.ws.projects.values()) \
                 if self.everything or self.project is None else [self.project]
             self.card = scorecard.rows(
-                [t for project in chosen for t in project.tickets.values()])
+                [t for project in chosen
+                 for t in [*project.tickets.values(),
+                           *project.entrants.values()]])
             self.offers = scorecard.suggestions(self.card,
                                                 app.settings.profiles)
         self._counted = at

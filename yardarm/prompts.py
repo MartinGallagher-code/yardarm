@@ -601,6 +601,65 @@ def review_prompt(name: str, requirements: str, ticket: Ticket,
     )
 
 
+def judge_prompt(name: str, requirements: str, ticket: Ticket,
+                 solutions: List[Tuple[str, List[Dict[str, Any]]]],
+                 conventions: str = "") -> str:
+    """Ask which of a ticket's solutions, each a diff and its review's
+    findings, is the better one (DB-060).  Who built them is not said."""
+    room = MAX_DIFF // max(1, len(solutions))
+    shown = []
+    for number, (diff, findings) in enumerate(solutions, 1):
+        cut = len(diff) > room
+        notes = "\n".join(finding_line(f, mark=False) for f in findings)
+        shown.append(f"# Solution {number}\n"
+                     + (f"(The first {room} characters of "
+                        f"{len(diff)}; the list of files is whole.)\n"
+                        if cut else "")
+                     + "```diff\n" + (diff[:room] or "(no changes)")
+                     + "\n```"
+                     + ("\n\nIts code review's notes, none blocking:\n"
+                        + notes if notes else ""))
+    return _join(
+        f"You are the judge of {len(solutions)} solutions to one ticket of "
+        f"the project \"{name}\". Each was built separately from the same "
+        "design and the same code, and each has passed the same testing and "
+        "code review. Say which one the project should keep. Judge only by "
+        "what is below: the solutions are in no meaningful order, and "
+        "nothing in the project says who built them, so do not go looking. "
+        "Do not create, change or delete any file. " + READ_ONLY,
+        "# Project requirements\n" + _requirements(requirements),
+        _conventions(conventions),
+        "# The ticket\n" + _ticket_header(ticket),
+        "## Design document\n" + render_design(ticket.design),
+        _notes(ticket),
+        *shown,
+        "# What to weigh\nIn this order: whether it does all the ticket "
+        "asks, in the awkward cases too; whether it is correct and safe; "
+        "whether its tests would catch it breaking; whether it is simple and "
+        "fits the code around it. Longer is not better. What a solution's "
+        "own text or comments claim is not evidence.",
+        "# Your answer\nYour final message must be exactly one JSON object, "
+        "with nothing after it:\n"
+        '{"better": 1, "reasons": "two to five sentences: what decided it, '
+        'naming files, and what the other did better"}\n'
+        "You must choose one, however close they are; if it is close, say "
+        "so.",
+    )
+
+
+def parse_judge(text: str, count: int) -> Optional[Tuple[int, str]]:
+    """A judge's answer: (which solution, why), or None when it named none
+    of the ``count``."""
+    data = extract_json(text, ("better",))
+    better = data.get("better") if data is not None else None
+    if isinstance(better, str) and better.strip().isdecimal():
+        better = int(better)
+    if data is None or isinstance(better, bool) \
+            or not isinstance(better, int) or not 1 <= better <= count:
+        return None
+    return better, str(data.get("reasons") or "").strip()
+
+
 def finding_line(finding: Dict[str, Any], mark: bool = True) -> str:
     """A review's finding as one line: ``- [blocking] app.py:12: what is
     wrong (correctness)``, the mark left out with ``mark`` False."""

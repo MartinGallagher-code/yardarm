@@ -33,12 +33,13 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import (__version__, agy, branches, chat, config, dialogs, files, gemini,
                helptext, launch, localmodel, manual, model, models,
-               ollamacloud, oldnames, runcheck, shipslog, textedit, theme)
+               ollamacloud, oldnames, runcheck, shipslog, textedit, theme,
+               trials)
 from .config import MAX_FAN_OUT, Settings
 from .engine import Engine
 from .model import Ticket
 from .store import LOG_EVENT, InstanceLocked, Project, Workspace
-from .util import plural, read_key, truncate, typed_char, wrap
+from .util import plural, read_key, tokens, truncate, typed_char, wrap
 from .views import (BoardView, FilesView, FileView, LogView, ProjectsView,
                     RunLogView, ScorecardView, TicketView, View, rule_text,
                     run_stage, suggestion_text)
@@ -157,6 +158,7 @@ MENUS: List[dict] = [
         {"label": "~P~riority...", "name": "priority", "key": "+/-"},
         {"label": "Comple~x~ity...", "name": "complexity"},
         {"label": "Redesi~g~n...", "name": "redesign", "key": "D"},
+        {"label": "Sea tr~i~als...", "name": "trials"},
         {"sep": True},
         {"label": "~S~hell in its files", "name": "ticket_shell",
          "key": "!"},
@@ -205,7 +207,8 @@ NEEDS_PROJECT = {"board", "requirements", "conventions", "log", "start", "pause"
 NEEDS_TICKET = {"open_ticket", "edit_ticket", "design_field", "note",
                 "comment", "move", "left", "right", "done", "priority",
                 "priority_up", "priority_down", "redesign", "output",
-                "ticket_log", "hold", "cancel", "retry_now", "complexity", "ticket_shell"}
+                "ticket_log", "hold", "cancel", "retry_now", "complexity", "ticket_shell",
+                "trials"}
 
 #: What each F-key does, per view.
 FKEYS: Dict[str, Dict[int, str]] = {
@@ -606,7 +609,7 @@ class App:
             "redesign": self.a_redesign, "output": self.a_output,
             "hold": self.a_hold, "cancel": self.a_cancel,
             "retry_now": self.a_retry_now,
-            "ticket_log": self.a_ticket_log,
+            "ticket_log": self.a_ticket_log, "trials": self.a_trials,
             "stop_all": self.a_stop_all,
             "events_only": self.a_events_only,
             "manual_start": self.a_manual_start,
@@ -1322,16 +1325,143 @@ class App:
             self._save_models(offer.agent, {offer.role: offer.model})
             view.count(self, fresh=True)
 
+    def a_trials(self) -> None:
+        """Two agents build one ticket, and the best is kept (DB-060): start
+        them, or see how they do and choose."""
+        project, ticket = self.project(), self.ticket()
+        assert project is not None and ticket is not None
+        if trials.sides(project, ticket):
+            self._show_trials(project, ticket)
+            return
+        title = f"Sea trials {theme.glyph('dot')} {ticket.id}"
+        why = self.engine.trial_problem(project, ticket)
+        if why:
+            dialogs.message(self.stdscr, title, "\n".join(wrap(
+                f"Not for this ticket: {why}.", 60)))
+            return
+        picks: List[Tuple[str, str]] = []
+        while len(picks) < 2:
+            pick = self._pick_entrant(title, len(picks) + 1, ticket)
+            if pick is None:
+                return
+            if pick in picks:
+                dialogs.message(self.stdscr, title, "That is the first "
+                                "entrant again. Choose another agent or "
+                                "another model.")
+                continue
+            picks.append(pick)
+        names = " and ".join(f"{a} on {m}" if m else a for a, m in picks)
+        cap = self.settings.ticket_tokens
+        if not dialogs.confirm(
+                self.stdscr, title,
+                f"Have {names} each build {ticket.id}, on branches of their "
+                f"own, neither knowing of the other?\n\nIt costs about "
+                f"twice as much as one: both are built, tested and reviewed "
+                f"in full, with one round of fixing each, and if both pass "
+                f"an agent judges between them."
+                + (f" The ticket's cap of {tokens(cap)} tokens counts both."
+                   if cap else "")
+                + (" Auto-approve is on: the winner is merged without "
+                   "waiting for you." if project.auto_approve else "")):
+            return
+        why = self.engine.start_trial(project, ticket, picks)
+        self.say(f"No sea trials: {why}." if why else
+                 f"{ticket.id}: sea trials started, {names}"
+                 + ("." if project.state == model.RUNNING else
+                    "; they begin once the project runs (s starts it)."))
+
+    def _pick_entrant(self, title: str, number: int, ticket: Ticket
+                      ) -> Optional[Tuple[str, str]]:
+        """An agent and a model for one entrant."""
+        names = sorted(self.settings.profiles,
+                       key=lambda n: (n != self.settings.agent, n))
+        choice = dialogs.menu(
+            self.stdscr, title, names,
+            text=f"Entrant {number} of 2: which agent?")
+        if choice is None:
+            return None
+        profile = self.settings.profile(names[choice])
+        usual = models.choose(profile, model.STAGE_IMPLEMENT,
+                              model.complexity_of(ticket))
+        chosen = self._pick_model(
+            profile.name, models.kind_of(profile), "", usual,
+            none=f"(what it builds this ticket with now: "
+                 f"{usual or 'its own default'})")
+        return None if chosen is None else (profile.name, chosen or usual)
+
+    def _show_trials(self, project: Project, ticket: Ticket) -> None:
+        with self.ws.lock:
+            entrants = [e for e in trials.sides(project, ticket)
+                        if not trials.gone(e)]
+            choosable = trials.choosable(project, ticket)
+            text = trials.summary(project, ticket) + "\n\n" + "\n".join(
+                trials.result_line(e)
+                for e in trials.sides(project, ticket))
+        rows: List[Tuple[str, str, Optional[Ticket]]] = [
+            (f"See what {trials.side(e)} changed", "diff", e)
+            for e in entrants]
+        rows += [(f"Carry on with {trials.side(e)}'s work"
+                  + ("" if trials.passed(e) else ", to be fixed"),
+                  "choose", e) for e in choosable]
+        if trials.unsettled(ticket) \
+                and ticket.column != model.CANCELLED:
+            rows.append(("Call the sea trials off, and build it as usual",
+                         "end", None))
+        rows.append(("Close", "", None))
+        choice = dialogs.menu(
+            self.stdscr, f"Sea trials {theme.glyph('dot')} {ticket.id}",
+            [label for label, _, _ in rows],
+            text="\n".join(line for part in text.split("\n")
+                           for line in (wrap(part, 64) or [""])))
+        if choice is None:
+            return
+        _, what, entrant = rows[choice]
+        if what == "diff" and entrant is not None:
+            with self.ws.lock:
+                path = trials.write_diff(project, ticket, entrant)
+            if path is None:
+                self.say(f"{trials.side(entrant)} has committed no changes "
+                         f"yet: they are in "
+                         f"{project.worktree_dir(entrant.id)}.")
+                return
+            self.views.append(FileView(project, path))
+        elif what == "choose" and entrant is not None:
+            if ticket.trial.get("winner") and not dialogs.confirm(
+                    self.stdscr, "Take the other's work",
+                    f"Make {trials.side(entrant)}'s work ({trials.who(entrant)})"
+                    f" {ticket.id}'s, in place of what it has now?\n\nThe "
+                    f"present work is kept until the ticket is Done or "
+                    f"cancelled, so you can change your mind."):
+                return
+            why = self.engine.choose_entrant(project, ticket, entrant)
+            self.say(f"Not chosen: {why}." if why else
+                     f"{ticket.id} carries on with {trials.side(entrant)}'s "
+                     f"work, in {model.column_title(ticket.column)}.")
+        elif what == "end" and dialogs.confirm(
+                self.stdscr, "Call the sea trials off",
+                f"Stop both entrants and remove their work?\n\n{ticket.id} "
+                f"goes back to Backlog and is built as usual."):
+            self.engine.end_trial(project, ticket)
+            self.say(f"{ticket.id}: sea trials called off.")
+
+    def _in_trials(self, ticket: Ticket, what: str) -> bool:
+        """Refuse what cannot be done while sea trials have no winner."""
+        if not trials.unsettled(ticket):
+            return False
+        self.say(f"{ticket.id} {what} while its sea trials have no winner: "
+                 f"Ticket > Sea trials.")
+        return True
+
     def _pick_model(self, name: str, kind: str, role: str,
-                    current: str) -> Optional[str]:
+                    current: str, none: str = "") -> Optional[str]:
         """A model for ``role`` of agent ``name``: "" for none of its own,
         None when the person goes back."""
         self.say("Models: getting the models it offers...")
         offered = models.offered(kind)
         label = models.role_label(role) or role
         width = max([len(n) for n, _ in offered] or [0])
-        rows = ["(none: the line above decides)" if role else
-                "(none: the agent's own default)"]
+        rows = [none or ("(none: the line above decides)" if role else
+                         "(none: the agent's own default)")]
         rows += [f"{n:<{width}}  {note}".rstrip() for n, note in offered]
         rows.append("Another model (type its name)...")
         names = [n for n, _ in offered]
@@ -2683,6 +2813,8 @@ class App:
     def a_design_field(self) -> None:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
+        if self._in_trials(ticket, "keeps its design"):
+            return
         labels = []
         for spec in model.DESIGN_FIELDS:
             problems = model.field_problems(spec, ticket.design.get(spec.key))
@@ -2751,6 +2883,9 @@ class App:
 
     def _move_to(self, project: Project, ticket: Ticket, column: str) -> None:
         if column == ticket.column:
+            return
+        if not self.engine.may_move(ticket, column) and self._in_trials(
+                ticket, f"cannot go to {model.column_title(column)}"):
             return
         task = self.engine.task_for(project, ticket.id)
         if task is not None and not task.discard:
@@ -2902,6 +3037,8 @@ class App:
     def a_redesign(self) -> None:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
+        if self._in_trials(ticket, "cannot be redesigned"):
+            return
         if not dialogs.confirm(
                 self.stdscr, "Redesign",
                 f"Send {ticket.id} back through the design stage?\n"
@@ -2918,15 +3055,20 @@ class App:
     def a_output(self) -> None:
         project, ticket = self.project(), self.ticket()
         assert project is not None and ticket is not None
-        runs = [run for run in reversed(ticket.runs) if run.get("log")]
+        with self.ws.lock:
+            found = [(run, trials.side(e) if e is not ticket else "")
+                     for e in [ticket, *trials.every(project, ticket)]
+                     for run in reversed(e.runs) if run.get("log")]
+        found.sort(key=lambda item: -float(item[0].get("started") or 0))
+        runs = [run for run, _ in found]
         if not runs:
             self.say(f"No agent has worked on {ticket.id} yet.")
             return
         index = 0
         if len(runs) > 1:
-            labels = [f"#{run.get('n')}  {run_stage(run):<10}"
+            labels = [f"{who}#{run.get('n')}  {run_stage(run):<10}"
                       f"{run.get('agent', ''):<8}{run.get('outcome', '')}"
-                      for run in runs]
+                      for run, who in found]
             choice = dialogs.menu(self.stdscr, f"{ticket.id} runs", labels)
             if choice is None:
                 return

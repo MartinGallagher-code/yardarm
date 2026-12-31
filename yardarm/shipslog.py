@@ -134,9 +134,9 @@ def built(tickets: Iterable[Ticket]) -> Set[str]:
     """The code tickets that have been built at least once: what a rule's
     count is out of."""
     return {t.id for t in tickets if not t.is_docs
-            and any(isinstance(run, dict) and run.get("outcome") == "done"
+            and (t.trial.get("winner") or any(isinstance(run, dict) and run.get("outcome") == "done"
                     and run.get("stage") == model.STAGE_IMPLEMENT
-                    for run in t.runs)}
+                    for run in t.runs))}
 
 
 def enough(failures: List[Failure]) -> bool:

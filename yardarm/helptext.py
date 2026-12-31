@@ -32,6 +32,11 @@ SECTIONS = (
                              "time, and its tokens a ticket, by stage and "
                              "complexity. a: this project or all of them; "
                              "Enter: set a model it suggests."),
+        ("Ticket > Sea trials", "Have two agents, or two models, build the "
+                                "ticket apart, and keep the better work: "
+                                "for a ticket worth about twice the cost. "
+                                "Shows how each did, and lets you take the "
+                                "other's work instead."),
         ("View > Ship's log", "Have an agent read what sent the project's "
                               "tickets back and propose rules that would "
                               "have prevented it. Those you accept go under "

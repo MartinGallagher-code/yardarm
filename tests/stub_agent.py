@@ -73,6 +73,8 @@ def default_answer(stage: str, design: dict, prompt: str = "") -> dict:
                           f"[]{{.ix t=\"{title.lower()}\"}}About {title}.\n"}}
     if stage == "edit":
         return {"final": "Made it one book.\nYARDARM-RESULT: DONE"}
+    if stage == "judge":
+        return {"final": json.dumps({"better": 1, "reasons": "Clearer."})}
     if stage == "launch":
         return {"final": "It is a Python program.\n"
                          "YARDARM-RUN: python3 main.py"}

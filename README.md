@@ -64,7 +64,7 @@ columns, so wide characters and emoji in an agent's output cannot push a
 frame out of line.
 
 ```
-  ≡  Project  Ticket  View  Help                                               yardarm 0.25.0  20:29
+  ≡  Project  Ticket  View  Help                                               yardarm 0.26.0  20:29
 ┌─╡ Backlog 3 ╞─┐┌─In Process    ┐┌─╡ Testing 1 ╞─┐┌─╡ Review 1 ╞──┐╔[■]═Blocked 1  ╗┌───╡ Done 1 ╞────┐
 │TA-005        ▲││              ▲││TA-004        ▲││TA-002  review▲│║TA-003    help▲║│TA-001!         ▲│
 │Keyboard      ░││              ░││CSV export    ░││Due dates on  ░│║Sync with     ░║│Dark mode       ░│
@@ -269,6 +269,37 @@ file that is there. The check command yardarm runs itself (below, "The
 project's checks") stays in `project.json`, where you set it; AGENTS.md
 can say the same in words.
 
+## Sea trials
+
+For a ticket worth the extra cost, Ticket → Sea trials has two agents build
+it, or two models of one agent, and keeps the better work. The ticket must
+have a complete design and nothing built yet, and git must be on. It costs
+about twice as much as one build, so yardarm says so and asks first.
+
+Both entrants, A and B, start from the same commit, each on a branch and in
+a worktree of its own, and neither is told of the other. Each builds with
+its own agent and model; the testers, checks, start check and code review
+are the project's usual ones, the same for both. Each gets its first build
+and one round of fixing. The trial counts as one ticket against the
+project's limit and as two runs against `max_parallel`, and both count
+towards the ticket's token cap. Holding, pausing, cancelling and stopping
+act on both, and a restart carries on where it was.
+
+- **One passes:** it wins.
+- **Both pass:** a judge, the agent that reviews code, reads both changes in
+  a random order without being told who made which, and recommends one, with
+  its reasons.
+- **Neither passes, or the judge gives no answer:** the ticket waits in
+  Blocked for you to choose.
+
+The winner's work becomes the ticket's and goes to Review, where it is an
+ordinary ticket: `d` merges it, tested again first if the workspace has
+moved on. With auto-approve on, it is merged without waiting for you.
+Ticket → Sea trials shows how each did and what it changed, and until the
+ticket is Done or cancelled you can take the other's work instead. Then the
+one not kept is removed; the activity log gives the git command that brings
+it back. The scorecard counts the two as builds of their own.
+
 ## The ship's log
 
 Each ticket's failures teach the agents working on that ticket, and nobody
@@ -446,6 +477,7 @@ Everything about a project stays in its directory:
     workspace/AGENTS.md  how the project is built; every run reads it
     worktrees/TA-001/    one ticket's work in progress, on its own branch
     build/               the manual, built (below, "The manual")
+    trials/              the entrants of sea trials, one file each
     shipslog.json        the rules proposed from what sent tickets back
     motifs.json          the motifs an agent last suggested for the manual
 ```

@@ -111,6 +111,9 @@ STAGE_LAUNCH = "launch"
 #: (see :mod:`yardarm.shipslog`).
 STAGE_SHIPSLOG = "shipslog"
 
+#: Comparing the work of a ticket's sea trials (see :mod:`yardarm.trials`).
+STAGE_JUDGE = "judge"
+
 STAGE_VERBS = {
     STAGE_DESIGN: "designing",
     STAGE_IMPLEMENT: "implementing",
@@ -125,6 +128,7 @@ STAGE_VERBS = {
     STAGE_MOTIF: "suggesting motifs",
     STAGE_LAUNCH: "finding how to start",
     STAGE_SHIPSLOG: "reading what sent tickets back",
+    STAGE_JUDGE: "judging the sea trials",
 }
 
 # Who wrote a comment.
@@ -401,6 +405,9 @@ class Ticket:
     #: The merged work's command when the ticket's branch last took that
     #: work in; None before 0.24.1, or when it has not been noted.
     run_base: Optional[str] = None
+    #: Its sea trials, or on an entrant what it is an entrant of (DB-060);
+    #: :mod:`yardarm.trials` says what is in it.
+    trial: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def usage(self) -> "Usage":
@@ -417,8 +424,14 @@ class Ticket:
 
     @property
     def number(self) -> int:
-        match = re.search(r"(\d+)$", self.id)
+        # An entrant's id has a letter after the number: TA-003-A.
+        match = re.search(r"(\d+)(?:-[A-Z])?$", self.id)
         return int(match.group(1)) if match else 0
+
+    @property
+    def trial_of(self) -> str:
+        """The ticket this is an entrant of, or ""."""
+        return str(self.trial.get("of") or "")
 
     @property
     def design_complete(self) -> bool:
@@ -473,6 +486,7 @@ class Ticket:
             "depends_on": list(self.depends_on),
             "run_command": self.run_command,
             "run_base": self.run_base,
+            "trial": dict(self.trial),
             "waiting": self.waiting,
             "wait_from": self.wait_from,
         }
@@ -535,6 +549,8 @@ class Ticket:
         ticket.run_command = str(data.get("run_command") or "")
         base = data.get("run_base")
         ticket.run_base = base if isinstance(base, str) else None
+        trial = data.get("trial")
+        ticket.trial = trial if isinstance(trial, dict) else {}
         ticket.depends_on = [str(d) for d in data.get("depends_on") or []
                              if str(d).strip()]
         ticket.waiting = bool(data.get("waiting", False))
